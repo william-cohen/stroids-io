@@ -15,7 +15,7 @@ class Enemy extends Entity {
     });
 
     protected id: string;
-    private username: string;
+    private username: string | undefined;
     private rotation: number;
     private oldPos: Vector2;
     private oldVel: Vector2;
@@ -68,7 +68,7 @@ class Enemy extends Entity {
         return this.id;
     }
 
-    getUsername(): string {
+    getUsername(): string | undefined {
         return this.username;
     }
 
@@ -82,7 +82,7 @@ class Enemy extends Entity {
         camera.removeChild(this.nametag);
     }
 
-    updateState(state: PlayerStatePacket) {
+    updateState(state: PlayerStatePacket, delta: number) {
         this.lifespan = Entity.DEFAULT_LIFESPAN;
 
         this.oldPos = this.pos.clone();
@@ -90,8 +90,8 @@ class Enemy extends Entity {
         this.oldRotation = this.rotation;
         this.lerp_t = 0;
 
-        this.pos.x = state.x;
-        this.pos.y = state.y;
+        this.pos.x = state.x + (state.vx * delta);
+        this.pos.y = state.y + (state.vy * delta);
         this.vel.x = state.vx;
         this.vel.y = state.vy;
 
@@ -131,6 +131,11 @@ class Enemy extends Entity {
         this.sprite.rotation = angle + Math.PI/2;
 
         this.nametag.position.set(p.x, p.y + 30);
+    }
+
+    setUsername(name: string) {
+        this.username = name;
+        this.nametag.text = name;
     }
 
 }
