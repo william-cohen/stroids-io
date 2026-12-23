@@ -21,9 +21,8 @@ export class Connection {
     onClose: () => void = () => {};
 
     private readonly ws: WebSocket;
-    /** Last scheduled delivery time per direction, so jitter never reorders frames. */
-    private lastIn = 0;
-    private lastOut = 0;
+    private readonly inbound = new DelayLine();
+    private readonly outbound = new DelayLine();
 
     constructor(url: string, private readonly lag: LagOptions) {
         this.ws = new WebSocket(url);
@@ -34,7 +33,7 @@ export class Connection {
             const data = e.data;
             if (!(data instanceof ArrayBuffer)) return;
             this.bytesIn += data.byteLength;
-            this.lastIn = this.delay(this.lastIn, () => this.onMessage(data));
+            this.inbound.push(this.delayMs(), () => this.onMessage(data));
         };
     }
 
@@ -45,7 +44,7 @@ export class Connection {
 
     send(data: ArrayBuffer): void {
         this.bytesOut += data.byteLength;
-        this.lastOut = this.delay(this.lastOut, () => {
+        this.outbound.push(this.delayMs(), () => {
             if (this.ws.readyState === WebSocket.OPEN) this.ws.send(data);
         });
     }
@@ -55,15 +54,35 @@ export class Connection {
         this.ws.close();
     }
 
-    private delay(last: number, run: () => void): number {
+    private delayMs(): number {
         const { lagMs, jitterMs } = this.lag;
-        if (lagMs === 0 && jitterMs === 0) {
-            run();
-            return 0;
-        }
-        const now = performance.now();
-        const at = Math.max(last, now + Math.max(0, lagMs / 2 + (Math.random() - 0.5) * jitterMs));
-        setTimeout(run, at - now);
-        return at;
+        return Math.max(0, lagMs / 2 + (Math.random() - 0.5) * jitterMs);
     }
+}
+
+/**
+ * Delivers callbacks after a delay, strictly in the order they were pushed (like TCP):
+ * one queue and one timer, so two near-equal deadlines can never swap.
+ */
+class DelayLine {
+    private readonly queue: Array<{ at: number; run: () => void }> = [];
+    private timer: ReturnType<typeof setTimeout> | undefined;
+
+    push(delayMs: number, run: () => void): void {
+        if (delayMs === 0 && this.queue.length === 0) return run();
+        const last = this.queue.length ? this.queue[this.queue.length - 1].at : 0;
+        this.queue.push({ at: Math.max(last, performance.now() + delayMs), run });
+        if (this.timer === undefined) this.arm();
+    }
+
+    private arm(): void {
+        this.timer = setTimeout(this.drain, Math.max(0, this.queue[0].at - performance.now()));
+    }
+
+    private readonly drain = (): void => {
+        this.timer = undefined;
+        const now = performance.now();
+        while (this.queue.length && this.queue[0].at <= now + 1) this.queue.shift()!.run();
+        if (this.queue.length) this.arm();
+    };
 }
