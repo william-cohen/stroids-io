@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { TestHarness } from 'wrangler';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType, NO_INPUT_LEAD, TICK_MS,
-    copyShip, createShip, encodeHello, makeField, makeNearIndex, stepPlayer, type Snapshot,
+    copyShip, createShip, encodeHello, makeField, makeNearIndex, shipHitsAsteroid, stepPlayer, type Snapshot,
 } from '@stroids/shared';
 import type { Env, WorldStats } from '../src/World';
 import { MSG_BURST } from '../src/World';
@@ -122,6 +122,15 @@ describe('World', () => {
         // The thrust never happened: the ship kept turning right.
         expect(s2.you).toEqual(replay(c, s1, s2.tick, new Map(), INPUT_RIGHT));
         expect(s2.you.thrusting).toBe(false);
+    });
+
+    it('spawns clear of rocks, alive, and ignores ?spawn= outside `npm run dev`', async () => {
+        const c = await TestClient.join(url, 'Test', '/ws?spawn=1234,1234');
+        clients.push(c);
+        const s = await c.snapshotAt(0);
+        expect(s.you.alive).toBe(true);
+        expect(s.you.x === 1234 && s.you.y === 1234).toBe(false);
+        expect(shipHitsAsteroid(s.you, makeNearIndex(makeField(c.welcome!.seed)), s.tick)).toBe(false);
     });
 
     it('ignores malformed, oversized and repeated frames, and keeps ticking', async () => {

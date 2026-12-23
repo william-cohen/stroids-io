@@ -106,7 +106,7 @@ class Game {
         let shownAt = 0;
 
         function connect(): void {
-            const c = Connection.sameOrigin(LAG);
+            const c = Connection.sameOrigin(LAG, QUERY.get('spawn'));
             conn = c;
             lastSnapshotAt = performance.now(); // the watchdog also covers a Welcome that never comes
             clearEnemies();
