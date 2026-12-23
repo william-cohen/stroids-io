@@ -5,3 +5,4 @@ export * from './sim/hash';
 export * from './wire/codec';
 export * from './sim/rng';
 export * from './sim/asteroids';
+export * from './sim/collide';

@@ -1,0 +1,108 @@
+/**
+ * Life and death: a ship against the asteroid field, its score, and where it respawns.
+ *
+ * Like the rest of the sim this is deterministic. The asteroids are a pure function of the
+ * tick, inputs are tick-stamped, and the spawn point is drawn from an integer PRNG keyed on
+ * (seed, ship id, tick). So the client can run `stepPlayer` in its prediction and meet the
+ * same rocks, die on the same tick and come back at the same point as the server. The only
+ * math is what `asteroidsNear` uses (`+ - * /` on doubles) and `Math.fround`.
+ */
+import { GAME_SIZE, TICK_RATE } from '../constants';
+import { asteroidsNear, type NearIndex } from './asteroids';
+import { mix32, mulberry32 } from './rng';
+import { stepShip, type InputBits, type ShipState } from './ship';
+
+/** The ship's collision circle (2019: `Player.SIZE` 20). */
+export const SHIP_RADIUS = 20;
+/** Dead for this many ticks (3 s), then back. */
+export const RESPAWN_TICKS = 3 * TICK_RATE;
+/** +1 point every this many ticks alive: 10 points a second, as in 2019. */
+export const SCORE_EVERY_TICKS = 3;
+/** A spawn point has no asteroid within this distance on the tick it is used. */
+export const SPAWN_CLEAR = 200;
+/** Spawn points stay this far from the walls. */
+const SPAWN_MARGIN = 500;
+const SPAWN_TRIES = 32;
+
+/** What a step did to the ship's life. */
+export const LifeEvent = { None: 0, Died: 1, Respawned: 2 } as const;
+export type LifeEvent = (typeof LifeEvent)[keyof typeof LifeEvent];
+
+let found = false;
+const onRock = (): void => { found = true; };
+
+function rockWithin(index: NearIndex, tick: number, x: number, y: number, r: number): boolean {
+    found = false;
+    asteroidsNear(index, tick, x, y, r, onRock);
+    return found;
+}
+
+/**
+ * Whether the ship's circle touches any asteroid's circle at `tick` (circle against circle,
+ * touching counts). Throws a RangeError if the ship's position or `tick` isn't finite.
+ */
+export function shipHitsAsteroid(ship: ShipState, index: NearIndex, tick: number): boolean {
+    return rockWithin(index, tick, ship.x, ship.y, SHIP_RADIUS);
+}
+
+/**
+ * Put `s` at a point clear of asteroids at `tick`, alive, still, with score 0. The point is
+ * drawn from (field seed, `id`, `tick`), so everyone who knows those gets the same one. If
+ * no candidate is clear (it never happens with 500 rocks) the last one is used.
+ */
+export function spawnShip(s: ShipState, index: NearIndex, id: number, tick: number): void {
+    const rand = mulberry32(mix32(mix32(index.field.seed, id), tick >>> 0));
+    const span = GAME_SIZE - 2 * SPAWN_MARGIN;
+    let x = 0;
+    let y = 0;
+    for (let i = 0; i < SPAWN_TRIES; i++) {
+        x = Math.fround(SPAWN_MARGIN + rand() * span);
+        y = Math.fround(SPAWN_MARGIN + rand() * span);
+        if (!rockWithin(index, tick, x, y, SPAWN_CLEAR)) break;
+    }
+    s.x = x;
+    s.y = y;
+    s.vx = 0;
+    s.vy = 0;
+    s.thrusting = false;
+    s.alive = true;
+    s.respawnTick = tick;
+    s.score = 0;
+    s.grace = false;
+}
+
+/** Kill `s` on `tick`: it stays where it died, still, until `tick + RESPAWN_TICKS`. */
+export function killShip(s: ShipState, tick: number): void {
+    s.alive = false;
+    s.respawnTick = tick + RESPAWN_TICKS;
+    s.vx = 0;
+    s.vy = 0;
+    s.thrusting = false;
+    s.score = 0;
+    s.grace = false;
+}
+
+/**
+ * One tick of one player: the server's rule and the predictor's. A dead ship ignores input
+ * and respawns on its `respawnTick`. A live one flies (`stepShip`), then meets the asteroids
+ * as they are at `tick`: touching one kills it, unless it has `grace`, which lasts until the
+ * first tick it touches none. Surviving a tick scores.
+ */
+export function stepPlayer(s: ShipState, bits: InputBits, tick: number, index: NearIndex, id: number): LifeEvent {
+    if (!s.alive) {
+        if (tick < s.respawnTick) return LifeEvent.None;
+        spawnShip(s, index, id, tick);
+        return LifeEvent.Respawned;
+    }
+    stepShip(s, bits);
+    if (shipHitsAsteroid(s, index, tick)) {
+        if (!s.grace) {
+            killShip(s, tick);
+            return LifeEvent.Died;
+        }
+    } else {
+        s.grace = false;
+    }
+    if ((tick - s.respawnTick) % SCORE_EVERY_TICKS === 0) s.score++;
+    return LifeEvent.None;
+}

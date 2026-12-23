@@ -1,0 +1,164 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RESPAWN_TICKS, TICK_MS } from '@stroids/shared';
+import { startSim, type NetOptions } from './netsim';
+import { MAX_CATCH_UP } from '../src/World';
+
+beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
+afterEach(() => { vi.useRealTimers(); });
+
+/** Players wander through the real field for `seconds`; count deaths predicted vs the server's. */
+async function crowd(net: NetOptions, players: number, seconds: number) {
+    const sim = await startSim();
+    const cs = Array.from({ length: players }, (_, i) => sim.join({ ...net, seed: 10 + i }));
+    cs.forEach((c, i) => sim.wander(c, 100 + i));
+    await sim.run(seconds * 1000);
+    let server = 0;
+    let predicted = 0;
+    let missed = 0;
+    let phantom = 0;
+    let lifeMispredictions = 0;
+    for (const c of cs) {
+        // Only deaths the server has had time to report.
+        const last = c.session.latest!.tick;
+        const s = new Set(c.session.serverDeaths.filter((t) => t <= last));
+        const p = new Set(c.session.predictor.predictedDeaths.filter((t) => t <= last));
+        server += s.size;
+        predicted += p.size;
+        for (const t of s) if (!p.has(t)) missed++;
+        for (const t of p) if (!s.has(t)) phantom++;
+        lifeMispredictions += c.session.predictor.lifeMispredictions;
+    }
+    const st = sim.stats();
+    return {
+        net: `lag ${net.lagMs} jitter ${net.jitterMs}`, players, seconds,
+        serverDeaths: server, predictedDeaths: predicted, missed, phantom, lifeMispredictions,
+        respawns: st.respawns, droppedLate: st.droppedLate, cs, sim,
+    };
+}
+
+describe('deaths over a simulated network (real World, real client Sessions)', () => {
+    it.each([
+        { lagMs: 200, jitterMs: 30 },
+        { lagMs: 400, jitterMs: 60 },
+        { lagMs: 200, jitterMs: 120 },
+    ])('predicted deaths match the server\'s at $lagMs ms lag and $jitterMs ms jitter', async (net) => {
+        const { cs, sim, ...r } = await crowd(net, 4, 300);
+        console.log(JSON.stringify(r));
+        void cs; void sim;
+        expect(r.serverDeaths).toBeGreaterThan(20); // wandering really does hit rocks
+        expect(r.missed + r.phantom).toBe(0);
+    }, 60_000);
+
+    it('you die on the tick of contact, before the server can say so, and respawn 3 s later', async () => {
+        const { cs } = await crowd({ lagMs: 200, jitterMs: 30 }, 1, 60);
+        const c = cs[0];
+        const first = c.session.serverDeaths[0];
+        expect(c.session.predictor.predictedDeaths[0]).toBe(first);
+        // The local clock runs ahead of the server by half the round trip plus the buffer,
+        // so the predicted death is drawn at least ~100 ms before Died could arrive.
+        expect(c.session.clock.tick - c.session.latest!.tick).toBeGreaterThan(100 / TICK_MS);
+        const s = c.session.predictor.state;
+        expect(s.respawnTick === first + RESPAWN_TICKS || s.respawnTick > first).toBe(true);
+    }, 30_000);
+
+    it('another tab sees the death, at its death tick in its own (past) draw time', async () => {
+        const sim = await startSim();
+        const a = sim.join({ lagMs: 200, jitterMs: 30, seed: 1 });
+        const b = sim.join({ lagMs: 200, jitterMs: 30, seed: 2 });
+        await sim.run(500);
+        sim.place(a, 5000, 5000);
+        const bId = b.session.welcome!.you;
+        // Keep A near B: A follows B around (as if it flew there), so B stays in view.
+        const players = (sim.world as unknown as { players: Map<WebSocket, { ship: { x: number; y: number; vx: number; vy: number } }> }).players;
+        sim.wander(b, 9);
+        const follow = setInterval(() => {
+            const bs = players.get(b.ws)!.ship;
+            sim.place(a, Math.min(9900, bs.x + 300), bs.y);
+        }, 500);
+        const seen: Array<{ tick: number; interp: number; drawnAlive: boolean | undefined }> = [];
+        const sampler = setInterval(() => {
+            const interp = a.session.clock.interpTick(Date.now());
+            a.session.interp.update(interp);
+            a.session.takeDeaths(interp, (d) => {
+                if (d.id === bId) seen.push({ tick: d.tick, interp, drawnAlive: undefined });
+            });
+            // One frame after the death plays, B is drawn dead.
+            const last = seen[seen.length - 1];
+            if (last && last.drawnAlive === undefined && interp > last.tick) last.drawnAlive = a.session.interp.get(bId)?.pose.alive;
+        }, 1000 / 60);
+        await sim.run(120_000);
+        clearInterval(follow);
+        clearInterval(sampler);
+        const bDeaths = b.session.serverDeaths;
+        expect(bDeaths.length).toBeGreaterThan(1);
+        expect(seen.length).toBeGreaterThan(0);
+        for (const s of seen) {
+            expect(bDeaths).toContain(s.tick);
+            // Played on the first frame whose draw time reached the death tick.
+            expect(s.interp - s.tick).toBeGreaterThanOrEqual(0);
+            expect(s.interp - s.tick).toBeLessThan(1);
+            if (s.drawnAlive !== undefined) expect(s.drawnAlive).toBe(false);
+        }
+    }, 30_000);
+
+    it('both tabs agree on the leader, by id and name; nobody leads at the start', async () => {
+        const sim = await startSim();
+        const a = sim.join({ lagMs: 200, jitterMs: 30, seed: 1 });
+        const b = sim.join({ lagMs: 200, jitterMs: 30, seed: 2 });
+        const leadersA: number[] = [];
+        const onLeader = a.session.onLeader.bind(a.session);
+        a.session.onLeader = (l) => { leadersA.push(l.id); onLeader(l); };
+        await sim.run(400);
+        // The Leader message after Welcome says nobody, as no one has scored yet; then someone does.
+        expect(leadersA[0]).toBe(0);
+        expect(leadersA.length).toBeGreaterThan(1);
+        sim.wander(a, 1);
+        sim.wander(b, 2);
+        let agree = 0;
+        let changes = 0;
+        let last = -1;
+        let leaderSeen = 0;
+        for (let i = 0; i < 600; i++) {
+            await sim.run(100);
+            const la = a.session.latest!;
+            const lb = b.session.latest!;
+            if (la.tick !== lb.tick) continue; // compare like with like
+            expect(la.leaderId).toBe(lb.leaderId);
+            if (la.leaderId) {
+                leaderSeen++;
+                expect(a.session.leaderNow()!.name).toBe('sim');
+                expect(b.session.leaderNow()!.name).toBe('sim');
+            }
+            if (la.leaderId !== last) changes++;
+            last = la.leaderId;
+            agree++;
+        }
+        expect(agree).toBeGreaterThan(50);
+        expect(leaderSeen).toBeGreaterThan(0);
+        expect(changes).toBeGreaterThan(1);
+    }, 30_000);
+});
+
+describe('the stall rule', () => {
+    it(`steps up to ${MAX_CATCH_UP} missed ticks in full; past that skips and gives live ships grace`, async () => {
+        const sim = await startSim();
+        sim.join({ lagMs: 0, jitterMs: 0 });
+        await sim.run(1000);
+        // A 0.5 s stall (15 ticks): all stepped, no grace.
+        let before = sim.stats();
+        vi.setSystemTime(Date.now() + 500);
+        await sim.run(TICK_MS + 1);
+        let after = sim.stats();
+        expect(after.ticksRun - before.ticksRun).toBeGreaterThanOrEqual(15);
+        expect(after.graceGiven).toBe(0);
+        // A 2 s stall (60 ticks): the last 30 are stepped, the rest skipped, grace given.
+        before = after;
+        vi.setSystemTime(Date.now() + 2000);
+        await sim.run(TICK_MS + 1);
+        after = sim.stats();
+        expect(after.ticksRun - before.ticksRun).toBeGreaterThanOrEqual(MAX_CATCH_UP);
+        expect(after.ticksRun - before.ticksRun).toBeLessThanOrEqual(MAX_CATCH_UP + 2);
+        expect(after.graceGiven - before.graceGiven).toBe(after.deaths > before.deaths ? 0 : 1);
+        expect(after.tick).toBe(Math.floor((Date.now() - (sim.world as unknown as { epochMs: number }).epochMs) / TICK_MS));
+    });
+});

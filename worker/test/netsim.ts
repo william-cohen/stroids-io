@@ -7,7 +7,7 @@
 import { vi } from 'vitest';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType,
-    decodeEnter, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeEnter, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
 } from '@stroids/shared';
 import { World, type WorldStats } from '../src/World';
 import { Session } from '../../client/src/net/Session';
@@ -65,7 +65,8 @@ export interface SimClient {
     ws: WebSocket;
 }
 
-export async function startSim() {
+/** `asteroids: 0` gives an empty sky, for tests of flight alone (a ship flying circles for 30 s would hit a rock). */
+export async function startSim(simOpts: { asteroids?: number } = {}) {
     // The World spawns ships at a random heading: seed it, so a run is the same every time.
     vi.spyOn(Math, 'random').mockImplementation(rng(0x5eed));
     const storage = new Map<string, unknown>();
@@ -79,7 +80,7 @@ export async function startSim() {
         getWebSockets: () => sockets,
         acceptWebSocket: (ws: unknown) => sockets.push(ws),
     } as unknown as DurableObjectState;
-    const world = new World(ctx, {} as never);
+    const world = new World(ctx, {} as never, Date.now, simOpts.asteroids);
     await vi.advanceTimersByTimeAsync(0);
 
     const clients: SimClient[] = [];
@@ -89,7 +90,7 @@ export async function startSim() {
         const up = link(opts, random);
         const down = link(opts, random, opts.stalls);
         const c: SimClient = {
-            session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
+            session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false, alive: true }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
         };
         const ws = {
             send(data: ArrayBuffer | Uint8Array) {
@@ -99,6 +100,8 @@ export async function startSim() {
                     if (type === MsgType.Welcome) c.session.onWelcome(decodeWelcome(copy)!, Date.now() - helloAt, Date.now());
                     if (type === MsgType.Enter) c.session.onEnter(decodeEnter(copy)!);
                     if (type === MsgType.Leave) c.session.onLeave(decodeLeave(copy)!);
+                    if (type === MsgType.Died) c.session.onDied(decodeDied(copy)!);
+                    if (type === MsgType.Leader) c.session.onLeader(decodeLeader(copy)!);
                     if (type === MsgType.Snapshot) {
                         c.session.onSnapshot(decodeSnapshot(copy)!, Date.now());
                         c.errors.push(c.session.predictor.lastError);
@@ -112,7 +115,7 @@ export async function startSim() {
         c.session = new Session((seq, tick, bits) => {
             const msg = encodeInput(seq, tick, bits);
             up(() => world.webSocketMessage(ws, msg));
-        });
+        }, simOpts.asteroids);
         c.ws = ws;
         const helloAt = Date.now();
         const hello = encodeHello('sim');

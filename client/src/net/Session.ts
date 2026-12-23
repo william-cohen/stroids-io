@@ -1,4 +1,7 @@
-import { NO_INPUT_LEAD, type Enter, type InputBits, type Leave, type Snapshot, type Welcome } from '@stroids/shared';
+import {
+    NO_INPUT_LEAD, makeField, makeNearIndex,
+    type AsteroidField, type Died, type Enter, type InputBits, type Leader, type Leave, type Snapshot, type Welcome,
+} from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
 import { ServerClock } from './ServerClock';
 import { Predictor, type Pose } from '../predict/Predictor';
@@ -21,13 +24,30 @@ export class Session {
     lateInputs = 0;
     lastLead = 0;
     maxError = 0;
+    /** The world's asteroid field, from Welcome's seed (the same one every client builds). */
+    field: AsteroidField | undefined;
+    /** Who leads, by the server's last Leader message (id 0: nobody). */
+    leader: Leader = { id: 0, name: '' };
+    /**
+     * Names from the last few Leader messages, by id. A Leader message arrives just before the
+     * snapshot that names its leader, so for a moment the latest snapshot still names the one before.
+     */
+    private readonly leaderNames = new Map<number, string>();
+    /** Ticks the server says our own ship died on, from Died: what tests check predictions against. */
+    readonly serverDeaths: number[] = [];
+    /** Other ships' deaths not yet reached by the interp tick, oldest first. */
+    private readonly pendingDeaths: Died[] = [];
 
-    constructor(send: (seq: number, tick: number, bits: InputBits) => void) {
+    /** `asteroidCount` is for tests (an empty sky); it must match the server's. */
+    constructor(send: (seq: number, tick: number, bits: InputBits) => void, private readonly asteroidCount?: number) {
         this.predictor = new Predictor(send);
     }
 
     onWelcome(w: Welcome, helloRttMs: number, nowMs: number): void {
         this.welcome = w;
+        if (this.field?.seed !== w.seed) this.field = makeField(w.seed, this.asteroidCount);
+        // Prediction's own index: the server's tick, the drawing and prediction never share one.
+        this.predictor.setLife(makeNearIndex(this.field), w.you);
         this.clock.start(w.tick, helloRttMs, nowMs);
     }
 
@@ -37,6 +57,42 @@ export class Session {
 
     onLeave(l: Leave): void {
         this.interp.leave(l.id);
+    }
+
+    onLeader(l: Leader): void {
+        if (!this.welcome) return;
+        this.leader = l;
+        this.leaderNames.delete(l.id);
+        this.leaderNames.set(l.id, l.name);
+        if (this.leaderNames.size > 4) this.leaderNames.delete(this.leaderNames.keys().next().value!);
+    }
+
+    /** A ship died. Ours is predicted already; another's waits until it is drawn at that tick. */
+    onDied(d: Died): void {
+        if (!this.welcome) return;
+        if (d.id === this.welcome.you) {
+            this.serverDeaths.push(d.tick);
+            if (this.serverDeaths.length > 256) this.serverDeaths.shift();
+        } else {
+            this.pendingDeaths.push(d);
+        }
+    }
+
+    /** Call `visit` for each other ship's death the interp tick has now reached, once each. */
+    takeDeaths(interpTick: number, visit: (d: Died) => void): void {
+        while (this.pendingDeaths.length && this.pendingDeaths[0].tick <= interpTick) visit(this.pendingDeaths.shift()!);
+    }
+
+    /** The leader's name, id and score as the HUD should show them, or undefined while nobody leads. */
+    leaderNow(): { id: number; name: string; score: number } | undefined {
+        const snap = this.latest;
+        if (!snap || snap.leaderId === 0) return undefined;
+        const you = this.welcome?.you;
+        // Our own score is predicted, so if we lead show that rather than the server's older count.
+        const ours = snap.leaderId === you && this.predictor.state.alive;
+        const score = ours ? this.predictor.state.score : snap.leaderScore;
+        const name = this.leaderNames.get(snap.leaderId) ?? '';
+        return { id: snap.leaderId, name, score };
     }
 
     onSnapshot(snap: Snapshot, nowMs: number): void {

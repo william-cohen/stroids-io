@@ -148,7 +148,7 @@ describe('other ships over a simulated network (real World, real client Sessions
      * the tick A is drawing it at.
      */
     async function watch(net: NetOptions, opts: { seconds?: number; hideA?: [number, number]; seeds?: [number, number] } = {}) {
-        const sim = await startSim();
+        const sim = await startSim({ asteroids: 0 });
         const a = sim.join({ ...net, seed: opts.seeds?.[0] ?? 3 });
         const b = sim.join({ ...net, seed: opts.seeds?.[1] ?? 4 });
         await sim.run(500); // the Hellos arrive
@@ -371,7 +371,7 @@ describe('other ships over a simulated network (real World, real client Sessions
     });
 
     it('B leaving and coming back: A sees B go and return', async () => {
-        const sim = await startSim();
+        const sim = await startSim({ asteroids: 0 });
         const a = sim.join({ lagMs: 100, jitterMs: 20, seed: 3 });
         const b = sim.join({ lagMs: 100, jitterMs: 20, seed: 4 });
         await sim.run(500);

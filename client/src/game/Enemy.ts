@@ -23,8 +23,9 @@ class Enemy {
     /** Pose from the track, or hide until its first snapshot is reached. */
     draw(): void {
         const { drawn, pose } = this.track;
-        this.sprite.visible = this.label.visible = drawn;
-        if (!drawn) return;
+        const shown = drawn && pose.alive;
+        this.sprite.visible = this.label.visible = shown;
+        if (!shown) return;
         poseShipSprite(this.sprite, pose.x, pose.y, pose.angle, pose.thrusting);
         this.label.x = pose.x;
         this.label.y = pose.y + NAME_OFFSET;

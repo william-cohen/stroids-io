@@ -10,11 +10,24 @@
  * Server -> client
  *   Welcome   [0]=3  [1] u16 you  [3] u32 tick  [7] f64 epochMs  [15] u32 seed    19 bytes
  *   Snapshot  [0]=4  [1] u32 tick  [5] u32 ackSeq  [9] i8 inputLead
- *                    [10] Ship you  [29] u16 count  [31] count x (u16 id, Ship)
+ *                    [10] u16 leaderId  [12] u32 leaderScore
+ *                    [16] Ship you  [43] u16 count  [45] count x (u16 id, Ship)
  *   Enter     [0]=5  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship came into view
  *   Leave     [0]=6  [1] u16 id                                      3 bytes, a ship left it
+ *   Died      [0]=7  [1] u16 id  [3] u32 tick  [7] f32 x  [11] f32 y  15 bytes
+ *   Leader    [0]=8  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    who leads now (id 0: nobody)
  *
- *   Ship (19 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle, u8 flags (bit 0 = thrusting)
+ *   Ship (27 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
+ *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace),
+ *                    u32 respawnTick, u32 score
+ *
+ * Snapshot.leaderId is the ship with the highest score, or 0 while every score is 0;
+ * leaderScore is its score at Snapshot.tick. The server sends Leader (with the name) to
+ * everyone whenever the leader changes, and once after Welcome, before any snapshot that
+ * names that leader, so the name never depends on the leader being in view.
+ *
+ * Died is sent on the tick a ship hits an asteroid, to that ship's player and to everyone
+ * who has it in view: `tick` is the tick of the hit and (x, y) where it happened.
  *
  * Snapshot.tick is the tick whose step produced `you`. Snapshot.ackSeq is the seq of
  * the last input the server applied for you. Snapshot.inputLead is how many ticks
@@ -40,6 +53,8 @@ export const MsgType = {
     Snapshot: 4,
     Enter: 5,
     Leave: 6,
+    Died: 7,
+    Leader: 8,
 } as const;
 export type MsgType = (typeof MsgType)[keyof typeof MsgType];
 
@@ -53,8 +68,10 @@ export const NO_INPUT_LEAD = 127;
 
 export const INPUT_BYTES = 10;
 export const WELCOME_BYTES = 19;
-export const SHIP_BYTES = 19;
-const SNAPSHOT_HEADER = 10 + SHIP_BYTES + 2;
+export const SHIP_BYTES = 27;
+export const DIED_BYTES = 15;
+const YOU_AT = 16;
+const SNAPSHOT_HEADER = YOU_AT + SHIP_BYTES + 2;
 const OTHER_BYTES = 2 + SHIP_BYTES;
 
 export interface Hello { name: string }
@@ -62,11 +79,16 @@ export interface Input { seq: number; tick: number; bits: number }
 export interface Welcome { you: number; tick: number; epochMs: number; seed: number }
 export interface Enter { id: number; name: string }
 export interface Leave { id: number }
+export interface Died { id: number; tick: number; x: number; y: number }
+export interface Leader { id: number; name: string }
 export interface OtherShip { id: number; ship: ShipState }
 export interface Snapshot {
     tick: number;
     ackSeq: number;
     inputLead: number;
+    /** 0 when nobody leads. */
+    leaderId: number;
+    leaderScore: number;
     you: ShipState;
     others: OtherShip[];
 }
@@ -165,7 +187,9 @@ function writeShip(v: DataView, at: number, s: ShipState): void {
     v.setFloat32(at + 8, s.vx, true);
     v.setFloat32(at + 12, s.vy, true);
     v.setUint16(at + 16, s.angle, true);
-    v.setUint8(at + 18, s.thrusting ? 1 : 0);
+    v.setUint8(at + 18, (s.thrusting ? 1 : 0) | (s.alive ? 2 : 0) | (s.grace ? 4 : 0));
+    v.setUint32(at + 19, s.respawnTick, true);
+    v.setUint32(at + 23, s.score, true);
 }
 
 function readShip(v: DataView, at: number): ShipState | null {
@@ -175,8 +199,12 @@ function readShip(v: DataView, at: number): ShipState | null {
     const vy = v.getFloat32(at + 12, true);
     const angle = v.getUint16(at + 16, true);
     const flags = v.getUint8(at + 18);
-    if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 1) return null;
-    return { x, y, vx, vy, angle, thrusting: flags === 1 };
+    if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 7) return null;
+    return {
+        x, y, vx, vy, angle,
+        thrusting: (flags & 1) !== 0, alive: (flags & 2) !== 0, grace: (flags & 4) !== 0,
+        respawnTick: v.getUint32(at + 19, true), score: v.getUint32(at + 23, true),
+    };
 }
 
 // --- Snapshot ---
@@ -190,7 +218,7 @@ export function snapshotBytes(otherCount: number): number {
  * a buffer; the returned view covers just the message.
  */
 export function encodeSnapshot(
-    s: { tick: number; ackSeq: number; inputLead: number; you: ShipState },
+    s: { tick: number; ackSeq: number; inputLead: number; leaderId: number; leaderScore: number; you: ShipState },
     others: ReadonlyArray<OtherShip>,
     into?: ArrayBuffer,
 ): Uint8Array {
@@ -202,8 +230,10 @@ export function encodeSnapshot(
     v.setUint32(5, s.ackSeq, true);
         // Real leads clamp to [-128, 126] so they can never read as NO_INPUT_LEAD (127).
     v.setInt8(9, s.inputLead === NO_INPUT_LEAD ? NO_INPUT_LEAD : Math.max(-128, Math.min(NO_INPUT_LEAD - 1, s.inputLead)));
-    writeShip(v, 10, s.you);
-    v.setUint16(10 + SHIP_BYTES, others.length, true);
+    v.setUint16(10, s.leaderId, true);
+    v.setUint32(12, s.leaderScore, true);
+    writeShip(v, YOU_AT, s.you);
+    v.setUint16(YOU_AT + SHIP_BYTES, others.length, true);
     let at = SNAPSHOT_HEADER;
     for (const o of others) {
         v.setUint16(at, o.id, true);
@@ -216,9 +246,9 @@ export function encodeSnapshot(
 export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot | null {
     const v = view(data);
     if (v.byteLength < SNAPSHOT_HEADER || v.getUint8(0) !== MsgType.Snapshot) return null;
-    const count = v.getUint16(10 + SHIP_BYTES, true);
+    const count = v.getUint16(YOU_AT + SHIP_BYTES, true);
     if (v.byteLength !== snapshotBytes(count)) return null;
-    const you = readShip(v, 10);
+    const you = readShip(v, YOU_AT);
     if (!you) return null;
     const others: OtherShip[] = [];
     let at = SNAPSHOT_HEADER;
@@ -228,25 +258,36 @@ export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot | 
         others.push({ id: v.getUint16(at, true), ship });
         at += OTHER_BYTES;
     }
-    return { tick: v.getUint32(1, true), ackSeq: v.getUint32(5, true), inputLead: v.getInt8(9), you, others };
+    return {
+        tick: v.getUint32(1, true), ackSeq: v.getUint32(5, true), inputLead: v.getInt8(9),
+        leaderId: v.getUint16(10, true), leaderScore: v.getUint32(12, true), you, others,
+    };
 }
 
 // --- Enter / Leave ---
 
 export function encodeEnter(id: number, name: string): ArrayBuffer {
+    return encodeIdName(MsgType.Enter, id, name);
+}
+
+export function decodeEnter(data: ArrayBuffer | ArrayBufferView): Enter | null {
+    return decodeIdName(MsgType.Enter, data);
+}
+
+function encodeIdName(type: MsgType, id: number, name: string): ArrayBuffer {
     const bytes = nameBytes(name);
     const out = new Uint8Array(4 + bytes.length);
     const v = new DataView(out.buffer);
-    v.setUint8(0, MsgType.Enter);
+    v.setUint8(0, type);
     v.setUint16(1, id, true);
     v.setUint8(3, bytes.length);
     out.set(bytes, 4);
     return out.buffer;
 }
 
-export function decodeEnter(data: ArrayBuffer | ArrayBufferView): Enter | null {
+function decodeIdName(type: MsgType, data: ArrayBuffer | ArrayBufferView): { id: number; name: string } | null {
     const v = view(data);
-    if (v.byteLength < 4 || v.getUint8(0) !== MsgType.Enter) return null;
+    if (v.byteLength < 4 || v.getUint8(0) !== type) return null;
     const len = v.getUint8(3);
     if (len > MAX_NAME_BYTES || v.byteLength !== 4 + len) return null;
     try {
@@ -269,4 +310,34 @@ export function decodeLeave(data: ArrayBuffer | ArrayBufferView): Leave | null {
     const v = view(data);
     if (v.byteLength !== LEAVE_BYTES || v.getUint8(0) !== MsgType.Leave) return null;
     return { id: v.getUint16(1, true) };
+}
+
+// --- Died / Leader ---
+
+export function encodeDied(d: Died): ArrayBuffer {
+    const v = new DataView(new ArrayBuffer(DIED_BYTES));
+    v.setUint8(0, MsgType.Died);
+    v.setUint16(1, d.id, true);
+    v.setUint32(3, d.tick, true);
+    v.setFloat32(7, d.x, true);
+    v.setFloat32(11, d.y, true);
+    return v.buffer;
+}
+
+export function decodeDied(data: ArrayBuffer | ArrayBufferView): Died | null {
+    const v = view(data);
+    if (v.byteLength !== DIED_BYTES || v.getUint8(0) !== MsgType.Died) return null;
+    const x = v.getFloat32(7, true);
+    const y = v.getFloat32(11, true);
+    if (!Number.isFinite(x + y)) return null;
+    return { id: v.getUint16(1, true), tick: v.getUint32(3, true), x, y };
+}
+
+/** Who leads now; id 0 (with an empty name) means nobody. */
+export function encodeLeader(id: number, name: string): ArrayBuffer {
+    return encodeIdName(MsgType.Leader, id, name);
+}
+
+export function decodeLeader(data: ArrayBuffer | ArrayBufferView): Leader | null {
+    return decodeIdName(MsgType.Leader, data);
 }

@@ -1,4 +1,4 @@
-import { angleDelta, createShip, type ShipState } from '@stroids/shared';
+import { RESPAWN_TICKS, angleDelta, copyShip, createShip, type ShipState } from '@stroids/shared';
 
 /** Snapshots kept per ship: 16 is over 2 s at 15 Hz, far more than the draw delay needs. */
 const KEEP = 16;
@@ -40,14 +40,18 @@ export class Track {
             this.head = (this.head + 1) % KEEP;
         }
         this.ticks[slot] = tick;
-        const d = this.states[slot];
-        d.x = s.x; d.y = s.y; d.vx = s.vx; d.vy = s.vy; d.angle = s.angle; d.thrusting = s.thrusting;
+        copyShip(s, this.states[slot]);
     }
 
     /**
      * Fill `pose` for `tick`. Between the two snapshots around it this blends them; before
      * the first it draws nothing, and past the last it holds the last (and returns
      * 'held': the buffer ran dry, which is what the draw delay is there to prevent).
+     *
+     * `pose.alive` is exact to the tick: a ship that died between two snapshots is dead
+     * from its death tick (its respawn tick less RESPAWN_TICKS). A respawn is a teleport,
+     * marked by a new `respawnTick`, so it is never blended: the ship shows at its new
+     * spawn point from its respawn tick on.
      */
     sample(tick: number): 'ok' | 'held' | 'none' {
         const { count, head, ticks, states } = this;
@@ -58,12 +62,23 @@ export class Track {
         while (i + 1 < count && ticks[(head + i + 1) % KEEP] <= tick) i++;
         const a = states[(head + i) % KEEP];
         if (i + 1 === count) {
-            copy(a, this.pose);
+            copyShip(a, this.pose);
             return tick > ticks[(head + i) % KEEP] ? 'held' : 'ok';
         }
         const t0 = ticks[(head + i) % KEEP];
         const t1 = ticks[(head + i + 1) % KEEP];
-        blend(a, states[(head + i + 1) % KEEP], (tick - t0) / (t1 - t0), t1 - t0, this.pose);
+        const b = states[(head + i + 1) % KEEP];
+        if (b.alive && (!a.alive || a.respawnTick !== b.respawnTick)) {
+            // Respawned between the two (and maybe died first): no path joins them.
+            copyShip(tick >= b.respawnTick ? b : a, this.pose);
+            if (tick < b.respawnTick) this.pose.alive = false;
+        } else if (!a.alive) {
+            copyShip(a, this.pose);
+        } else {
+            blend(a, b, (tick - t0) / (t1 - t0), t1 - t0, this.pose);
+            // Died between the two: dead from the death tick.
+            this.pose.alive = b.alive || tick < b.respawnTick - RESPAWN_TICKS;
+        }
         return 'ok';
     }
 }
@@ -159,10 +174,6 @@ export class Interpolator {
     }
 }
 
-function copy(a: ShipState, to: ShipState): void {
-    to.x = a.x; to.y = a.y; to.vx = a.vx; to.vy = a.vy; to.angle = a.angle; to.thrusting = a.thrusting;
-}
-
 /** Past this many ticks between two snapshots (a stall: they are normally 2 apart) the curve's tangents would swing a still ship wide, so blend in a straight line. */
 const MAX_CURVE_SPAN = 4;
 
@@ -179,6 +190,9 @@ function blend(a: ShipState, b: ShipState, u: number, span: number, to: ShipStat
     // The short way round: may leave [0, ANGLE_UNITS) (it is only ever drawn).
     to.angle = a.angle + angleDelta(b.angle, a.angle) * u;
     to.thrusting = a.thrusting;
+    to.respawnTick = a.respawnTick;
+    to.score = a.score;
+    to.grace = a.grace;
 }
 
 function hermite(a: ShipState, b: ShipState, u: number, span: number, to: ShipState): void {

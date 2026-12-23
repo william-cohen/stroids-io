@@ -1,4 +1,5 @@
 import {
+    ASTEROID_COUNT,
     GAME_SIZE,
     MAX_CLIENT_MESSAGE_BYTES,
     MsgType,
@@ -17,11 +18,11 @@ import {
     encodeWelcome,
     messageType,
     snapshotBytes,
-    stepShip,
     type InputBits,
     type OtherShip,
     type ShipState,
 } from '@stroids/shared';
+import { Lives, type LivesStats } from './lives';
 import { ShipGrid } from './ShipGrid';
 import { sanitizeName } from './validate';
 
@@ -41,8 +42,11 @@ export const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
 
 /** An input may be stamped at most this many ticks ahead (2 s); further ahead it is dropped. */
 export const MAX_INPUT_LEAD = 60;
-/** After a stall the loop runs at most this many ticks at once, then skips ahead. */
-export const MAX_CATCH_UP = 5;
+/**
+ * After a stall the loop runs at most this many ticks at once (with every rule, collisions
+ * included), then skips ahead; ships alive after a skip get grace (see Lives.skipped).
+ */
+export const MAX_CATCH_UP = 30;
 export const MAX_PLAYERS = 64;
 /** Per-socket message budget: inputs come at 30/s, so this leaves room for jitter bursts. */
 export const MSG_RATE = 60;
@@ -92,8 +96,7 @@ interface Player {
     tokensAt: number;
     /**
      * The other players this client has been told about (sent Enter, not yet Leave).
-     * Only these appear in its snapshots. #38 hangs collisions and the leader off the
-     * same set.
+     * Only these appear in its snapshots, and only they hear of this ship's death (Died).
      */
     visible: Set<Player>;
     /** Marks the players found near this client in the current pass; see sendSnapshots. */
@@ -101,7 +104,7 @@ interface Player {
 }
 
 /** Counters for tests and the debug overlay; not part of the game. */
-export interface WorldStats {
+export interface WorldStats extends LivesStats {
     players: number;
     sockets: number;
     loopRunning: boolean;
@@ -156,7 +159,11 @@ export class World {
     private readonly entering: Player[] = [];
     private pass = 0;
     private snapshotBuf = new ArrayBuffer(snapshotBytes(MAX_PLAYERS));
-    private readonly stats: Omit<WorldStats, 'players' | 'sockets' | 'loopRunning' | 'tick'> = {
+    /** Collisions, score and the leader; made once the seed is known. */
+    private lives!: Lives<Player>;
+    /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
+    private readonly devSpawn = new Map<WebSocket, { x: number; y: number }>();
+    private readonly stats: Omit<WorldStats, 'players' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats> = {
         loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, kicked: 0,
         snapshotsSent: 0, snapshotBytes: 0, othersSent: 0, enters: 0, leaves: 0,
     };
@@ -170,8 +177,10 @@ export class World {
 
     constructor(
         private readonly ctx: DurableObjectState,
-        env: Env,
+        private readonly env: Env,
         private readonly now: () => number = Date.now,
+        /** Tests only: fewer asteroids (0 for an empty sky). Clients must build the same field. */
+        private readonly asteroidCount = ASTEROID_COUNT,
     ) {
         this.helloTimeoutMs = Number(env.HELLO_TIMEOUT_MS ?? DEFAULT_HELLO_TIMEOUT_MS);
         this.idleTimeoutMs = Number(env.IDLE_TIMEOUT_MS ?? DEFAULT_IDLE_TIMEOUT_MS);
@@ -187,6 +196,7 @@ export class World {
             }
             this.epochMs = epochMs;
             this.seed = seed;
+            this.lives = new Lives(seed, this.asteroidCount);
             this.tick = this.tickAt(this.now());
         });
     }
@@ -211,6 +221,8 @@ export class World {
             this.alarmAt = attachment.acceptedAt + this.helloTimeoutMs;
             await this.ctx.storage.setAlarm(this.alarmAt);
         }
+        const spawn = devSpawnFrom(this.env, request.url);
+        if (spawn) this.devSpawn.set(server, spawn);
         return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -288,6 +300,7 @@ export class World {
     getStats(): WorldStats {
         return {
             ...this.stats,
+            ...this.lives.stats,
             players: this.players.size,
             sockets: this.ctx.getWebSockets().length,
             loopRunning: this.timer !== undefined,
@@ -315,11 +328,7 @@ export class World {
         let id = this.nextId;
         while (used.has(id)) id = (id % 0xffff) + 1;
         this.nextId = (id % 0xffff) + 1;
-        const ship = createShip(
-            GAME_SIZE * (0.4 + 0.2 * Math.random()),
-            GAME_SIZE * (0.4 + 0.2 * Math.random()),
-            Math.floor(Math.random() * 4096),
-        );
+        const ship = createShip(0, 0, Math.floor(Math.random() * 4096));
         const player: Player = {
             id, name: sanitizeName(hello.name), ws, ship,
             inputs: Array.from({ length: RING }, () => ({ tick: -1, seq: 0, bits: 0 })),
@@ -327,8 +336,11 @@ export class World {
             tokens: MSG_BURST, tokensAt: this.now(),
             visible: new Set(), seen: 0,
         };
+        this.lives.spawn(player, this.tick, this.devSpawn.get(ws));
+        this.devSpawn.delete(ws);
         this.players.set(ws, player);
         ws.send(encodeWelcome({ you: id, tick: this.tick, epochMs: this.epochMs, seed: this.seed }));
+        ws.send(this.lives.leaderMessage());
     }
 
     private onInput(player: Player | undefined, message: ArrayBuffer): void {
@@ -367,6 +379,7 @@ export class World {
     }
 
     private leave(ws: WebSocket): void {
+        this.devSpawn.delete(ws);
         this.players.delete(ws);
         if (this.players.size === 0) this.stopLoop();
     }
@@ -405,7 +418,10 @@ export class World {
 
     private readonly wake = (): void => {
         const target = this.tickAt(this.now());
-        if (target - this.tick > MAX_CATCH_UP) this.tick = target - MAX_CATCH_UP;
+        if (target - this.tick > MAX_CATCH_UP) {
+            this.tick = target - MAX_CATCH_UP;
+            this.lives.skipped(this.players);
+        }
         while (this.tick < target) {
             // The tick advances even if its step throws, so one bad tick can't wedge the loop.
             const t = ++this.tick;
@@ -428,8 +444,9 @@ export class World {
                 p.ackSeq = slot.seq;
                 this.stats.applied++;
             }
-            stepShip(p.ship, p.lastBits);
+            this.lives.step(p, p.lastBits, t);
         }
+        this.lives.endTick(this.players, t, this.trySendTo);
         if (t % SNAPSHOT_EVERY === 0) this.sendSnapshots(t);
         if (t % TICK_RATE === 0) this.closeIdle();
     }
@@ -482,7 +499,10 @@ export class World {
                 this.stats.enters++;
             }
             const msg = encodeSnapshot(
-                { tick: t, ackSeq: p.ackSeq, inputLead: p.minLead, you: p.ship },
+                {
+                    tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
+                    leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore, you: p.ship,
+                },
                 others,
                 this.snapshotBuf,
             );
@@ -494,6 +514,8 @@ export class World {
         }
     }
 
+    private readonly trySendTo = (p: Player, msg: ArrayBuffer): void => this.trySend(p, msg);
+
     private trySend(p: Player, msg: ArrayBuffer | Uint8Array): void {
         try {
             p.ws.send(msg);
@@ -501,4 +523,21 @@ export class World {
             // The socket is closing; webSocketClose will remove the player.
         }
     }
+}
+
+/**
+ * The spawn point a `/ws?spawn=x,y` upgrade asks for, honoured only when ENV is "development"
+ * (`npm run dev`, and the tests): it lets a script park a ship in a rock's path for a video.
+ */
+export function devSpawnFrom(env: Env, url: string): { x: number; y: number } | undefined {
+    return env.ENV === 'development' ? parseSpawn(new URL(url).searchParams.get('spawn')) : undefined;
+}
+
+/** `x,y` inside the walls, or undefined. */
+function parseSpawn(q: string | null): { x: number; y: number } | undefined {
+    const m = q?.match(/^(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/);
+    if (!m) return undefined;
+    const x = Number(m[1]);
+    const y = Number(m[2]);
+    return x <= GAME_SIZE && y <= GAME_SIZE ? { x, y } : undefined;
 }
