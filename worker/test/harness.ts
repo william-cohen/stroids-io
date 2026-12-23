@@ -18,7 +18,7 @@ export async function startWorld(): Promise<{ server: TestHarness; url: URL }> {
         root: workerDir,
         workers: [{
             configPath: './wrangler.jsonc',
-            vars: { HELLO_TIMEOUT_MS: TEST_HELLO_TIMEOUT_MS, IDLE_TIMEOUT_MS: TEST_IDLE_TIMEOUT_MS },
+            vars: { ENV: 'development', HELLO_TIMEOUT_MS: TEST_HELLO_TIMEOUT_MS, IDLE_TIMEOUT_MS: TEST_IDLE_TIMEOUT_MS },
         }],
     });
     const { url } = await server.listen();

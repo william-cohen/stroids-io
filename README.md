@@ -40,8 +40,67 @@ going down to the ship drawn rotated).
 npm run typecheck
 npm test           # shared sim + codec, and the Worker/DO in workerd (wrangler's test harness)
 npm run build      # client -> client/dist (the Worker serves it as static assets)
-npm run bundle --workspace worker   # the Worker as a deploy would bundle it (--dry-run, no account)
+npm run deploy:check               # the Worker as a deploy would bundle it (--dry-run, no account)
 ```
+
+## Deploying
+
+The game runs on Cloudflare Workers at a public `workers.dev` URL, from the owner's account. Deploys
+are manual: no API token, and nothing deploys from CI (CI only builds the bundle, with `--dry-run`).
+
+```sh
+npx wrangler login      # once, as the account owner (a browser sign-in; nothing is stored in the repo)
+npm run deploy:check    # builds the Worker as a deploy would, with --dry-run: no account needed
+npm run deploy          # builds the client, runs deploy:check, then `wrangler deploy`
+```
+
+`npm run deploy` prints the URL, `https://stroids.<account>.workers.dev` (the name is `name` in
+[`worker/wrangler.jsonc`](worker/wrangler.jsonc)). If the login has several accounts, set `CLOUDFLARE_ACCOUNT_ID`.
+
+**What a deploy does to players.**
+- The World is a Durable Object, and a code update drops every WebSocket and wipes the in-memory ships.
+  The client reconnects on its own and rejoins (the world clock and the asteroid
+  field live in storage, so they carry on; your ship starts again at a new spot). A stricter update (a Cloudflare runtime update, an
+  `immediate` deploy) does the same at any time.
+- `wrangler.jsonc` asks for a *deferred* update with `max_delay` 86400: the new code reaches the World when it next
+  sleeps (a few seconds after the last player leaves), or after at most a day with players still connected,
+  and then those players drop. So a deploy takes effect when the world next empties, or after at most a day.
+  ([Code updates](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/))
+- **Don't run `wrangler tail`, and don't turn on Workers logs in the dashboard, while people are playing:** either one
+  forces a Durable Object update, which restarts the world.
+  ([Known issues](https://developers.cloudflare.com/durable-objects/platform/known-issues/))
+  `observability` is off in `wrangler.jsonc` so a deploy doesn't switch logs on.
+
+**Where it lives.** The World is created on the first connection, in eastern North America (`locationHint: "enam"`
+in [`worker/src/index.ts`](worker/src/index.ts)). A Durable Object never moves, and the hint is honoured only
+when the object is first created, so change it *before* the first deploy if you want it elsewhere.
+([Data location](https://developers.cloudflare.com/durable-objects/reference/data-location/))
+The World is stored in SQLite (`new_sqlite_classes` in the migration): a class can't switch storage after its first deploy.
+
+**Production vs local.** `wrangler.jsonc` is the production config: `ENV=production`, so the server's dev-only
+features are off (the `/__stats` endpoint on the World) and each IP may hold 4 sockets open (`MAX_CONNECTIONS_PER_IP`,
+from `CF-Connecting-IP`; a fifth gets HTTP 429, and the client keeps retrying every second). `npm run dev` runs
+`wrangler dev --var ENV:development`: no cap, and all the dev features. Running bare `wrangler dev` behaves as
+production, and local tabs all come from 127.0.0.1, so the fifth tab is turned away. The in-browser `?debug` overlay,
+`?lag=` simulator and `window.__stroids` stay on in production: they only touch your own tab.
+
+**What it costs** (Workers Paid, prices as of 2026-12-23; the research is on
+[#34](https://github.com/william-cohen/stroids-io/issues/34)).
+- Workers Paid is $5 a month for the account. The free plan's 100,000 Durable Object requests a day is under one player
+  flying at 30 inputs a second, so it can't host the game.
+- Incoming WebSocket messages are billed as requests, 20 to 1, at $0.15 per million after the first million a month;
+  outgoing messages and bandwidth are free. At 30 inputs a second that is about $0.60 per player-month of continuous play
+  (about $64 a month at 100 players online all month; about $11 at 10). Sending inputs only when they change (#49) cuts it
+  to a fifth or less.
+- One awake World uses about 328,500 GB-s of the 400,000 included per month, so duration costs nothing until the world is
+  busy around the clock. An empty world costs nothing.
+- Set a spend limit in the dashboard before the first deploy ([Spend management](https://developers.cloudflare.com/durable-objects/platform/spend-management/)).
+  Pricing: [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/),
+  [Workers](https://developers.cloudflare.com/workers/platform/pricing/).
+
+**Rolling back.** `npx wrangler rollback` (the account owner, or someone they have told to) redeploys the previous
+version. It is a code update, so it drops players the same way. Add `--durable-objects-code-update-mode immediate`
+to make it land at once instead of waiting for the world to empty.
 
 ## How the netcode works
 

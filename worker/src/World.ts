@@ -26,7 +26,13 @@ export interface Env {
     HELLO_TIMEOUT_MS?: string | number;
     /** Close a player who has sent no input for this long (ms). */
     IDLE_TIMEOUT_MS?: string | number;
+    /** "production" (the wrangler.jsonc default) turns dev-only features off and the per-IP cap on. */
+    ENV?: string;
+    /** Sockets open at once from one client IP, in production. 0 turns the cap off. */
+    MAX_CONNECTIONS_PER_IP?: string | number;
 }
+
+export const DEFAULT_MAX_CONNECTIONS_PER_IP = 4;
 
 /** An input may be stamped at most this many ticks ahead (2 s); further ahead it is dropped. */
 export const MAX_INPUT_LEAD = 60;
@@ -97,7 +103,7 @@ export interface WorldStats {
     kicked: number;
 }
 
-interface Attachment { acceptedAt: number }
+interface Attachment { acceptedAt: number; ip?: string }
 
 /**
  * The World Durable Object: the authority for one world (for now, the only one).
@@ -131,6 +137,9 @@ export class World {
     };
     private readonly helloTimeoutMs: number;
     private readonly idleTimeoutMs: number;
+    private readonly production: boolean;
+    /** Most sockets one IP may hold open (0: no cap). Only in production, where CF-Connecting-IP is Cloudflare's own. */
+    private readonly maxPerIp: number;
     /** When the pending Hello alarm fires (0 if none is set), so accepts don't push it later. */
     private alarmAt = 0;
 
@@ -141,6 +150,8 @@ export class World {
     ) {
         this.helloTimeoutMs = Number(env.HELLO_TIMEOUT_MS ?? DEFAULT_HELLO_TIMEOUT_MS);
         this.idleTimeoutMs = Number(env.IDLE_TIMEOUT_MS ?? DEFAULT_IDLE_TIMEOUT_MS);
+        this.production = env.ENV === 'production';
+        this.maxPerIp = this.production ? Number(env.MAX_CONNECTIONS_PER_IP ?? DEFAULT_MAX_CONNECTIONS_PER_IP) : 0;
         void ctx.blockConcurrencyWhile(async () => {
             let epochMs = await ctx.storage.get<number>('epochMs');
             let seed = await ctx.storage.get<number>('seed');
@@ -156,13 +167,17 @@ export class World {
     }
 
     async fetch(request: Request): Promise<Response> {
-        if (new URL(request.url).pathname === '/__stats') return Response.json(this.getStats());
+        if (!this.production && new URL(request.url).pathname === '/__stats') return Response.json(this.getStats());
         if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
             return new Response('Expected a WebSocket upgrade', { status: 426 });
         }
+        const ip = request.headers.get('CF-Connecting-IP') ?? undefined;
+        if (ip && this.maxPerIp > 0 && this.socketsFrom(ip) >= this.maxPerIp) {
+            return new Response('Too many connections from your address', { status: 429 });
+        }
         const { 0: client, 1: server } = new WebSocketPair();
         this.ctx.acceptWebSocket(server);
-        const attachment: Attachment = { acceptedAt: this.now() };
+        const attachment: Attachment = { acceptedAt: this.now(), ip };
         server.serializeAttachment(attachment);
         // The deadline is an alarm, not a timer: a socket waiting for Hello can still hibernate.
         // An object woken from hibernation forgets alarmAt, so ask storage before setting one.
@@ -172,6 +187,15 @@ export class World {
             await this.ctx.storage.setAlarm(this.alarmAt);
         }
         return new Response(null, { status: 101, webSocket: client });
+    }
+
+    /** Sockets open from `ip`, said Hello or not. Read from each socket's attachment, so it survives hibernation. */
+    private socketsFrom(ip: string): number {
+        let n = 0;
+        for (const ws of this.ctx.getWebSockets()) {
+            if ((ws.deserializeAttachment() as Attachment | null)?.ip === ip) n++;
+        }
+        return n;
     }
 
     /** Close sockets that never said Hello; come back for any still within their deadline. */
