@@ -243,7 +243,7 @@ describe('other ships over a simulated network (real World, real client Sessions
     });
 
     describe('with bursty jitter: stalls on top of lag 150 jitter 30', () => {
-        const stalls = (forMs: [number, number], until?: number): NetOptions => ({ lagMs: 150, jitterMs: 30, stalls: { everyMs: [3000, 8000], forMs, until } });
+        const stalls = (forMs: [number, number], until?: number, lagMs = 150, jitterMs = 30): NetOptions => ({ lagMs, jitterMs, stalls: { everyMs: [3000, 8000], forMs, until } });
         /** Stalls the cap (8 ticks) can nearly cover, and the 200-500 ms ones it can't. */
         const SHORT: [number, number] = [100, 180];
         const LONG: [number, number] = [200, 500];
@@ -318,6 +318,14 @@ describe('other ships over a simulated network (real World, real client Sessions
             expect(r.backwards).toBe(0);
             expect(r.delayMax).toBeLessThan(8.5);
             expect(r.pct).toBeLessThan(0.5);
+        });
+
+        it('a far-away player (lag 260 as measured from Australia, jitter 40, stalls of 100-250 ms) is covered too', async () => {
+            const r = await over(stalls([100, 250], undefined, 260, 40), 60, 'lag 260 jitter 40, stalls 100-250 ms');
+            console.log(JSON.stringify({ table: delays(r.traces[0]) }));
+            expect(r.backwards).toBe(0);
+            expect(r.delayMax).toBeLessThan(8.5);
+            expect(r.pct).toBeLessThan(0.6);
         });
 
         it('long stalls (200-500 ms): the delay reaches its cap, and extrapolation is cut', async () => {
