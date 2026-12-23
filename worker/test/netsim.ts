@@ -114,8 +114,27 @@ export async function startSim() {
         next();
     }
 
+    /** A bare socket the test drives itself; `closed` records the World closing it. */
+    function rawSocket() {
+        const sock = {
+            closed: undefined as { code: number; reason: string } | undefined,
+            ws: undefined as unknown as WebSocket,
+            send: (msg: ArrayBuffer) => world.webSocketMessage(sock.ws, msg),
+        };
+        sock.ws = {
+            send() {},
+            close(code: number, reason: string) {
+                sock.closed = { code, reason };
+                (sock.ws as { readyState: number }).readyState = 2;
+            },
+            readyState: 1,
+        } as unknown as WebSocket;
+        sockets.push(sock.ws);
+        return sock;
+    }
+
     return {
-        world, join, wander,
+        world, join, wander, rawSocket,
         stats: (): WorldStats => world.getStats(),
         run: (ms: number) => vi.advanceTimersByTimeAsync(ms),
     };

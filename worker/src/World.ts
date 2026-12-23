@@ -36,8 +36,14 @@ export const MAX_PLAYERS = 64;
 /** Per-socket message budget: inputs come at 30/s, so this leaves room for jitter bursts. */
 export const MSG_RATE = 60;
 export const MSG_BURST = 120;
-/** This many over-budget messages in a row and the socket is closed as a flood (2 s of inputs). */
+/**
+ * This many over-budget messages within FLOOD_WINDOW_MS and the socket is closed as a flood.
+ * A real client sends 30/s and never goes over; 60 drops in a second means sending at
+ * least twice the budget. (Not "in a row": the bucket refills a token every 16 ms, so a
+ * flooder on a slow host gets one through often enough to reset any run.)
+ */
 export const FLOOD_STRIKES = 60;
+export const FLOOD_WINDOW_MS = 1000;
 export const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
@@ -66,8 +72,9 @@ interface Player {
     ackSeq: number;
     /** When the last valid input arrived, for the idle timeout. */
     lastInputAt: number;
-    /** Over-budget messages in a row. */
+    /** Over-budget messages since strikesAt. */
     strikes: number;
+    strikesAt: number;
     /** Smallest lead of the inputs received since the last snapshot. */
     minLead: number;
     tokens: number;
@@ -191,10 +198,14 @@ export class World {
         const player = this.players.get(ws);
         if (player && !this.spendToken(player)) {
             this.stats.droppedRate++;
+            const now = this.now();
+            if (now - player.strikesAt > FLOOD_WINDOW_MS) {
+                player.strikesAt = now;
+                player.strikes = 0;
+            }
             if (++player.strikes >= FLOOD_STRIKES) this.kick(ws, CLOSE_POLICY, 'flood');
             return;
         }
-        if (player) player.strikes = 0;
         // Before Hello the budget is one message: it must be a valid Hello, or the socket closes.
         if (!player && (typeof message === 'string' || messageType(message) !== MsgType.Hello || !decodeHello(message))) {
             this.stats.droppedMalformed++;
@@ -259,7 +270,7 @@ export class World {
         const player: Player = {
             id, name: sanitizeName(hello.name), ws, ship,
             inputs: Array.from({ length: RING }, () => ({ tick: -1, seq: 0, bits: 0 })),
-            lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD, lastInputAt: this.now(), strikes: 0,
+            lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD, lastInputAt: this.now(), strikes: 0, strikesAt: 0,
             tokens: MSG_BURST, tokensAt: this.now(),
         };
         this.players.set(ws, player);

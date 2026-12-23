@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encodeHello, encodeInput } from '@stroids/shared';
 import { startSim, type NetOptions } from './netsim';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
@@ -81,6 +82,40 @@ describe('netcode over a simulated network (real World, real client Session)', (
         expect(end.droppedEarly - steady.droppedEarly).toBe(0);
         expect(end.droppedLate - steady.droppedLate).toBe(0);
         expect(Math.max(...c.errors)).toBe(0);
+    });
+});
+
+describe('flood limit', () => {
+    it('closes a socket sending at 200/s, even though every few messages fit the budget', async () => {
+        const sim = await startSim();
+        const sock = sim.rawSocket();
+        sock.send(encodeHello('flood'));
+        await sim.run(100);
+        // 200/s, one every 5 ms. The bucket refills a token every 16.7 ms, so about one
+        // message in three gets through: a rule of "N over budget in a row" never fires.
+        const tick = sim.stats().tick;
+        let seq = 1;
+        const spam = setInterval(() => sock.send(encodeInput(seq++, tick + 2, 0)), 5);
+        const start = Date.now();
+        while (!sock.closed && Date.now() - start < 5000) await sim.run(5);
+        clearInterval(spam);
+        expect(sock.closed).toEqual({ code: 1008, reason: 'flood' });
+        // The burst of 120 lasts ~0.85 s at this rate, then 60 drops take ~0.4 s.
+        expect(Date.now() - start).toBeLessThan(2000);
+        expect(sim.stats().players).toBe(0);
+    });
+
+    it('keeps a socket sending at 60/s, the budget, for 10 s', async () => {
+        const sim = await startSim();
+        const sock = sim.rawSocket();
+        sock.send(encodeHello('steady'));
+        await sim.run(100);
+        let seq = 1;
+        const steady = setInterval(() => sock.send(encodeInput(seq++, sim.stats().tick + 2, 0)), 1000 / 59);
+        await sim.run(10_000);
+        clearInterval(steady);
+        expect(sock.closed).toBeUndefined();
+        expect(sim.stats().players).toBe(1);
     });
 });
 

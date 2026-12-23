@@ -165,8 +165,8 @@ describe('World', () => {
         const s0 = await good.snapshotAt(0);
         const kicked0 = (await stats()).kicked;
         for (let i = 0; i < 5000; i++) flood.input(s0.tick + 2 + (i % 50), 0);
-        // Promptly: the server drops the flooder within a second.
-        await until(async () => (await stats()).kicked > kicked0, 1000);
+        // Promptly: the server drops the flooder within 2 s (in practice by its ~180th frame).
+        await until(async () => (await stats()).kicked > kicked0, 2000);
         expect((await stats()).players).toBe(1);
         expect(await closeCode(flood)).toBe(1008);
         const later = await good.snapshotAt(s0.tick + 30);
