@@ -112,7 +112,6 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
         await sim.run(400);
         // The Leader message after Welcome says nobody, as no one has scored yet; then someone does.
         expect(leadersA[0]).toBe(0);
-        expect(leadersA.length).toBeGreaterThan(1);
         sim.wander(a, 1);
         sim.wander(b, 2);
         let agree = 0;
@@ -137,6 +136,7 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
         expect(agree).toBeGreaterThan(50);
         expect(leaderSeen).toBeGreaterThan(0);
         expect(changes).toBeGreaterThan(1);
+        expect(leadersA.length).toBeGreaterThan(1); // and a Leader message for every change after it
     }, 30_000);
 });
 
