@@ -1,36 +1,18 @@
-import type { InputState } from '@stroids/shared';
-import Observer from "./Observer";
+import { INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, type InputBits } from '@stroids/shared';
 
+/** Held keys or buttons, read as the sim's input bits. */
 class Controls {
-    public input: InputState;
-    protected observer: Observer | null;
-    constructor() {
-        this.input = [false, false, false, false];
-        this.observer = null;
+    protected thrust = false;
+    protected left = false;
+    protected right = false;
+
+    bits(): InputBits {
+        return (this.thrust ? INPUT_THRUST : 0) | (this.left ? INPUT_LEFT : 0) | (this.right ? INPUT_RIGHT : 0);
     }
 
-    setObserver(observer: Observer) {
-        this.observer = observer;
+    protected set(key: 'thrust' | 'left' | 'right', down: boolean): void {
+        this[key] = down;
     }
-
-    notifyChange() {
-        if (this.observer) this.observer.notifyInputChange();
-    }
-
-    getW() {
-        return this.input[0];
-    }
-    getA() {
-        return this.input[1];
-    }
-    getS() {
-        return this.input[2];
-    }
-    getD() {
-        return this.input[3];
-    }
-
-
 }
 
 export default Controls;

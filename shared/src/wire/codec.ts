@@ -1,0 +1,218 @@
+/**
+ * Binary WebSocket protocol. Every message is one binary frame; byte 0 is its type.
+ * All numbers are little-endian. Ship floats are float32, which is lossless because
+ * the sim keeps them float32 (see sim/ship.ts).
+ *
+ * Client -> server
+ *   Hello     [0]=1  [1] u8 nameLen  [2..] UTF-8 name (nameLen <= MAX_NAME_BYTES)
+ *   Input     [0]=2  [1] u32 seq  [5] u32 tick  [9] u8 bits                       10 bytes
+ *
+ * Server -> client
+ *   Welcome   [0]=3  [1] u16 you  [3] u32 tick  [7] f64 epochMs  [15] u32 seed    19 bytes
+ *   Snapshot  [0]=4  [1] u32 tick  [5] u32 ackSeq  [9] i8 inputLead
+ *                    [10] Ship you  [29] u16 count  [31] count x (u16 id, Ship)
+ *
+ *   Ship (19 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle, u8 flags (bit 0 = thrusting)
+ *
+ * Snapshot.tick is the tick whose step produced `you`. Snapshot.ackSeq is the seq of
+ * the last input the server applied for you. Snapshot.inputLead is how many ticks
+ * early your inputs arrived since the previous snapshot (the smallest, so the worst
+ * case); 0 or less means they arrived too late and were dropped, and NO_INPUT_LEAD
+ * (127) means none arrived.
+ *
+ * Decoders never throw: anything malformed (wrong type, wrong length, bad UTF-8,
+ * reserved input bits, non-finite floats) gives null.
+ */
+import type { ShipState } from '../sim/ship';
+import { INPUT_MASK } from '../sim/ship';
+
+export const MsgType = {
+    Hello: 1,
+    Input: 2,
+    Welcome: 3,
+    Snapshot: 4,
+} as const;
+export type MsgType = (typeof MsgType)[keyof typeof MsgType];
+
+/** Names are capped at 16 code points by the server; 64 bytes covers 16 four-byte ones. */
+export const MAX_NAME_BYTES = 64;
+/** No client message is longer than this; the server drops longer frames unread. */
+export const MAX_CLIENT_MESSAGE_BYTES = 2 + MAX_NAME_BYTES;
+
+/** Snapshot.inputLead when no input arrived since the previous snapshot. */
+export const NO_INPUT_LEAD = 127;
+
+export const INPUT_BYTES = 10;
+export const WELCOME_BYTES = 19;
+export const SHIP_BYTES = 19;
+const SNAPSHOT_HEADER = 10 + SHIP_BYTES + 2;
+const OTHER_BYTES = 2 + SHIP_BYTES;
+
+export interface Hello { name: string }
+export interface Input { seq: number; tick: number; bits: number }
+export interface Welcome { you: number; tick: number; epochMs: number; seed: number }
+export interface OtherShip { id: number; ship: ShipState }
+export interface Snapshot {
+    tick: number;
+    ackSeq: number;
+    inputLead: number;
+    you: ShipState;
+    others: OtherShip[];
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true });
+
+function view(data: ArrayBuffer | ArrayBufferView): DataView {
+    return ArrayBuffer.isView(data)
+        ? new DataView(data.buffer, data.byteOffset, data.byteLength)
+        : new DataView(data);
+}
+
+/** The message type of a frame, or null if it is empty. */
+export function messageType(data: ArrayBuffer | ArrayBufferView): number | null {
+    const v = view(data);
+    return v.byteLength > 0 ? v.getUint8(0) : null;
+}
+
+// --- Hello ---
+
+export function encodeHello(name: string): ArrayBuffer {
+    let bytes = encoder.encode(name);
+    if (bytes.length > MAX_NAME_BYTES) {
+        // Cut on a code point boundary so the frame stays valid UTF-8.
+        let end = MAX_NAME_BYTES;
+        while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+        bytes = bytes.subarray(0, end);
+    }
+    const out = new Uint8Array(2 + bytes.length);
+    out[0] = MsgType.Hello;
+    out[1] = bytes.length;
+    out.set(bytes, 2);
+    return out.buffer;
+}
+
+export function decodeHello(data: ArrayBuffer | ArrayBufferView): Hello | null {
+    const v = view(data);
+    if (v.byteLength < 2 || v.getUint8(0) !== MsgType.Hello) return null;
+    const len = v.getUint8(1);
+    if (len > MAX_NAME_BYTES || v.byteLength !== 2 + len) return null;
+    try {
+        return { name: decoder.decode(new Uint8Array(v.buffer, v.byteOffset + 2, len)) };
+    } catch {
+        return null;
+    }
+}
+
+// --- Input ---
+
+export function encodeInput(seq: number, tick: number, bits: number): ArrayBuffer {
+    const v = new DataView(new ArrayBuffer(INPUT_BYTES));
+    v.setUint8(0, MsgType.Input);
+    v.setUint32(1, seq, true);
+    v.setUint32(5, tick, true);
+    v.setUint8(9, bits);
+    return v.buffer;
+}
+
+export function decodeInput(data: ArrayBuffer | ArrayBufferView): Input | null {
+    const v = view(data);
+    if (v.byteLength !== INPUT_BYTES || v.getUint8(0) !== MsgType.Input) return null;
+    const bits = v.getUint8(9);
+    if (bits & ~INPUT_MASK) return null;
+    return { seq: v.getUint32(1, true), tick: v.getUint32(5, true), bits };
+}
+
+// --- Welcome ---
+
+export function encodeWelcome(w: Welcome): ArrayBuffer {
+    const v = new DataView(new ArrayBuffer(WELCOME_BYTES));
+    v.setUint8(0, MsgType.Welcome);
+    v.setUint16(1, w.you, true);
+    v.setUint32(3, w.tick, true);
+    v.setFloat64(7, w.epochMs, true);
+    v.setUint32(15, w.seed, true);
+    return v.buffer;
+}
+
+export function decodeWelcome(data: ArrayBuffer | ArrayBufferView): Welcome | null {
+    const v = view(data);
+    if (v.byteLength !== WELCOME_BYTES || v.getUint8(0) !== MsgType.Welcome) return null;
+    const epochMs = v.getFloat64(7, true);
+    if (!Number.isFinite(epochMs)) return null;
+    return { you: v.getUint16(1, true), tick: v.getUint32(3, true), epochMs, seed: v.getUint32(15, true) };
+}
+
+// --- Ship ---
+
+function writeShip(v: DataView, at: number, s: ShipState): void {
+    v.setFloat32(at, s.x, true);
+    v.setFloat32(at + 4, s.y, true);
+    v.setFloat32(at + 8, s.vx, true);
+    v.setFloat32(at + 12, s.vy, true);
+    v.setUint16(at + 16, s.angle, true);
+    v.setUint8(at + 18, s.thrusting ? 1 : 0);
+}
+
+function readShip(v: DataView, at: number): ShipState | null {
+    const x = v.getFloat32(at, true);
+    const y = v.getFloat32(at + 4, true);
+    const vx = v.getFloat32(at + 8, true);
+    const vy = v.getFloat32(at + 12, true);
+    const angle = v.getUint16(at + 16, true);
+    const flags = v.getUint8(at + 18);
+    if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 1) return null;
+    return { x, y, vx, vy, angle, thrusting: flags === 1 };
+}
+
+// --- Snapshot ---
+
+export function snapshotBytes(otherCount: number): number {
+    return SNAPSHOT_HEADER + otherCount * OTHER_BYTES;
+}
+
+/**
+ * Encode a snapshot. Pass `into` (at least snapshotBytes(others.length) long) to reuse
+ * a buffer; the returned view covers just the message.
+ */
+export function encodeSnapshot(
+    s: { tick: number; ackSeq: number; inputLead: number; you: ShipState },
+    others: ReadonlyArray<OtherShip>,
+    into?: ArrayBuffer,
+): Uint8Array {
+    const size = snapshotBytes(others.length);
+    const buf = into && into.byteLength >= size ? into : new ArrayBuffer(size);
+    const v = new DataView(buf, 0, size);
+    v.setUint8(0, MsgType.Snapshot);
+    v.setUint32(1, s.tick, true);
+    v.setUint32(5, s.ackSeq, true);
+        // Real leads clamp to [-128, 126] so they can never read as NO_INPUT_LEAD (127).
+    v.setInt8(9, s.inputLead === NO_INPUT_LEAD ? NO_INPUT_LEAD : Math.max(-128, Math.min(NO_INPUT_LEAD - 1, s.inputLead)));
+    writeShip(v, 10, s.you);
+    v.setUint16(10 + SHIP_BYTES, others.length, true);
+    let at = SNAPSHOT_HEADER;
+    for (const o of others) {
+        v.setUint16(at, o.id, true);
+        writeShip(v, at + 2, o.ship);
+        at += OTHER_BYTES;
+    }
+    return new Uint8Array(buf, 0, size);
+}
+
+export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot | null {
+    const v = view(data);
+    if (v.byteLength < SNAPSHOT_HEADER || v.getUint8(0) !== MsgType.Snapshot) return null;
+    const count = v.getUint16(10 + SHIP_BYTES, true);
+    if (v.byteLength !== snapshotBytes(count)) return null;
+    const you = readShip(v, 10);
+    if (!you) return null;
+    const others: OtherShip[] = [];
+    let at = SNAPSHOT_HEADER;
+    for (let i = 0; i < count; i++) {
+        const ship = readShip(v, at + 2);
+        if (!ship) return null;
+        others.push({ id: v.getUint16(at, true), ship });
+        at += OTHER_BYTES;
+    }
+    return { tick: v.getUint32(1, true), ackSeq: v.getUint32(5, true), inputLead: v.getInt8(9), you, others };
+}

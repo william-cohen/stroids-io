@@ -1,26 +1,20 @@
-/** Width and height of the square game world, in world units. */
+/** Width and height of the square game world, in world units. Ships stay inside [0, GAME_SIZE]². */
 export const GAME_SIZE = 10000;
 
-/** Server simulation ticks per second. */
+/** Simulation ticks per second, on the server and in the client's prediction. */
 export const TICK_RATE = 30;
 
-/** The server sends a state snapshot every this many ticks (30 / 5 = 6 Hz). */
-export const TICKS_PER_SNAPSHOT = 5;
+/** Milliseconds per tick. */
+export const TICK_MS = 1000 / TICK_RATE;
 
-/** Snapshots per second the client should expect. */
-export const SNAPSHOT_RATE = TICK_RATE / TICKS_PER_SNAPSHOT;
+/** The server sends each client a snapshot every this many ticks (30 / 2 = 15 Hz). */
+export const SNAPSHOT_EVERY = 2;
 
 /** Entities within this distance of a player are sent to that player. */
 export const VIEW_RADIUS = 1000;
 
-/** Port the game server listens on by default. */
-export const DEFAULT_SERVER_PORT = 3001;
-
 /** Asteroids in the world. The field is a pure function of the seed, so this is the whole cost. */
 export const ASTEROID_COUNT = 500;
 
-/** Seed for the asteroid field. The server will send the real one in `Welcome`; until then everyone uses this. */
+/** A fixed asteroid seed for tests and benchmarks. The live world's seed comes in `Welcome`. */
 export const ASTEROID_SEED = 0x57401d5;
-
-/** When tick 0 happened, in ms since the Unix epoch (2026-01-01T00:00:00Z). Same story as the seed. */
-export const DEV_EPOCH_MS = 1767225600000;
