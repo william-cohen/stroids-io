@@ -1,0 +1,13 @@
+{
+  "name": "@stroids/shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Code shared by the stroids client and server: wire protocol, constants, maths",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p ."
+  }
+}

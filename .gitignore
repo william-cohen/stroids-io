@@ -1,5 +1,9 @@
 node_modules
+dist
+build
 .env
-public/js/game.js
-public/js/game.js.map
+.env.*
+!.env.example
+.DS_Store
 .vscode/settings.json
+*.log
