@@ -13,7 +13,8 @@ export interface DebugStats {
     bytesOutPerSec: number;
     lateInputs: number;
     resyncs: number;
-    inputLatencyFrames: number | null;
+    /** Frames from a turn key going down to the ship drawn rotated (0 = drawn rotated by the first frame to see the key). */
+    turnLatencyFrames: number | null;
     fps: number;
 }
 
@@ -38,7 +39,7 @@ export default class DebugOverlay {
             `smoothing    ${s.renderOffset.toFixed(2)} u left`,
             `late inputs  ${s.lateInputs}   resyncs ${s.resyncs}`,
             `bytes/s      in ${s.bytesInPerSec.toFixed(0)}  out ${s.bytesOutPerSec.toFixed(0)}`,
-            `key->frame   ${s.inputLatencyFrames ?? '-'}   fps ${s.fps.toFixed(0)}`,
+            `turn lag     ${s.turnLatencyFrames ?? '-'}   fps ${s.fps.toFixed(0)}`,
         ].join('\n');
     }
 }

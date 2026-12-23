@@ -5,7 +5,8 @@ import {
     copyShip, createShip, encodeHello, stepShip, type Snapshot,
 } from '@stroids/shared';
 import type { Env, WorldStats } from '../src/World';
-import { startWorld } from './harness';
+import { MSG_BURST } from '../src/World';
+import { TEST_HELLO_TIMEOUT_MS, TEST_IDLE_TIMEOUT_MS, startWorld } from './harness';
 import { TestClient } from './client';
 
 let server: TestHarness;
@@ -130,14 +131,73 @@ describe('World', () => {
         expect((await c.until(() => c.closed)).code).toBe(1008);
     });
 
-    it('caps the message rate per socket', async () => {
+    it('drops a burst over the rate budget but keeps the player', async () => {
         const c = await join();
         const s0 = await c.snapshotAt(0);
-        for (let i = 0; i < 400; i++) c.input(s0.tick + 2 + (i % 50), 0);
+        const before = await stats();
+        for (let i = 0; i < MSG_BURST + 40; i++) c.input(s0.tick + 2 + (i % 50), 0);
         await c.snapshotAt(s0.tick + 10);
         const st = await stats();
-        expect(st.droppedRate).toBeGreaterThan(200);
+        expect(st.droppedRate - before.droppedRate).toBeGreaterThan(0);
         expect(st.players).toBe(1);
+        expect(c.closed).toBeUndefined();
+    });
+
+    it('closes a flooding socket with 1008 and keeps serving a good player', async () => {
+        const good = await join('good');
+        const flood = await join('flood');
+        const s0 = await good.snapshotAt(0);
+        for (let i = 0; i < 5000; i++) flood.input(s0.tick + 2 + (i % 50), 0);
+        expect((await flood.until(() => flood.closed)).code).toBe(1008);
+        const st = await stats();
+        expect(st.players).toBe(1);
+        const later = await good.snapshotAt(s0.tick + 30);
+        expect(later.others).toEqual([]);
+    });
+
+    it('closes a socket that sends a truncated Hello', async () => {
+        const c = await TestClient.connect(url);
+        clients.push(c);
+        c.send(new Uint8Array([MsgType.Hello]));
+        expect((await c.until(() => c.closed)).code).toBe(1008);
+    });
+
+    it('closes a socket that never says Hello', { timeout: 20_000 }, async () => {
+        const kicked0 = (await stats()).kicked;
+        const c = await TestClient.connect(url);
+        clients.push(c);
+        const t0 = Date.now();
+        // On time: by the deadline plus a second the server has dropped it and the
+        // close frame has reached the client (CLOSING).
+        for (;;) {
+            const s = await stats();
+            if (s.kicked > kicked0 && s.sockets === 0) break;
+            expect(Date.now() - t0).toBeLessThan(TEST_HELLO_TIMEOUT_MS + 1000);
+            await new Promise((r) => setTimeout(r, 50));
+        }
+        expect(Date.now() - t0).toBeGreaterThanOrEqual(TEST_HELLO_TIMEOUT_MS - 100);
+        await c.until(() => c.ws.readyState >= 2, 500);
+        // The close frame arrives on time, but under the local runtime a close sent from
+        // alarm() never completes its handshake, so Node fires 'close' only after its own
+        // 10 s closing timeout. The code still says why.
+        const closed = await c.until(() => c.closed, 15_000);
+        expect(closed.code).toBe(1008);
+    });
+
+    it('frees the slot of a player who sends no input', async () => {
+        const idle = await join('idle');
+        const busy = await join('busy');
+        const s0 = await busy.snapshotAt(0);
+        let t = s0.tick + 3;
+        const keepBusy = setInterval(() => busy.input(t++, 0), 1000 / 30);
+        try {
+            const closed = await idle.until(() => idle.closed, TEST_IDLE_TIMEOUT_MS + 3000);
+            expect(closed.code).toBe(4001);
+            expect(busy.closed).toBeUndefined();
+            expect((await stats()).players).toBe(1);
+        } finally {
+            clearInterval(keepBusy);
+        }
     });
 
     it('sends each player the other ships', async () => {

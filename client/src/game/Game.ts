@@ -4,7 +4,7 @@ import Viewport from 'pixi-viewport';
 import { isMobile } from 'is-mobile';
 import WebFont from 'webfontloader';
 import {
-    GAME_SIZE, MsgType, NO_INPUT_LEAD,
+    GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
     decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
@@ -79,11 +79,15 @@ class Game {
             rttMs: 0, inputLead: 0, lastLead: 0, clockRate: 1, tick: 0,
             reconcileError: 0, maxReconcileError: 0, corrections: 0, renderOffset: 0,
             bytesInPerSec: 0, bytesOutPerSec: 0, lateInputs: 0, resyncs: 0,
-            inputLatencyFrames: null, fps: 0,
+            turnLatencyFrames: null, fps: 0,
         };
         let frameNo = 0;
-        let keyFrame: number | null = null;
-        let lastRotation = 0;
+        // Turn lag: frames from the one that first sees a turn key held to the first that
+        // draws the ship rotated. Only turns count: thrust changes nothing visible at once,
+        // and a moving ship's position changes every frame anyway.
+        let turnFrame: number | null = null;
+        let turnFrom = 0;
+        let turning = false;
         let rateWindow = { at: performance.now(), bytesIn: 0, bytesOut: 0, frames: 0 };
         let shownAt = 0;
 
@@ -149,19 +153,25 @@ class Game {
             frameNo++;
             if (conn && now - lastSnapshotAt > SILENCE_MS) reconnect();
 
-            if (session?.frame(now, dt, controls.bits(), pose)) {
+            const bits = controls.bits();
+            const turnHeld = (bits & (INPUT_LEFT | INPUT_RIGHT)) !== 0;
+            if (turnHeld && !turning) {
+                turnFrame = frameNo;
+                turnFrom = player.getRotation();
+            }
+            turning = turnHeld;
+
+            if (session?.frame(now, dt, bits, pose)) {
                 player.draw(pose);
                 for (const o of session.latest!.others) enemies.get(o.id)?.draw(o.ship);
                 // Rocks at the predicted tick: the same moment the local ship is drawn at.
                 asteroids?.update(session.clock.currentTick(), camera);
             }
 
-            const rotation = player.getRotation();
-            if (keyFrame !== null && rotation !== lastRotation) {
-                stats.inputLatencyFrames = frameNo - keyFrame;
-                keyFrame = null;
+            if (turnFrame !== null && player.getRotation() !== turnFrom) {
+                stats.turnLatencyFrames = frameNo - turnFrame;
+                turnFrame = null;
             }
-            lastRotation = rotation;
 
             for (const star of stars) star.update();
             graphics.clear();
@@ -219,8 +229,6 @@ class Game {
             } else {
                 controls = new KeyboardControls();
             }
-            // A key changes what the next frame draws; note which frame saw the change.
-            controls.onChange = () => { keyFrame = frameNo; };
 
             player = new Player();
             player.insertInto(camera);

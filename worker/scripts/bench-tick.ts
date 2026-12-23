@@ -15,7 +15,7 @@ async function bench(players: number, ticks = 3000) {
     const world = new World(ctx, {} as never, () => now);
     await Promise.resolve();
     let bytes = 0;
-    const sockets = Array.from({ length: players }, () => ({ send: (d: Uint8Array) => { bytes += d.byteLength; }, close() {} }) as unknown as WebSocket);
+    const sockets = Array.from({ length: players }, () => ({ send: (d: Uint8Array) => { bytes += d.byteLength; }, close() {}, readyState: 1 }) as unknown as WebSocket);
     for (const ws of sockets) world.webSocketMessage(ws, encodeHello('bench'));
     const w = world as unknown as { tick: number; stopLoop(): void };
     w.stopLoop(); // drive ticks by hand

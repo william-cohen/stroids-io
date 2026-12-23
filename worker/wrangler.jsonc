@@ -12,6 +12,8 @@
   "durable_objects": {
     "bindings": [{ "name": "WORLD", "class_name": "World" }]
   },
+  // Socket limits (ms): no Hello within HELLO_TIMEOUT_MS, or no input for IDLE_TIMEOUT_MS, and the socket closes.
+  "vars": { "HELLO_TIMEOUT_MS": 5000, "IDLE_TIMEOUT_MS": 60000 },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["World"] }],
   "dev": { "port": 8787 }
 }

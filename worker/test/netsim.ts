@@ -81,6 +81,7 @@ export async function startSim() {
                 });
             },
             close() {},
+            readyState: 1,
         } as unknown as WebSocket;
         sockets.push(ws);
         c.session = new Session((seq, tick, bits) => {

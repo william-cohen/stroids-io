@@ -5,6 +5,7 @@ import {
     NO_INPUT_LEAD,
     SNAPSHOT_EVERY,
     TICK_MS,
+    TICK_RATE,
     createShip,
     decodeHello,
     decodeInput,
@@ -21,6 +22,10 @@ import { sanitizeName } from './validate';
 
 export interface Env {
     WORLD: DurableObjectNamespace;
+    /** Close a socket that hasn't said Hello within this long (ms). From wrangler.jsonc vars; tests shorten it. */
+    HELLO_TIMEOUT_MS?: string | number;
+    /** Close a player who has sent no input for this long (ms). */
+    IDLE_TIMEOUT_MS?: string | number;
 }
 
 /** An input may be stamped at most this many ticks ahead (2 s); further ahead it is dropped. */
@@ -31,6 +36,17 @@ export const MAX_PLAYERS = 64;
 /** Per-socket message budget: inputs come at 30/s, so this leaves room for jitter bursts. */
 export const MSG_RATE = 60;
 export const MSG_BURST = 120;
+/** This many over-budget messages in a row and the socket is closed as a flood (2 s of inputs). */
+export const FLOOD_STRIKES = 60;
+export const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
+export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+
+/** Alarms can fire a little early; a deadline this close counts as passed. */
+const ALARM_SLACK_MS = 50;
+/** Close codes: policy (flood, no or bad Hello), world full, idle. */
+export const CLOSE_POLICY = 1008;
+export const CLOSE_FULL = 1013;
+export const CLOSE_IDLE = 4001;
 
 /** Input ring: big enough for MAX_INPUT_LEAD, a power of two so a tick masks into it. */
 const RING = 64;
@@ -46,8 +62,12 @@ interface Player {
     inputs: InputSlot[];
     lastSeq: number;
     lastBits: InputBits;
-    /** Seq of the last input applied by a step. */
+    /** Seq of the last input applied by a step. (u32: wraps after 4.5 years at 30 Hz, so never in practice.) */
     ackSeq: number;
+    /** When the last valid input arrived, for the idle timeout. */
+    lastInputAt: number;
+    /** Over-budget messages in a row. */
+    strikes: number;
     /** Smallest lead of the inputs received since the last snapshot. */
     minLead: number;
     tokens: number;
@@ -67,7 +87,10 @@ export interface WorldStats {
     droppedEarly: number;
     droppedMalformed: number;
     droppedRate: number;
+    kicked: number;
 }
+
+interface Attachment { acceptedAt: number }
 
 /**
  * The World Durable Object: the authority for one world (for now, the only one).
@@ -97,14 +120,20 @@ export class World {
     private readonly others: OtherShip[] = [];
     private snapshotBuf = new ArrayBuffer(snapshotBytes(MAX_PLAYERS));
     private readonly stats: Omit<WorldStats, 'players' | 'sockets' | 'loopRunning' | 'tick'> = {
-        loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0,
+        loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, kicked: 0,
     };
+    private readonly helloTimeoutMs: number;
+    private readonly idleTimeoutMs: number;
+    /** When the pending Hello alarm fires (0 if none is set), so accepts don't push it later. */
+    private alarmAt = 0;
 
     constructor(
         private readonly ctx: DurableObjectState,
-        _env: Env,
+        env: Env,
         private readonly now: () => number = Date.now,
     ) {
+        this.helloTimeoutMs = Number(env.HELLO_TIMEOUT_MS ?? DEFAULT_HELLO_TIMEOUT_MS);
+        this.idleTimeoutMs = Number(env.IDLE_TIMEOUT_MS ?? DEFAULT_IDLE_TIMEOUT_MS);
         void ctx.blockConcurrencyWhile(async () => {
             let epochMs = await ctx.storage.get<number>('epochMs');
             let seed = await ctx.storage.get<number>('seed');
@@ -126,24 +155,54 @@ export class World {
         }
         const { 0: client, 1: server } = new WebSocketPair();
         this.ctx.acceptWebSocket(server);
+        const attachment: Attachment = { acceptedAt: this.now() };
+        server.serializeAttachment(attachment);
+        // The deadline is an alarm, not a timer: a socket waiting for Hello can still hibernate.
+        // An object woken from hibernation forgets alarmAt, so ask storage before setting one.
+        if (!this.alarmAt) this.alarmAt = (await this.ctx.storage.getAlarm()) ?? 0;
+        if (!this.alarmAt) {
+            this.alarmAt = attachment.acceptedAt + this.helloTimeoutMs;
+            await this.ctx.storage.setAlarm(this.alarmAt);
+        }
         return new Response(null, { status: 101, webSocket: client });
     }
 
+    /** Close sockets that never said Hello; come back for any still within their deadline. */
+    async alarm(): Promise<void> {
+        this.alarmAt = 0;
+        const now = this.now();
+        let next = Infinity;
+        for (const ws of this.ctx.getWebSockets()) {
+            if (this.players.has(ws)) continue;
+            const { acceptedAt } = (ws.deserializeAttachment() ?? { acceptedAt: 0 }) as Attachment;
+            const deadline = acceptedAt + this.helloTimeoutMs;
+            if (deadline <= now + ALARM_SLACK_MS) this.kick(ws, CLOSE_POLICY, 'no hello');
+            else next = Math.min(next, deadline);
+        }
+        if (next !== Infinity) {
+            this.alarmAt = next;
+            await this.ctx.storage.setAlarm(next);
+        }
+    }
+
     webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): void {
+        // Frames still queued from a socket we closed (a flood) cost nothing more.
+        if (ws.readyState !== WebSocket.OPEN) return;
         const player = this.players.get(ws);
         if (player && !this.spendToken(player)) {
             this.stats.droppedRate++;
+            if (++player.strikes >= FLOOD_STRIKES) this.kick(ws, CLOSE_POLICY, 'flood');
+            return;
+        }
+        if (player) player.strikes = 0;
+        // Before Hello the budget is one message: it must be a valid Hello, or the socket closes.
+        if (!player && (typeof message === 'string' || messageType(message) !== MsgType.Hello || !decodeHello(message))) {
+            this.stats.droppedMalformed++;
+            this.kick(ws, CLOSE_POLICY, 'hello first');
             return;
         }
         if (typeof message === 'string' || message.byteLength > MAX_CLIENT_MESSAGE_BYTES) {
             this.stats.droppedMalformed++;
-            if (!player) ws.close(1008, 'hello first');
-            return;
-        }
-        if (!player && messageType(message) !== MsgType.Hello) {
-            // Before Hello only Hello is valid: close rather than keep reading junk.
-            this.stats.droppedMalformed++;
-            ws.close(1008, 'hello first');
             return;
         }
         switch (messageType(message)) {
@@ -172,6 +231,7 @@ export class World {
             players: this.players.size,
             sockets: this.ctx.getWebSockets().length,
             loopRunning: this.timer !== undefined,
+            kicked: this.stats.kicked,
             tick: this.tick,
         };
     }
@@ -185,7 +245,7 @@ export class World {
             return;
         }
         if (this.players.size >= MAX_PLAYERS) {
-            ws.close(1013, 'world full');
+            this.kick(ws, CLOSE_FULL, 'world full');
             return;
         }
         if (!this.timer) this.startLoop();
@@ -199,7 +259,7 @@ export class World {
         const player: Player = {
             id, name: sanitizeName(hello.name), ws, ship,
             inputs: Array.from({ length: RING }, () => ({ tick: -1, seq: 0, bits: 0 })),
-            lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD,
+            lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD, lastInputAt: this.now(), strikes: 0,
             tokens: MSG_BURST, tokensAt: this.now(),
         };
         this.players.set(ws, player);
@@ -213,6 +273,7 @@ export class World {
             return;
         }
         player.lastSeq = input.seq;
+        player.lastInputAt = this.now();
         const lead = input.tick - this.tick;
         player.minLead = Math.min(player.minLead, lead);
         if (lead <= 0) {
@@ -227,6 +288,17 @@ export class World {
         slot.tick = input.tick;
         slot.seq = input.seq;
         slot.bits = input.bits;
+    }
+
+    /** Close a socket from our side, dropping its player now rather than when the close completes. */
+    private kick(ws: WebSocket, code: number, reason: string): void {
+        this.stats.kicked++;
+        this.leave(ws);
+        try {
+            ws.close(code, reason);
+        } catch {
+            // Already closing.
+        }
     }
 
     private leave(ws: WebSocket): void {
@@ -294,6 +366,15 @@ export class World {
             stepShip(p.ship, p.lastBits);
         }
         if (t % SNAPSHOT_EVERY === 0) this.sendSnapshots(t);
+        if (t % TICK_RATE === 0) this.closeIdle();
+    }
+
+    /** Once a second: free the slots of players who have sent nothing for IDLE_TIMEOUT_MS (a hidden tab, a bot). */
+    private closeIdle(): void {
+        const now = this.now();
+        for (const [ws, p] of this.players) {
+            if (now - p.lastInputAt > this.idleTimeoutMs) this.kick(ws, CLOSE_IDLE, 'idle');
+        }
     }
 
     private sendSnapshots(t: number): void {

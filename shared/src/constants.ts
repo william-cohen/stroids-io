@@ -10,9 +10,6 @@ export const TICK_MS = 1000 / TICK_RATE;
 /** The server sends each client a snapshot every this many ticks (30 / 2 = 15 Hz). */
 export const SNAPSHOT_EVERY = 2;
 
-/** Snapshots per second the client should expect. */
-export const SNAPSHOT_RATE = TICK_RATE / SNAPSHOT_EVERY;
-
 /** Entities within this distance of a player are sent to that player. */
 export const VIEW_RADIUS = 1000;
 

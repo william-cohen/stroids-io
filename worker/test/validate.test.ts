@@ -7,3 +7,9 @@ it('sanitizeName drops control characters, trims and caps at 16 code points', ()
     expect(sanitizeName('\n\t')).toBe(DEFAULT_NAME);
     expect(sanitizeName(42)).toBe(DEFAULT_NAME);
 });
+
+it('sanitizeName drops invisible format characters', () => {
+    // Zero-width space, right-to-left override, BOM.
+    expect(sanitizeName('A\u200Bd\u202Ea\uFEFF')).toBe('Ada');
+    expect(sanitizeName('\u200B\u200D')).toBe(DEFAULT_NAME);
+});

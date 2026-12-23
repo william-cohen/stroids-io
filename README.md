@@ -26,16 +26,21 @@ npm run dev        # worker on :8787 (wrangler dev) + client on :5173 (Vite)
 ```
 
 Open http://localhost:5173. Arrow keys (or WASD) to fly. On mobile there are on-screen buttons.
+There is no sign-in yet: each tab plays as a random `TestDev_N`.
 No Cloudflare account is needed: `wrangler dev` runs the Worker locally in workerd.
+`WORKER_PORT=… CLIENT_PORT=… npm run dev` picks other ports; Ctrl-C stops both servers
+and everything they started.
 
 Add `?lag=200&jitter=30` to simulate a slow connection (milliseconds of added round
 trip, and its variation), and `?debug` for the netcode overlay: round trip, input lead,
-clock rate, prediction error, bytes per second and key-to-frame latency.
+clock rate, prediction error, bytes per second and turn lag (frames from a turn key
+going down to the ship drawn rotated).
 
 ```sh
 npm run typecheck
 npm test           # shared sim + codec, and the Worker/DO in workerd (wrangler's test harness)
 npm run build      # client -> client/dist (the Worker serves it as static assets)
+npm run bundle --workspace worker   # the Worker as a deploy would bundle it (--dry-run, no account)
 ```
 
 ## How the netcode works
@@ -73,7 +78,7 @@ server caps message size and rate per socket. In development Vite proxies `/ws` 
 The 2026 revival so far:
 
 - [x] Clean up: removed dead code (an old Node server, a pre-React client, Create React App leftovers)
-- [x] Monorepo with shared protocol types; client on Vite and socket.io 4; `npm audit` clean
+- [x] Monorepo with shared protocol types; client on Vite; `npm audit` clean (socket.io since replaced by the binary socket below)
 - [x] New TypeScript server skeleton: protocol handlers, validation, fixed-timestep loop, tests
 - [x] Cloudflare Worker + Durable Object server, deterministic shared sim, binary protocol,
       client-side prediction with tick-stamped inputs
