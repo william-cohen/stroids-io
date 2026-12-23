@@ -9,7 +9,7 @@
   },
   "workspaces": [
     "shared",
-    "server",
+    "worker",
     "client"
   ],
   "scripts": {

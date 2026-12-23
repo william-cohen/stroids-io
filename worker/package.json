@@ -1,0 +1,20 @@
+{
+  "name": "@stroids/worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Stroids game server: a Cloudflare Worker and one World Durable Object",
+  "type": "module",
+  "scripts": {
+    "dev": "node -e \"require('fs').mkdirSync('../client/dist',{recursive:true})\" && wrangler dev",
+    "typecheck": "tsc -p . && tsc -p test",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@stroids/shared": "*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^22.20.8",
+    "wrangler": "^4.177.0"
+  }
+}

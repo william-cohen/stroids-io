@@ -1,0 +1,82 @@
+import { GAME_SIZE, TICK_RATE } from '../constants';
+import { ANGLE_UNITS, cosA, sinA, wrapAngle } from './trig';
+
+/**
+ * One ship's physics, stepped once per tick. The same code runs on the server
+ * (authority), in the client (prediction) and in tests (replay), so it must give the
+ * same bits everywhere: every value is kept float32 with Math.fround after each
+ * operation (+ - * / on float32 inputs, rounded once, is exact on every engine), and
+ * angles are integers. Being float32 also makes the wire encoding lossless.
+ */
+export interface ShipState {
+    x: number;
+    y: number;
+    /** Velocity in world units per tick. */
+    vx: number;
+    vy: number;
+    /** Binary angle, see trig.ts. */
+    angle: number;
+    /** Whether thrust was applied on the last step (drawn as the flame). */
+    thrusting: boolean;
+}
+
+/** Input bits for one tick, sent as a u8. Bit 3 is reserved; bits 4-7 must be zero. */
+export const INPUT_THRUST = 1 << 0;
+export const INPUT_LEFT = 1 << 1;
+export const INPUT_RIGHT = 1 << 2;
+export const INPUT_RESERVED = 1 << 3;
+export const INPUT_MASK = 0x0f;
+export type InputBits = number;
+
+const f = Math.fround;
+
+/** Thrust acceleration, world units per second per tick (2019: 30). */
+export const THRUST = 30;
+/** Velocity drag factor per second (2019: 1.75). */
+export const DRAG = f(1.75);
+/** Seconds per tick, as float32. */
+export const DT = f(1 / TICK_RATE);
+/** Turn speed in binary angle units per tick: 3 rad/s at 30 Hz is 65.19, rounded. */
+export const TURN_PER_TICK = Math.round((3 / TICK_RATE / (2 * Math.PI)) * ANGLE_UNITS);
+
+export function createShip(x: number, y: number, angle = 0): ShipState {
+    return { x: f(x), y: f(y), vx: 0, vy: 0, angle: wrapAngle(angle), thrusting: false };
+}
+
+export function copyShip(from: ShipState, to: ShipState): ShipState {
+    to.x = from.x;
+    to.y = from.y;
+    to.vx = from.vx;
+    to.vy = from.vy;
+    to.angle = from.angle;
+    to.thrusting = from.thrusting;
+    return to;
+}
+
+/**
+ * Advance `s` by one tick under `bits`, in place, without allocating. Order as in 2019:
+ * thrust along the current facing, then turn, then `vel += (thrust - vel*drag)*dt`,
+ * then `pos += vel`. A wall stops the ship on that axis.
+ */
+export function stepShip(s: ShipState, bits: InputBits): void {
+    let tx = 0;
+    let ty = 0;
+    s.thrusting = (bits & INPUT_THRUST) !== 0;
+    if (s.thrusting) {
+        tx = f(THRUST * cosA(s.angle));
+        ty = f(THRUST * sinA(s.angle));
+    }
+    if (bits & INPUT_LEFT) s.angle -= TURN_PER_TICK;
+    if (bits & INPUT_RIGHT) s.angle += TURN_PER_TICK;
+    s.angle = wrapAngle(s.angle);
+
+    s.vx = f(s.vx + f(f(tx - f(s.vx * DRAG)) * DT));
+    s.vy = f(s.vy + f(f(ty - f(s.vy * DRAG)) * DT));
+    s.x = f(s.x + s.vx);
+    s.y = f(s.y + s.vy);
+
+    if (s.x < 0) { s.x = 0; s.vx = 0; }
+    else if (s.x > GAME_SIZE) { s.x = GAME_SIZE; s.vx = 0; }
+    if (s.y < 0) { s.y = 0; s.vy = 0; }
+    else if (s.y > GAME_SIZE) { s.y = GAME_SIZE; s.vy = 0; }
+}
