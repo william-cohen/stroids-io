@@ -1,8 +1,4 @@
-import * as PIXI from 'pixi.js';
-import Vector2 from '../util/Vector2';
-import hspline from '../util/HermiteSpline';
-import Util from '../util/Util';
-import { PlayerStatePacket } from './NetworkPackets';
+import { Vector2 } from '@stroids/shared';
 
 abstract class Entity {
 

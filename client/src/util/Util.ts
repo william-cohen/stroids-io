@@ -1,5 +1,5 @@
 class Util {
-    static angleDelta(theta1, theta2) {
+    static angleDelta(theta1: number, theta2: number): number {
         let d = Math.abs(theta1 - theta2);
         let r = d > Math.PI ? 2*Math.PI - d : d;
         let sign = (theta1 - theta2 >= 0 && theta1 - theta2 <= Math.PI)

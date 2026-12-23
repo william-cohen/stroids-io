@@ -1,5 +1,5 @@
 import * as PIXI from 'pixi.js';
-import Vector2 from '../util/Vector2';
+import { Vector2, SNAPSHOT_RATE } from '@stroids/shared';
 import Entity from './Entity';
 import lerp from '../util/LinearInterpolation';
 
@@ -67,7 +67,7 @@ class Asteroid extends Entity {
     }
 
     draw() {
-        this.lerp_t += 1.0/6.0;
+        this.lerp_t += 1.0/SNAPSHOT_RATE;
 
         let p = lerp(this.oldPos, this.pos, this.lerp_t);
 

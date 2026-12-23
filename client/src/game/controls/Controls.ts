@@ -1,7 +1,8 @@
+import type { InputState } from '@stroids/shared';
 import Observer from "./Observer";
 
 class Controls {
-    public input: Array<boolean>;
+    public input: InputState;
     protected observer: Observer | null;
     constructor() {
         this.input = [false, false, false, false];

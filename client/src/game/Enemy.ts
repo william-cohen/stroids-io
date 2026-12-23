@@ -1,8 +1,8 @@
 import * as PIXI from 'pixi.js';
-import Vector2 from '../util/Vector2';
+import { Vector2, SNAPSHOT_RATE } from '@stroids/shared';
+import type { PlayerState } from '@stroids/shared';
 import hspline from '../util/HermiteSpline';
 import Util from '../util/Util';
-import { PlayerStatePacket } from './NetworkPackets';
 import Entity from './Entity';
 
 class Enemy extends Entity {
@@ -26,7 +26,7 @@ class Enemy extends Entity {
     private alive: boolean;
     private nametag: PIXI.Text;
 
-    constructor(id: string, username: string) {
+    constructor(id: string, username?: string) {
         super(id);
         this.id = id;
         this.username = username;
@@ -40,12 +40,9 @@ class Enemy extends Entity {
         this.lerp_t = 0;
         
         let frames: Array<PIXI.Texture> = [
-            //@ts-ignore: Object is possibly 'undefined'
-            PIXI.loader.resources['assets/spritesheet.json'].textures['player.png'],
-            //@ts-ignore: Object is possibly 'undefined'
-            PIXI.loader.resources['assets/spritesheet.json'].textures['playerT.png'],
-            //@ts-ignore: Object is possibly 'undefined'
-            PIXI.loader.resources['assets/spritesheet.json'].textures['playerT2.png']
+            PIXI.loader.resources['assets/spritesheet.json'].textures!['player.png'],
+            PIXI.loader.resources['assets/spritesheet.json'].textures!['playerT.png'],
+            PIXI.loader.resources['assets/spritesheet.json'].textures!['playerT2.png']
         ];
         this.sprite = new PIXI.extras.AnimatedSprite(frames);
         this.sprite.anchor.set(0.5);
@@ -82,7 +79,7 @@ class Enemy extends Entity {
         camera.removeChild(this.nametag);
     }
 
-    updateState(state: PlayerStatePacket, delta: number) {
+    updateState(state: PlayerState, delta: number) {
         this.lifespan = Entity.DEFAULT_LIFESPAN;
 
         this.oldPos = this.pos.clone();
@@ -111,8 +108,8 @@ class Enemy extends Entity {
     draw() {
         if (!this.alive) return;
 
-        //XXX Assumed network tickrate of 6Hz
-        this.lerp_t += 1.0/6.0;
+        //XXX Assumed network snapshot rate
+        this.lerp_t += 1.0/SNAPSHOT_RATE;
 
         //Hermite Spline interpolation (very smooth)
         let p = hspline(this.oldPos, this.oldVel, this.pos, this.vel, this.lerp_t);

@@ -1,20 +1,15 @@
-import * as SocketIOClient from 'socket.io-client';
-
-interface TimeSyncPacket {
-    t0: number;
-    t1: number;
-}
+import type { Socket } from 'socket.io-client';
+import type { ClientToServerEvents, ServerToClientEvents, TimeSyncReply } from '@stroids/shared';
 
 
 class TimeSync {
     private static INTERVAL = 1000;
     private static ESTIMATES = 10;
 
-    //private socket: SocketIOClient.Socket;
     private times: number[];
-    socket: SocketIOClient.Socket;
+    socket: Socket<ServerToClientEvents, ClientToServerEvents>;
     
-    constructor(socket: SocketIOClient.Socket) {
+    constructor(socket: Socket<ServerToClientEvents, ClientToServerEvents>) {
         this.socket = socket;
         this.times = [];
         // Bind bullshit ergh
@@ -29,7 +24,7 @@ class TimeSync {
         this.socket.emit('ts_0', packet);
     }
 
-    private onSync(data: TimeSyncPacket) {
+    private onSync(data: TimeSyncReply) {
         let estTime = data.t1 + ((Date.now() - data.t0)/2);
         this.times.unshift(estTime);
         if (this.times.length > TimeSync.ESTIMATES) this.times.pop();

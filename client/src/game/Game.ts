@@ -1,8 +1,7 @@
-/* global process, window, document, require, prompt */
 import { Application, Graphics, loader } from 'pixi.js';
 import Viewport from 'pixi-viewport';
-import IsMobile from 'is-mobile';
-import io from 'socket.io-client';
+import { isMobile } from 'is-mobile';
+import { io, type Socket } from 'socket.io-client';
 import WebFont from 'webfontloader';
 
 import KeyboardControls from './controls/KeyboardControls';
@@ -14,19 +13,18 @@ import Asteroid from './Asteroid';
 import Star from './Star'; //FIXME
 import Latency from './Latency';
 import Controls from './controls/Controls';
-import { GameStatePacket, PlayerStatePacket, AsteroidStatePacket, PlayerInfoPacket, InitialStatePakcet } from './NetworkPackets';
+import { GAME_SIZE, DEFAULT_SERVER_PORT } from '@stroids/shared';
+import type { ClientToServerEvents, ServerToClientEvents, GameState, PlayerState, AsteroidState, PlayerInfo } from '@stroids/shared';
 import Entity from './Entity';
 import TimeSync from '../util/TimeSync';
 
-//@ts-ignore: no compatible call siganatures
-const IS_MOBILE: boolean = IsMobile();
-const CONNECTION: string = "127.0.0.1:3001"; //process.env.SERVER_URL;
-const GAME_SIZE: number = 10000;
+const IS_MOBILE: boolean = isMobile();
+const CONNECTION: string = import.meta.env.VITE_SERVER_URL ?? `http://${location.hostname}:${DEFAULT_SERVER_PORT}`;
 const CANVAS_WIDTH: number = 0.95 * window.innerWidth;
 const CANVAS_HEIGHT: number = 0.95 * window.innerHeight;
 
 console.log('Connecting to ' + CONNECTION);
-const socket = io(CONNECTION);
+const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(CONNECTION);
 const Ping = Latency.init(socket);
 const timeSync = new TimeSync(socket);
 
@@ -81,7 +79,7 @@ class Game {
         // let stubGraphics = new PIXI.Graphics();
         
         let entities: Map<string | number, Entity>;
-        let leaderInfo: PlayerInfoPacket = {id: '', username: ''};
+        let leaderInfo: PlayerInfo = {id: '', username: ''};
         let stars: Array<Star>;
         let ui: UIOverlay;
         let playerControls: Controls;
@@ -119,11 +117,8 @@ class Game {
                 stars.push(new Star(1, player));
             }
 
-            //Ping event listener
-            socket.on('pong', function(ms: number) {
-                Ping.calc(ms);
-                ui.setPing(ms);
-            });
+            //Measure latency periodically
+            Ping.start((ms: number) => ui.setPing(ms));
         
             socket.on('message', function(text: string) {
                 //TODO make the message show properly
@@ -131,12 +126,12 @@ class Game {
                 console.log('Message: ' + text);
             });
         
-            socket.on('state', function(state: GameStatePacket) {
+            socket.on('state', function(state: GameState) {
                 //if (!initalised) return;
-                leaderInfo.id = state.leader;
-                let playerState: PlayerStatePacket = state.player;
-                let enemyStates: Array<PlayerStatePacket> = state.enemies; 
-                let asteroidStates: Array<AsteroidStatePacket> = state.asteroids;
+                leaderInfo.id = state.leader ?? '';
+                let playerState: PlayerState = state.player;
+                let enemyStates: Array<PlayerState> = state.enemies; 
+                let asteroidStates: Array<AsteroidState> = state.asteroids;
         
                 const delta = (state.timestamp - timeSync.getTime()) / 1000;
 
@@ -160,7 +155,7 @@ class Game {
         
                 //Create/update Asteroids as nessesary
                 for (let i = 0; i < asteroidStates.length; i++) {
-                    let asteroidInfo: AsteroidStatePacket = asteroidStates[i];
+                    let asteroidInfo: AsteroidState = asteroidStates[i];
                     let id: number = asteroidInfo.id;
                     if (!entities.has(id)) {
                         let newAsteroid = new Asteroid(id);
@@ -183,7 +178,7 @@ class Game {
         
             });
 
-            socket.on('nameIs', function(info: PlayerInfoPacket) {
+            socket.on('nameIs', function(info: PlayerInfo) {
                 let enemy = entities.get(info.id);
                 if (enemy) (enemy as Enemy).setUsername(info.username);
                 if (leaderInfo.id === info.id) leaderInfo.username = info.username;

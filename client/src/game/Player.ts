@@ -1,8 +1,9 @@
 import * as PIXI from 'pixi.js';
-import Vector2 from '../util/Vector2';
+import { Vector2 } from '@stroids/shared';
 import Observer from './controls/Observer';
 import Controls from './controls/Controls';
-import { PlayerStatePacket } from './NetworkPackets';
+import type { PlayerState, ClientToServerEvents, ServerToClientEvents } from '@stroids/shared';
+import type { Socket } from 'socket.io-client';
 
 class Player extends Observer {
     private id: string;
@@ -18,12 +19,12 @@ class Player extends Observer {
 
     private alive: boolean;
     private tick: number;
-    private socket: SocketIOClient.Socket;
+    private socket: Socket<ServerToClientEvents, ClientToServerEvents>;
     private controller: Controls;
 
     private score: number;
 
-    constructor(socket: SocketIOClient.Socket, username: string, controller: Controls) {
+    constructor(socket: Socket<ServerToClientEvents, ClientToServerEvents>, username: string, controller: Controls) {
         super();
         this.username = username;
         this.tick = 0;
@@ -46,12 +47,9 @@ class Player extends Observer {
         this.srotation = 0.0;
 
         let frames: Array<PIXI.Texture> = [
-            //@ts-ignore: Object is possibly 'undefined'
-            PIXI.loader.resources['assets/spritesheet.json'].textures['player.png'],
-            //@ts-ignore: Object is possibly 'undefined'
-            PIXI.loader.resources['assets/spritesheet.json'].textures['playerT.png'],
-            //@ts-ignore: Object is possibly 'undefined'
-            PIXI.loader.resources['assets/spritesheet.json'].textures['playerT2.png']
+            PIXI.loader.resources['assets/spritesheet.json'].textures!['player.png'],
+            PIXI.loader.resources['assets/spritesheet.json'].textures!['playerT.png'],
+            PIXI.loader.resources['assets/spritesheet.json'].textures!['playerT2.png']
         ];
         this.sprite = new PIXI.extras.AnimatedSprite(frames);
         this.sprite.anchor.set(0.5);
@@ -66,7 +64,7 @@ class Player extends Observer {
         this.socket.emit('input', this.controller.input);
     }
 
-    updateState(state: PlayerStatePacket, delta: number) {
+    updateState(state: PlayerState, delta: number) {
         if (this.id === 'null') {
             this.pos.x = state.x;
             this.pos.y = state.y;
