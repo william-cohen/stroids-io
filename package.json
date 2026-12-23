@@ -16,7 +16,9 @@
     "dev": "node scripts/dev.mjs",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present"
+    "test": "npm run test --workspaces --if-present",
+    "deploy:check": "npm run bundle --workspace worker",
+    "deploy": "npm run build && npm run deploy:check && npm exec --workspace worker -- wrangler deploy"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

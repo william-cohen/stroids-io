@@ -20,4 +20,4 @@ jobs:
       - run: npm test
       - run: npm run build
       # Bundle the Worker as a deploy would, without an account: catches imports workerd can't load.
-      - run: npm run bundle --workspace worker
+      - run: npm run deploy:check

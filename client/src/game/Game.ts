@@ -18,6 +18,7 @@ import Enemy from './Enemy';
 import AsteroidField from './AsteroidField';
 import Star from './Star';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
+import { Backoff } from '../net/Backoff';
 import { Connection, lagFromQuery } from '../net/Connection';
 import { Session } from '../net/Session';
 import type { Pose } from '../predict/Predictor';
@@ -30,7 +31,6 @@ const QUERY = new URLSearchParams(location.search);
 const LAG = lagFromQuery(location.search);
 /** No snapshot for this long and the socket is presumed dead: reconnect. */
 const SILENCE_MS = 3000;
-const RECONNECT_MS = 1000;
 
 class Game {
     constructor(username: string) {
@@ -63,6 +63,8 @@ class Game {
         // Rocks under the ships: their sprites are made lazily, so give them their own layer.
         const rockLayer = new PIXI.Container();
         let conn: Connection | undefined;
+        // Every failed reconnect waits longer (1 s up to 30 s); a Welcome starts it over.
+        const backoff = new Backoff();
         let session: Session;
         /** One sprite per interpolated track (a re-entered ship has two while the old one plays out). */
         const enemies = new Map<Track, Enemy>();
@@ -113,6 +115,7 @@ class Game {
                 if (type === MsgType.Welcome) {
                     const welcome = decodeWelcome(data);
                     if (!welcome) return;
+                    backoff.reset();
                     session.onWelcome(welcome, performance.now() - helloAt, performance.now());
                     live = true;
                     // The field is a pure function of the world's seed and the tick: build it once per world.
@@ -141,7 +144,7 @@ class Game {
             clearEnemies();
             conn?.close();
             conn = undefined;
-            setTimeout(connect, RECONNECT_MS);
+            setTimeout(connect, backoff.next());
         }
 
         function onSnapshot(snap: Snapshot): void {

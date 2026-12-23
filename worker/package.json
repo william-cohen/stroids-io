@@ -5,7 +5,7 @@
   "description": "Stroids game server: a Cloudflare Worker and one World Durable Object",
   "type": "module",
   "scripts": {
-    "dev": "node -e \"require('fs').mkdirSync('../client/dist',{recursive:true})\" && wrangler dev",
+    "dev": "node -e \"require('fs').mkdirSync('../client/dist',{recursive:true})\" && wrangler dev --var ENV:development",
     "typecheck": "tsc -p . && tsc -p test",
     "test": "vitest run",
     "bundle": "wrangler deploy --dry-run --outdir dist"
