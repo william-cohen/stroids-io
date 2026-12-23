@@ -9,6 +9,7 @@ import type { Env, WorldStats } from '../src/World';
 import { MSG_BURST } from '../src/World';
 import { TEST_HELLO_TIMEOUT_MS, TEST_IDLE_TIMEOUT_MS, startWorld } from './harness';
 import { TestClient } from './client';
+import { WORLD_NAME } from '../src/placement';
 
 let server: TestHarness;
 let url: URL;
@@ -29,7 +30,7 @@ async function join(name = 'Test'): Promise<TestClient> {
 
 async function stats(): Promise<WorldStats> {
     const env = await server.getWorker<Env>().getEnv();
-    const res = await env.WORLD.get(env.WORLD.idFromName('world')).fetch('http://world/__stats');
+    const res = await env.WORLD.get(env.WORLD.idFromName(WORLD_NAME)).fetch('http://world/__stats');
     return res.json();
 }
 
@@ -254,7 +255,7 @@ describe('World', () => {
     it('a socket that hibernated before saying hello can still join', async () => {
         const c = await TestClient.connect(url);
         clients.push(c);
-        await server.getWorker<Env>().evictDurableObject('WORLD', { name: 'world', webSockets: 'hibernate' });
+        await server.getWorker<Env>().evictDurableObject('WORLD', { name: WORLD_NAME, webSockets: 'hibernate' });
         c.send(encodeHello('Sleepy'));
         await c.until(() => c.welcome);
         await c.snapshotAt(0);

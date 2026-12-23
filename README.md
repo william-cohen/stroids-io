@@ -71,9 +71,10 @@ npm run deploy          # builds the client, runs deploy:check, then `wrangler d
   ([Known issues](https://developers.cloudflare.com/durable-objects/platform/known-issues/))
   `observability` is off in `wrangler.jsonc` so a deploy doesn't switch logs on.
 
-**Where it lives.** The World is created on the first connection, in eastern North America (`locationHint: "enam"`
-in [`worker/src/index.ts`](worker/src/index.ts)). A Durable Object never moves, and the hint is honoured only
-when the object is first created, so change it *before* the first deploy if you want it elsewhere.
+**Where it lives.** The World is created on the first connection, in Oceania (`WORLD_NAME = "world-oc"`,
+`locationHint: "oc"` in [`worker/src/placement.ts`](worker/src/placement.ts)), because most players are in
+Australia. A Durable Object never moves, and the hint is honoured only when the object is first created, so to move
+the world, give it a new name and a new hint. The old World stays put, empty, at no cost.
 ([Data location](https://developers.cloudflare.com/durable-objects/reference/data-location/))
 The World is stored in SQLite (`new_sqlite_classes` in the migration): a class can't switch storage after its first deploy.
 
