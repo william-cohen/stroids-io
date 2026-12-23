@@ -72,7 +72,7 @@ class Game {
         const present = new Set<Track>();
         /** Between Welcome and the socket dying: only then is the session's view of other ships current. */
         let live = false;
-        const pose: Pose = { x: GAME_SIZE / 2, y: GAME_SIZE / 2, angle: 0, thrusting: false, alive: true };
+        const pose: Pose = { x: GAME_SIZE / 2, y: GAME_SIZE / 2, angle: 0, thrusting: false, alive: true, shielded: false };
         const explosions = new Set<Explosion>();
         /** Our own death as drawn: its explosion and the respawn tick it waits for, to tell a respawn from a death undone. */
         let ownDeath: { boom: Explosion; respawnTick: number } | undefined;
@@ -345,7 +345,7 @@ class Game {
                 life: () => {
                     const { state, predictedDeaths, lifeMispredictions } = session.predictor;
                     return {
-                        alive: state.alive, score: state.score, respawnTick: state.respawnTick, x: state.x, y: state.y,
+                        alive: state.alive, shielded: state.shielded, score: state.score, respawnTick: state.respawnTick, x: state.x, y: state.y,
                         predictedDeaths: [...predictedDeaths], serverDeaths: [...session.serverDeaths], lifeMispredictions,
                     };
                 },

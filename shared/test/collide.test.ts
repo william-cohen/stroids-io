@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, GAME_SIZE, INPUT_THRUST, LifeEvent, RESPAWN_TICKS, SHIP_RADIUS, SPAWN_CLEAR, TICK_RATE, TORUS_SIZE,
+    ASTEROID_SEED, GAME_SIZE, INPUT_RIGHT, INPUT_THRUST, LifeEvent, RESPAWN_TICKS, SHIP_RADIUS, SPAWN_CLEAR, SPAWN_SHIELD_TICKS, TICK_RATE, TORUS_SIZE,
     asteroidAt, copyShip, createShip, killShip, makeField, makeNearIndex, mulberry32, shipHitsAsteroid,
     spawnShip, stepPlayer, type Point,
 } from '../src';
@@ -91,7 +91,7 @@ describe('spawnShip', () => {
                 spawnShip(a, index, id, t);
                 spawnShip(b, makeNearIndex(field), id, t);
                 expect(b).toEqual(a);
-                expect(a.alive && !a.grace && a.score === 0 && a.respawnTick === t && a.vx === 0 && a.vy === 0).toBe(true);
+                expect(a.alive && a.shielded && !a.grace && a.score === 0 && a.respawnTick === t && a.vx === 0 && a.vy === 0).toBe(true);
                 expect(Math.min(a.x, a.y)).toBeGreaterThanOrEqual(500);
                 expect(Math.max(a.x, a.y)).toBeLessThanOrEqual(GAME_SIZE - 500);
                 // Clear by SPAWN_CLEAR: no rock's circle within that of the centre.
@@ -176,6 +176,43 @@ describe('stepPlayer', () => {
         let died = false;
         for (let t = 200; t < first + 200 && !died; t++) died = stepPlayer(s2, 0, t, i2, 7) === LifeEvent.Died;
         expect(died).toBe(true);
+    });
+
+    it('spawn protection: a fresh ship that sits still survives a rock, until 3 s or its first input', () => {
+        const { index, s } = inPath(60); // a rock arrives ~60 ticks after tick 200
+        const p = copyShip(s, createShip(0, 0));
+        // Spawned at 190 (here, in the rock's path) and still: shielded the whole way through.
+        Object.assign(s, { shielded: true, respawnTick: 190 });
+        let died = false;
+        for (let t = 200; t < 280; t++) died ||= stepPlayer(s, 0, t, index, 7) === LifeEvent.Died;
+        expect(died).toBe(false);
+        expect(s.shielded).toBe(true);
+        stepPlayer(s, 0, 280, index, 7);
+        expect(s.shielded).toBe(false); // 3 s after spawning (tick 280) it is gone at the latest
+        // The same ship that pressed a key first (turning on the spot) is no longer shielded, and dies.
+        Object.assign(p, { shielded: true, respawnTick: 190 });
+        expect(stepPlayer(p, INPUT_RIGHT, 200, index, 7)).toBe(LifeEvent.None);
+        expect(p.shielded).toBe(false);
+        died = false;
+        for (let t = 201; t < 280 && !died; t++) died = stepPlayer(p, 0, t, index, 7) === LifeEvent.Died;
+        expect(died).toBe(true);
+        // And one spawned long before the rock comes has lost it by then.
+        const { index: i3, s: q } = inPath(60);
+        Object.assign(q, { shielded: true, respawnTick: 200 - SPAWN_SHIELD_TICKS });
+        died = false;
+        for (let t = 200; t < 300 && !died; t++) died = stepPlayer(q, 0, t, i3, 7) === LifeEvent.Died;
+        expect(died).toBe(true);
+    });
+
+    it('every spawn and respawn starts shielded; death clears it', () => {
+        const index = makeNearIndex(field);
+        const s = createShip(0, 0);
+        spawnShip(s, index, 1, 0);
+        expect(s.shielded).toBe(true);
+        killShip(s, 10);
+        expect(s.shielded).toBe(false);
+        expect(stepPlayer(s, 0, 10 + RESPAWN_TICKS, index, 1)).toBe(LifeEvent.Respawned);
+        expect(s.shielded).toBe(true);
     });
 
     it('killShip leaves the ship where it is', () => {

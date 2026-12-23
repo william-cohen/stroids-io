@@ -18,7 +18,7 @@
  *   Leader    [0]=8  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    who leads now (id 0: nobody)
  *
  *   Ship (27 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
- *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace),
+ *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace, bit 3 = shielded),
  *                    u32 respawnTick, u32 score
  *
  * Snapshot.leaderId is the ship with the highest score, or 0 while every score is 0;
@@ -187,7 +187,7 @@ function writeShip(v: DataView, at: number, s: ShipState): void {
     v.setFloat32(at + 8, s.vx, true);
     v.setFloat32(at + 12, s.vy, true);
     v.setUint16(at + 16, s.angle, true);
-    v.setUint8(at + 18, (s.thrusting ? 1 : 0) | (s.alive ? 2 : 0) | (s.grace ? 4 : 0));
+    v.setUint8(at + 18, (s.thrusting ? 1 : 0) | (s.alive ? 2 : 0) | (s.grace ? 4 : 0) | (s.shielded ? 8 : 0));
     v.setUint32(at + 19, s.respawnTick, true);
     v.setUint32(at + 23, s.score, true);
 }
@@ -199,10 +199,10 @@ function readShip(v: DataView, at: number): ShipState | null {
     const vy = v.getFloat32(at + 12, true);
     const angle = v.getUint16(at + 16, true);
     const flags = v.getUint8(at + 18);
-    if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 7) return null;
+    if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 15) return null;
     return {
         x, y, vx, vy, angle,
-        thrusting: (flags & 1) !== 0, alive: (flags & 2) !== 0, grace: (flags & 4) !== 0,
+        thrusting: (flags & 1) !== 0, alive: (flags & 2) !== 0, grace: (flags & 4) !== 0, shielded: (flags & 8) !== 0,
         respawnTick: v.getUint32(at + 19, true), score: v.getUint32(at + 23, true),
     };
 }

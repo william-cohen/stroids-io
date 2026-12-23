@@ -90,7 +90,7 @@ export async function startSim(simOpts: { asteroids?: number } = {}) {
         const up = link(opts, random);
         const down = link(opts, random, opts.stalls);
         const c: SimClient = {
-            session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false, alive: true }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
+            session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
         };
         const ws = {
             send(data: ArrayBuffer | Uint8Array) {

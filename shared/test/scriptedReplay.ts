@@ -32,7 +32,7 @@ export function scriptedReplay(ticks: number, onStep?: (s: ShipState) => void): 
 }
 
 /** Golden hash of lifeReplay(10_000). Change it only on purpose, with a note in the PR. */
-export const GOLDEN_LIFE_10K = 0x0384b516;
+export const GOLDEN_LIFE_10K = 0xcc0b55a6;
 
 /**
  * The same scripted inputs, flown by `stepPlayer` through the asteroid field of
@@ -56,7 +56,7 @@ export function lifeReplay(ticks: number, out: { deaths: number; respawns: numbe
         if (e === LifeEvent.Died) out.deaths++;
         if (e === LifeEvent.Respawned) out.respawns++;
         h = hashShip(s, h);
-        h = Math.imul(h ^ ((s.alive ? 1 : 0) | (s.grace ? 2 : 0)), 0x01000193) >>> 0;
+        h = Math.imul(h ^ ((s.alive ? 1 : 0) | (s.grace ? 2 : 0) | (s.shielded ? 4 : 0)), 0x01000193) >>> 0;
         h = Math.imul(h ^ s.respawnTick, 0x01000193) >>> 0;
         h = Math.imul(h ^ s.score, 0x01000193) >>> 0;
     }

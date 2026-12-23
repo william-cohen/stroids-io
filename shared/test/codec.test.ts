@@ -25,6 +25,7 @@ describe('wire codec', () => {
         scored.score = 123_456_789;
         scored.respawnTick = 77;
         scored.grace = true;
+        scored.shielded = true;
         const snap = { tick: 7, ackSeq: 6, inputLead: -3, leaderId: 65535, leaderScore: 4_000_000_001, you: scored };
         const others = [{ id: 2, ship: ship() }, { id: 3, ship: createShip(0, 0) }, { id: 4, ship: dead }];
         expect(decodeSnapshot(encodeSnapshot(snap, others))).toEqual({ ...snap, others });
@@ -81,7 +82,7 @@ describe('wire codec', () => {
         new DataView(nan.buffer).setFloat32(16, NaN, true);
         expect(decodeSnapshot(nan)).toBeNull();
         const flags = snap.slice();
-        flags[16 + 18] = 8; // an unknown flag bit
+        flags[16 + 18] = 16; // an unknown flag bit
         expect(decodeSnapshot(flags)).toBeNull();
         expect(messageType(new Uint8Array([]))).toBeNull();
     });

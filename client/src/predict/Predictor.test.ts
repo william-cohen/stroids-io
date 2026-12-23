@@ -37,7 +37,7 @@ describe('Predictor: life', () => {
         expect(pr.predictedDeaths.length).toBe(1);
         const died = pr.predictedDeaths[0];
         expect(pr.state.alive).toBe(false);
-        const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true };
+        const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false };
         expect(pr.pose(0, 0, 16, pose).alive).toBe(false);
 
         // The server's view one tick before the hit, but with grace (it had stalled): the ship
