@@ -5,7 +5,7 @@ import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType, NO_INPUT_LEAD, TICK_MS,
     copyShip, createShip, encodeHello, makeField, makeNearIndex, shipHitsAsteroid, stepPlayer, type Snapshot,
 } from '@stroids/shared';
-import type { Env, WorldStats } from '../src/World';
+import { devSpawnFrom, type Env, type WorldStats } from '../src/World';
 import { MSG_BURST } from '../src/World';
 import { TEST_HELLO_TIMEOUT_MS, TEST_IDLE_TIMEOUT_MS, startWorld } from './harness';
 import { TestClient } from './client';
@@ -124,13 +124,24 @@ describe('World', () => {
         expect(s2.you.thrusting).toBe(false);
     });
 
-    it('spawns clear of rocks, alive, and ignores ?spawn= outside `npm run dev`', async () => {
-        const c = await TestClient.join(url, 'Test', '/ws?spawn=1234,1234');
-        clients.push(c);
+    it('spawns clear of rocks and alive', async () => {
+        const c = await join();
         const s = await c.snapshotAt(0);
         expect(s.you.alive).toBe(true);
-        expect(s.you.x === 1234 && s.you.y === 1234).toBe(false);
         expect(shipHitsAsteroid(s.you, makeNearIndex(makeField(c.welcome!.seed)), s.tick)).toBe(false);
+    });
+
+    it('honours ?spawn= in development (as here) and only there', async () => {
+        const c = await TestClient.join(url, 'Test', '/ws?spawn=1234,4321');
+        clients.push(c);
+        const s = await c.snapshotAt(0);
+        expect([s.you.x, s.you.y]).toEqual([1234, 4321]);
+        const ws = 'http://world/ws?spawn=1234,4321';
+        expect(devSpawnFrom({ ENV: 'development' } as Env, ws)).toEqual({ x: 1234, y: 4321 });
+        expect(devSpawnFrom({ ENV: 'production' } as Env, ws)).toBeUndefined();
+        expect(devSpawnFrom({} as Env, ws)).toBeUndefined();
+        expect(devSpawnFrom({ ENV: 'development' } as Env, 'http://world/ws?spawn=1,99999')).toBeUndefined();
+        expect(devSpawnFrom({ ENV: 'development' } as Env, 'http://world/ws?spawn=-1,5')).toBeUndefined();
     });
 
     it('ignores malformed, oversized and repeated frames, and keeps ticking', async () => {
