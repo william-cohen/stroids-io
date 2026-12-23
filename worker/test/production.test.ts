@@ -3,6 +3,7 @@ import { createTestHarness, type TestHarness } from 'wrangler';
 import { MsgType, decodeWelcome, encodeHello } from '@stroids/shared';
 import type { Env } from '../src/World';
 import { startWorld, workerDir } from './harness';
+import { WORLD_NAME } from '../src/placement';
 
 /** Open /ws as if from `ip` (Cloudflare sets CF-Connecting-IP; here we do). Resolves with the socket, or the failure. */
 async function open(base: URL, ip?: string): Promise<{ ws: WebSocket } | { failed: true }> {
@@ -56,7 +57,7 @@ describe('production (ENV=production, cap 2 per IP)', () => {
 
     it('the dev stats endpoint is off', async () => {
         const env = await server.getWorker<Env>().getEnv();
-        const res = await env.WORLD.get(env.WORLD.idFromName('world')).fetch('http://world/__stats');
+        const res = await env.WORLD.get(env.WORLD.idFromName(WORLD_NAME)).fetch('http://world/__stats');
         expect(res.status).toBe(426);
         expect(res.headers.get('content-type')).not.toMatch(/json/);
     });
@@ -67,7 +68,7 @@ describe('production (ENV=production, cap 2 per IP)', () => {
         expect(a1 && a2).toBeTruthy();
         // A raw HTTP request shows the status the browser would get on the handshake.
         const env = await server.getWorker<Env>().getEnv();
-        const res = await env.WORLD.get(env.WORLD.idFromName('world')).fetch('http://world/ws', {
+        const res = await env.WORLD.get(env.WORLD.idFromName(WORLD_NAME)).fetch('http://world/ws', {
             headers: { Upgrade: 'websocket', 'CF-Connecting-IP': '203.0.113.1' },
         });
         expect(res.status).toBe(429);
@@ -96,7 +97,7 @@ describe('production (ENV=production, cap 2 per IP)', () => {
     it('does not cap a request without CF-Connecting-IP: unknown callers never share one bucket', async () => {
         // Straight to the object, past the entry point (the local runtime gives every request 127.0.0.1).
         const env = await server.getWorker<Env>().getEnv();
-        const world = env.WORLD.get(env.WORLD.idFromName('world'));
+        const world = env.WORLD.get(env.WORLD.idFromName(WORLD_NAME));
         const statuses: number[] = [];
         const sockets: WebSocket[] = [];
         for (let i = 0; i < 4; i++) {
@@ -121,7 +122,7 @@ describe('development (ENV=development)', () => {
     it('has the stats endpoint, and no cap even with a header', async () => {
         const env = await server.getWorker<Env>().getEnv();
         expect(env.ENV).toBe('development');
-        const stats = await env.WORLD.get(env.WORLD.idFromName('world')).fetch('http://world/__stats');
+        const stats = await env.WORLD.get(env.WORLD.idFromName(WORLD_NAME)).fetch('http://world/__stats');
         expect(stats.status).toBe(200);
         const sockets = await Promise.all(Array.from({ length: 6 }, () => join(url, '203.0.113.9')));
         expect(sockets.every(Boolean)).toBe(true);
