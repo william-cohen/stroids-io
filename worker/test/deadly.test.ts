@@ -39,6 +39,7 @@ async function crowd(net: NetOptions, players: number, seconds: number) {
 describe('deaths over a simulated network (real World, real client Sessions)', () => {
     it.each([
         { lagMs: 200, jitterMs: 30 },
+        { lagMs: 260, jitterMs: 40 }, // the production RTT measured from Australia
         { lagMs: 400, jitterMs: 60 },
         { lagMs: 200, jitterMs: 120 },
     ])('predicted deaths match the server\'s at $lagMs ms lag and $jitterMs ms jitter', async (net) => {
