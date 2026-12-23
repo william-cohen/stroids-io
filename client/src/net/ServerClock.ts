@@ -6,8 +6,9 @@ export const TARGET_LEAD = 1.5;
 export const MAX_TARGET_LEAD = 6;
 /** The clock never runs more than this much faster or slower than real time. */
 export const MAX_RATE_NUDGE = 0.05;
-/** Further off than this and the clock jumps instead of nudging. */
+/** One lead further off than this, or the smoothed lead further off than SETTLED_RESYNC_TICKS, and the clock jumps instead of nudging. */
 export const RESYNC_TICKS = 8;
+export const SETTLED_RESYNC_TICKS = 4;
 
 /**
  * The client's tick: where the local ship lives. It runs ahead of the server by about
@@ -84,6 +85,11 @@ export class ServerClock {
         this.lead += (inputLead - this.lead) * 0.15;
         if (Math.abs(inputLead - this.target) > RESYNC_TICKS) {
             this.tick += this.target - inputLead;
+            return this.jumped(sentSeq, snapshotTick);
+        }
+        if (Math.abs(this.lead - this.target) > SETTLED_RESYNC_TICKS) {
+            // Steadily off by more than ±5% could fix in a second or two (a bad first estimate).
+            this.tick += this.target - this.lead;
             return this.jumped(sentSeq, snapshotTick);
         }
         const err = this.lead - this.target;
