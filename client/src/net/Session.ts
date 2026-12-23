@@ -1,0 +1,54 @@
+import { NO_INPUT_LEAD, type InputBits, type Snapshot, type Welcome } from '@stroids/shared';
+import { ServerClock } from './ServerClock';
+import { Predictor, type Pose } from '../predict/Predictor';
+
+/** Further behind than this (a background tab) and prediction restarts from the server. */
+const MAX_CATCH_UP_TICKS = 30;
+
+/**
+ * One connection's netcode, without the socket or the screen: the server clock, the
+ * local ship's prediction and their counters. Game.ts feeds it messages and frames;
+ * tests drive the same object against the real World over a simulated network.
+ */
+export class Session {
+    readonly clock = new ServerClock();
+    readonly predictor: Predictor;
+    welcome: Welcome | undefined;
+    latest: Snapshot | undefined;
+    lateInputs = 0;
+    lastLead = 0;
+    maxError = 0;
+
+    constructor(send: (seq: number, tick: number, bits: InputBits) => void) {
+        this.predictor = new Predictor(send);
+    }
+
+    onWelcome(w: Welcome, helloRttMs: number): void {
+        this.welcome = w;
+        this.clock.start(w.tick, helloRttMs);
+    }
+
+    onSnapshot(snap: Snapshot): void {
+        if (!this.welcome) return;
+        this.latest = snap;
+        if (snap.inputLead !== NO_INPUT_LEAD) {
+            this.lastLead = snap.inputLead;
+            if (snap.inputLead <= 0) this.lateInputs++;
+        }
+        if (this.clock.onSnapshot(snap, this.predictor.seq)) this.predictor.reset(snap);
+        else this.predictor.onSnapshot(snap);
+        this.maxError = Math.max(this.maxError, this.predictor.lastError);
+    }
+
+    /** Advance by one animation frame under `bits`; fills `pose` and returns false until the first snapshot. */
+    frame(dtMs: number, bits: InputBits, pose: Pose): boolean {
+        if (!this.latest) return false;
+        const { clock, predictor } = this;
+        clock.advance(dtMs);
+        const target = Math.floor(clock.tick);
+        if (!predictor.started || target - predictor.tick > MAX_CATCH_UP_TICKS) predictor.reset(this.latest);
+        predictor.advanceTo(target, bits);
+        predictor.pose(clock.tick - target, bits, dtMs, pose);
+        return true;
+    }
+}

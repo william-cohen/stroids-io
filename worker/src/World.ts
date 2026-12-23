@@ -263,8 +263,10 @@ export class World {
         const target = this.tickAt(this.now());
         if (target - this.tick > MAX_CATCH_UP) this.tick = target - MAX_CATCH_UP;
         while (this.tick < target) {
+            // The tick advances even if its step throws, so one bad tick can't wedge the loop.
+            const t = ++this.tick;
             try {
-                this.step();
+                this.step(t);
             } catch (err) {
                 console.error('tick failed', err);
             }
@@ -272,9 +274,8 @@ export class World {
         if (this.timer !== undefined) this.schedule();
     };
 
-    /** Advance the world by one tick. Public for the Node benchmark. */
-    step(): void {
-        const t = ++this.tick;
+    /** Step the world through tick `t`. Public for tests and the benchmark. */
+    step(t: number): void {
         this.stats.ticksRun++;
         for (const p of this.players.values()) {
             const slot = p.inputs[t & RING_MASK];

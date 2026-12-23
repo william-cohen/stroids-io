@@ -43,7 +43,14 @@ export class Predictor {
     /** World-unit distance between our prediction and the server for the last snapshot. */
     lastError = 0;
     corrections = 0;
-    private seq = 0;
+    /** Seq of the last input sent. */
+    seq = 0;
+    /**
+     * The highest tick an input was sent for. After a restart the ticks up to here are
+     * stepped again but not re-sent: the server already has them, and a second copy
+     * would only arrive late and look like a slow clock.
+     */
+    private sentTick = -1;
     private readonly ring: Frame[] = Array.from({ length: RING }, () => ({ tick: -1, seq: 0, bits: 0, state: createShip(0, 0) }));
     private readonly scratch: ShipState = createShip(0, 0);
     private readonly ahead: ShipState = createShip(0, 0);
@@ -55,12 +62,12 @@ export class Predictor {
         return this.tick >= 0;
     }
 
-    /** Start (or restart) from the server's state. */
+    /** Start (or restart) from the server's state. Inputs already sent are kept. */
     reset(snap: Snapshot): void {
-        for (const f of this.ring) f.tick = -1;
         copyShip(snap.you, this.state);
         this.tick = snap.tick;
-        this.record(this.tick, 0, 0);
+        const f = this.frame(snap.tick);
+        this.record(this.tick, f?.seq ?? 0, f?.bits ?? 0);
         this.offset.x = this.offset.y = this.offset.angle = 0;
     }
 
@@ -68,10 +75,19 @@ export class Predictor {
     advanceTo(target: number, bits: InputBits): void {
         while (this.tick < target) {
             const t = ++this.tick;
-            const seq = ++this.seq;
+            const sent = t <= this.sentTick ? this.frame(t) : undefined;
+            if (sent) {
+                // Already sent: step with what the server has, not what is held now.
+                stepShip(this.state, sent.bits);
+                this.record(t, sent.seq, sent.bits);
+                continue;
+            }
             stepShip(this.state, bits);
-            this.record(t, seq, bits);
-            this.send(seq, t, bits);
+            if (t > this.sentTick) {
+                this.sentTick = t;
+                this.send(++this.seq, t, bits);
+            }
+            this.record(t, this.seq, bits);
         }
     }
 

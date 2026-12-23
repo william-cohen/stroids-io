@@ -1,0 +1,121 @@
+/**
+ * A whole game in virtual time: the real World (with a fake DO context) and real client
+ * Sessions, joined by a simulated network with seeded lag and jitter, frames at 60 fps.
+ * Used by netsim.test.ts with vitest's fake timers, so a minute of play takes milliseconds
+ * and every run is the same.
+ */
+import { vi } from 'vitest';
+import {
+    INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType,
+    decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+} from '@stroids/shared';
+import { World, type WorldStats } from '../src/World';
+import { Session } from '../../client/src/net/Session';
+import type { Pose } from '../../client/src/predict/Predictor';
+
+export interface NetOptions { lagMs: number; jitterMs: number; seed?: number }
+
+function rng(seed: number): () => number {
+    let a = seed >>> 0;
+    return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+/** One direction of a link: delay lag/2 ± jitter/2, never reordering. */
+function link(opts: NetOptions, random: () => number) {
+    let last = 0;
+    return (deliver: () => void) => {
+        const now = Date.now();
+        last = Math.max(last, now + Math.max(0, opts.lagMs / 2 + (random() - 0.5) * opts.jitterMs));
+        setTimeout(deliver, last - now);
+    };
+}
+
+export interface SimClient {
+    session: Session;
+    pose: Pose;
+    bits: number;
+    /** Stop running frames (a hidden tab) until `resumeAt`. */
+    pausedUntil: number;
+    errors: number[];
+}
+
+export async function startSim() {
+    const storage = new Map<string, unknown>();
+    const sockets: unknown[] = [];
+    const ctx = {
+        storage: {
+            get: async (k: string) => storage.get(k),
+            put: async (o: Record<string, unknown>) => { for (const [k, v] of Object.entries(o)) storage.set(k, v); },
+        },
+        blockConcurrencyWhile: async (fn: () => Promise<void>) => fn(),
+        getWebSockets: () => sockets,
+        acceptWebSocket: (ws: unknown) => sockets.push(ws),
+    } as unknown as DurableObjectState;
+    const world = new World(ctx, {} as never);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const clients: SimClient[] = [];
+
+    function join(opts: NetOptions): SimClient {
+        const random = rng(opts.seed ?? 1);
+        const up = link(opts, random);
+        const down = link(opts, random);
+        const c: SimClient = {
+            session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false }, bits: 0, pausedUntil: 0, errors: [],
+        };
+        const ws = {
+            send(data: ArrayBuffer | Uint8Array) {
+                const copy = (data instanceof Uint8Array ? data.slice() : new Uint8Array(data.slice(0))).buffer;
+                down(() => {
+                    const type = messageType(copy);
+                    if (type === MsgType.Welcome) c.session.onWelcome(decodeWelcome(copy)!, Date.now() - helloAt);
+                    if (type === MsgType.Snapshot) {
+                        c.session.onSnapshot(decodeSnapshot(copy)!);
+                        c.errors.push(c.session.predictor.lastError);
+                    }
+                });
+            },
+            close() {},
+        } as unknown as WebSocket;
+        sockets.push(ws);
+        c.session = new Session((seq, tick, bits) => {
+            const msg = encodeInput(seq, tick, bits);
+            up(() => world.webSocketMessage(ws, msg));
+        });
+        const helloAt = Date.now();
+        const hello = encodeHello('sim');
+        up(() => world.webSocketMessage(ws, hello));
+
+        let last = Date.now();
+        setInterval(() => {
+            const now = Date.now();
+            if (now < c.pausedUntil) return;
+            c.session.frame(now - last, c.bits, c.pose);
+            last = now;
+        }, 1000 / 60);
+        clients.push(c);
+        return c;
+    }
+
+    /** Change the held keys every 300-900 ms, as a player might. */
+    function wander(c: SimClient, seed: number) {
+        const random = rng(seed);
+        const next = () => {
+            const turn = random();
+            c.bits = (random() < 0.7 ? INPUT_THRUST : 0) | (turn < 0.3 ? INPUT_LEFT : turn < 0.6 ? INPUT_RIGHT : 0);
+            setTimeout(next, 300 + random() * 600);
+        };
+        next();
+    }
+
+    return {
+        world, join, wander,
+        stats: (): WorldStats => world.getStats(),
+        run: (ms: number) => vi.advanceTimersByTimeAsync(ms),
+    };
+}
