@@ -1,4 +1,4 @@
-import { NO_INPUT_LEAD, TICK_MS } from '@stroids/shared';
+import { INTERP_DELAY_TICKS, NO_INPUT_LEAD, TICK_MS } from '@stroids/shared';
 
 /** Aim for inputs to arrive at least this many ticks before the server steps them (the smallest lead). */
 export const TARGET_LEAD = 1.5;
@@ -12,10 +12,24 @@ export const SETTLED_RESYNC_TICKS = 4;
 /** Further ahead of the server than RTT + buffer + this, inputs are dropped as too early (the World allows 60). */
 export const MAX_AHEAD_TICKS = 30;
 
+/** How fast the stream offset follows each snapshot's arrival: about the last 20 snapshots. */
+const STREAM_GAIN = 0.05;
+/** An arrival this far (in ticks) from the stream's estimate means a stall or a resync: take it as is. */
+const STREAM_JUMP_TICKS = 8;
+
 /**
- * The client's tick: where the local ship lives. It runs ahead of the server by about
- * one-way latency plus TARGET_LEAD, so the input for tick T reaches the server just
- * before the server steps T.
+ * Two clocks, kept apart:
+ *
+ * - **Predicted tick** (`tick`, `currentTick()`): where the local ship and the asteroids
+ *   live, ahead of the server. Described below.
+ * - **Interp tick** (`interpTick(nowMs)`): where *other* ships are drawn, in the past.
+ *   It follows the snapshot stream, not the server's real clock: the stream is
+ *   `latest.tick + time since it arrived`, smoothed over the last few snapshots, so it
+ *   already includes the trip time and the snapshots' 2-tick spacing. INTERP_DELAY_TICKS
+ *   behind it, the newest snapshot is nearly always still ahead of the draw time.
+ *
+ * The predicted tick runs ahead of the server by about one-way latency plus
+ * TARGET_LEAD, so the input for tick T reaches the server just before the server steps T.
  *
  * It starts from the Welcome tick and the Hello round trip, then steers by the
  * `inputLead` each snapshot reports: inputs arriving too early slow the clock down,
@@ -24,7 +38,7 @@ export const MAX_AHEAD_TICKS = 30;
  * on a jittery one early enough that few miss their tick.
  */
 export class ServerClock {
-    /** The client's tick, fractional: the integer part is the last tick due to be stepped. */
+    /** The predicted tick, fractional: the integer part is the last tick due to be stepped. */
     tick = 0;
     rate = 1;
     /** Smoothed smallest input lead, in ticks. */
@@ -35,6 +49,8 @@ export class ServerClock {
     /** Smoothed round trip in ms. */
     rttMs = 0;
     resyncs = 0;
+    /** Server tick of the snapshot stream minus the local clock in ticks (see interpTick). NaN until the first snapshot. */
+    private streamOffset = NaN;
     /** After a jump: ignore feedback until an input after this seq is acked, or this tick. */
     private settleSeq = -1;
     private settleTick = 0;
@@ -55,6 +71,12 @@ export class ServerClock {
         this.target = TARGET_LEAD;
         this.rate = 1;
         this.settleSeq = -1;
+        this.streamOffset = NaN;
+    }
+
+    /** The tick other ships are drawn at: the snapshot stream's tick at `nowMs` minus INTERP_DELAY_TICKS. */
+    interpTick(nowMs: number): number {
+        return nowMs / TICK_MS + this.streamOffset - INTERP_DELAY_TICKS;
     }
 
     /**
@@ -82,6 +104,13 @@ export class ServerClock {
      */
     onSnapshot(snap: { tick: number; inputLead: number; ackSeq: number }, sentSeq: number, nowMs: number): boolean {
         this.advanceTo(nowMs);
+        // The stream's offset is how far each snapshot's tick is ahead of the local clock
+        // when it arrives; averaging smooths jitter. Interpolation only needs it to be
+        // steady, so it is independent of the prediction clock's jumps.
+        const seen = snap.tick - nowMs / TICK_MS;
+        this.streamOffset = Number.isNaN(this.streamOffset) || Math.abs(seen - this.streamOffset) > STREAM_JUMP_TICKS
+            ? seen
+            : this.streamOffset + (seen - this.streamOffset) * STREAM_GAIN;
         const { tick: snapshotTick, inputLead } = snap;
         const ideal = snapshotTick + this.rttMs / TICK_MS + this.target;
         if (this.tick < snapshotTick || this.tick > ideal + MAX_AHEAD_TICKS) {

@@ -1,4 +1,5 @@
-import { NO_INPUT_LEAD, type InputBits, type Snapshot, type Welcome } from '@stroids/shared';
+import { NO_INPUT_LEAD, type Enter, type InputBits, type Leave, type Snapshot, type Welcome } from '@stroids/shared';
+import { Interpolator } from '../interp/Interpolator';
 import { ServerClock } from './ServerClock';
 import { Predictor, type Pose } from '../predict/Predictor';
 
@@ -13,6 +14,8 @@ const MAX_CATCH_UP_TICKS = 30;
 export class Session {
     readonly clock = new ServerClock();
     readonly predictor: Predictor;
+    /** The other ships in view, drawn behind the clock's interp tick. */
+    readonly interp = new Interpolator();
     welcome: Welcome | undefined;
     latest: Snapshot | undefined;
     lateInputs = 0;
@@ -28,9 +31,18 @@ export class Session {
         this.clock.start(w.tick, helloRttMs, nowMs);
     }
 
+    onEnter(e: Enter): void {
+        if (this.welcome) this.interp.enter(e.id, e.name);
+    }
+
+    onLeave(l: Leave): void {
+        this.interp.leave(l.id);
+    }
+
     onSnapshot(snap: Snapshot, nowMs: number): void {
         if (!this.welcome) return;
         this.latest = snap;
+        for (const o of snap.others) this.interp.add(o.id, snap.tick, o.ship);
         if (snap.inputLead !== NO_INPUT_LEAD) {
             this.lastLead = snap.inputLead;
             if (snap.inputLead <= 0) this.lateInputs++;
@@ -55,6 +67,7 @@ export class Session {
         if (!this.latest) return false;
         const { clock, predictor } = this;
         clock.advanceTo(nowMs);
+        this.interp.update(clock.interpTick(nowMs));
         const target = Math.floor(clock.tick);
         if (!predictor.started || target - predictor.tick > MAX_CATCH_UP_TICKS) predictor.reset(this.latest);
         predictor.advanceTo(target, bits);

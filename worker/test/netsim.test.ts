@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { encodeHello, encodeInput } from '@stroids/shared';
+import { INPUT_RIGHT, INPUT_THRUST, TICK_MS, encodeHello, encodeInput } from '@stroids/shared';
 import { startSim, type NetOptions } from './netsim';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
@@ -138,5 +138,136 @@ describe('the World loop', () => {
         expect(sim.stats().ticksRun - before).toBeGreaterThanOrEqual(27); // ~30, less the one that threw
         expect(sim.stats().loopRunning).toBe(true);
         expect(c.session.latest!.tick).toBeGreaterThan(before);
+    });
+});
+
+describe('other ships over a simulated network (real World, real client Sessions)', () => {
+    /**
+     * A idles; B circles (thrust + turn: the hardest curve a ship flies). Both are put
+     * near the middle. Each frame, A's drawn B is compared with where B really was at
+     * the tick A is drawing it at.
+     */
+    async function watch(net: NetOptions, opts: { seconds?: number; hideA?: [number, number]; seeds?: [number, number] } = {}) {
+        const sim = await startSim();
+        const a = sim.join({ ...net, seed: opts.seeds?.[0] ?? 3 });
+        const b = sim.join({ ...net, seed: opts.seeds?.[1] ?? 4 });
+        await sim.run(500); // the Hellos arrive
+        sim.place(a, 5000, 5000);
+        sim.place(b, 5200, 5000);
+        b.bits = INPUT_THRUST | INPUT_RIGHT;
+        const players = (sim.world as unknown as { players: Map<WebSocket, { ship: { x: number; y: number } }> }).players;
+        const truth = new Map<number, { x: number; y: number }>();
+        const world = sim.world as unknown as { step: (t: number) => void };
+        const step = world.step.bind(world);
+        world.step = (t) => {
+            step(t);
+            const ship = players.get(b.ws)!.ship;
+            truth.set(t, { x: ship.x, y: ship.y });
+        };
+        const id = b.session.welcome!.you;
+        const frames: Array<{ x: number; y: number; err: number }> = [];
+        let worst = 0;
+        const t0 = Date.now();
+        const sampler = setInterval(() => {
+            const now = Date.now();
+            if (opts.hideA && now - t0 >= opts.hideA[0] && now - t0 < opts.hideA[1]) return;
+            // Pose it at exactly this instant (the frame loop's last pose may be a few ms old).
+            const tick = a.session.clock.interpTick(now);
+            const held = a.session.interp.held;
+            a.session.interp.update(tick);
+            a.session.interp.held = held; // the frame loop counts starved frames; don't count this probe's too
+            const track = a.session.interp.get(id);
+            if (!track?.drawn || now - t0 < 3000) return;
+            const lo = truth.get(Math.floor(tick));
+            const hi = truth.get(Math.floor(tick) + 1);
+            if (!lo || !hi) return;
+            const u = tick - Math.floor(tick);
+            const err = Math.hypot(track.pose.x - (lo.x + (hi.x - lo.x) * u), track.pose.y - (lo.y + (hi.y - lo.y) * u));
+            frames.push({ x: track.pose.x, y: track.pose.y, err });
+            worst = Math.max(worst, err);
+        }, 1000 / 60);
+        await sim.run((opts.seconds ?? 30) * 1000);
+        clearInterval(sampler);
+        let maxStep = 0;
+        let steps = 0;
+        for (let i = 1; i < frames.length; i++) {
+            const d = Math.hypot(frames[i].x - frames[i - 1].x, frames[i].y - frames[i - 1].y);
+            // Across a gap (a hidden tab) a big step is expected: only count consecutive frames.
+            if (d < 100) { maxStep = Math.max(maxStep, d); steps++; }
+        }
+        vi.clearAllTimers(); // this sim's frame loops and world must not keep running under the next one
+        return { a, b, frames: frames.length, steps, worst, maxStep, sim, id };
+    }
+
+    it('at lag 150 jitter 30, B glides in A\'s view: continuous, true to B\'s path, never extrapolated', async () => {
+        const r = await watch({ lagMs: 150, jitterMs: 30 });
+        const interp = r.a.session.interp;
+        console.log(JSON.stringify({ frames: r.frames, worstErr: +r.worst.toFixed(3), maxStep: +r.maxStep.toFixed(2), held: interp.held }));
+        expect(r.frames).toBeGreaterThan(1500);
+        expect(interp.get(r.id)?.name).toBe('sim');
+        expect(interp.held).toBe(0);
+        // Speed is at most ~17.1 units a tick; frames are half a tick apart (and Date.now is whole ms).
+        expect(r.maxStep).toBeLessThan(17.2 * 0.5 * 1.5);
+        expect(r.worst).toBeLessThan(0.5);
+    });
+
+    // Seeds are what make a network lucky or not, so these run over many of them.
+    const SEEDS = Array.from({ length: 12 }, (_, k): [number, number] => [1 + 2 * k, 2 + 2 * k]);
+
+    it('at lag 150 jitter 30, the claim: no seed ever starves the buffer', async () => {
+        const held = [];
+        for (const seeds of SEEDS) {
+            const r = await watch({ lagMs: 150, jitterMs: 30 }, { seeds, seconds: 20 });
+            held.push(r.a.session.interp.held);
+            expect(r.worst).toBeLessThan(0.5);
+        }
+        expect(held, `held frames per seed pair: ${held}`).toEqual(SEEDS.map(() => 0));
+    });
+
+    it('at lag 300 jitter 60 INTERP_DELAY_TICKS is at its edge: a few starved frames, under 0.5%', async () => {
+        // Delay 3 is not inside the margin here: some seeds drop a few frames (see #46, an adaptive delay).
+        const held = [];
+        let frames = 0;
+        for (const seeds of SEEDS) {
+            const r = await watch({ lagMs: 300, jitterMs: 60 }, { seeds, seconds: 20 });
+            held.push(r.a.session.interp.held);
+            frames += r.frames;
+            expect(r.worst).toBeLessThan(0.5); // drawn positions stay true; starvation only freezes a ship briefly
+        }
+        const total = held.reduce((x, y) => x + y, 0);
+        console.log(JSON.stringify({ heldPerSeed: held, total, frames, pct: +((100 * total) / frames).toFixed(3) }));
+        expect(total, `held frames per seed pair: ${held} of ${frames} frames`).toBeLessThan(frames * 0.005);
+    });
+
+    it('a 6 s hidden tab (no frames) comes back drawing B in the right place with no starvation afterwards', async () => {
+        const r = await watch({ lagMs: 150, jitterMs: 30 }, { seconds: 30, hideA: [8000, 14000] });
+        const held = r.a.session.interp.held;
+        console.log(JSON.stringify({ frames: r.frames, worstErr: +r.worst.toFixed(3), held }));
+        expect(held).toBe(0);
+        expect(r.worst).toBeLessThan(0.5);
+        expect(r.frames).toBeGreaterThan(1000);
+    });
+
+    it('B leaving and coming back: A sees B go and return', async () => {
+        const sim = await startSim();
+        const a = sim.join({ lagMs: 100, jitterMs: 20, seed: 3 });
+        const b = sim.join({ lagMs: 100, jitterMs: 20, seed: 4 });
+        await sim.run(500);
+        sim.place(a, 5000, 5000);
+        sim.place(b, 5200, 5000);
+        await sim.run(1500);
+        const id = b.session.welcome!.you;
+        expect(a.session.interp.get(id)?.drawn).toBe(true);
+        sim.place(b, 8000, 8000);
+        await sim.run(1000);
+        expect(a.session.interp.get(id)).toBeUndefined();
+        expect(a.session.interp.size).toBe(0);
+        sim.place(b, 5300, 5000);
+        await sim.run(1000);
+        const back = a.session.interp.get(id);
+        expect(back?.drawn).toBe(true);
+        expect(back?.name).toBe('sim');
+        expect(a.session.interp.held).toBe(0);
+        void TICK_MS;
     });
 });

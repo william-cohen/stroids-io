@@ -6,9 +6,13 @@ import {
     SNAPSHOT_EVERY,
     TICK_MS,
     TICK_RATE,
+    VIEW_LEAVE_MARGIN,
+    VIEW_RADIUS,
     createShip,
     decodeHello,
     decodeInput,
+    encodeEnter,
+    encodeLeave,
     encodeSnapshot,
     encodeWelcome,
     messageType,
@@ -18,6 +22,7 @@ import {
     type OtherShip,
     type ShipState,
 } from '@stroids/shared';
+import { ShipGrid } from './ShipGrid';
 import { sanitizeName } from './validate';
 
 export interface Env {
@@ -79,6 +84,14 @@ interface Player {
     minLead: number;
     tokens: number;
     tokensAt: number;
+    /**
+     * The other players this client has been told about (sent Enter, not yet Leave).
+     * Only these appear in its snapshots. #38 hangs collisions and the leader off the
+     * same set.
+     */
+    visible: Set<Player>;
+    /** Marks the players found near this client in the current pass; see sendSnapshots. */
+    seen: number;
 }
 
 /** Counters for tests and the debug overlay; not part of the game. */
@@ -95,6 +108,11 @@ export interface WorldStats {
     droppedMalformed: number;
     droppedRate: number;
     kicked: number;
+    snapshotsSent: number;
+    snapshotBytes: number;
+    othersSent: number;
+    enters: number;
+    leaves: number;
 }
 
 interface Attachment { acceptedAt: number }
@@ -125,9 +143,16 @@ export class World {
     private nextId = 1;
     private timer: ReturnType<typeof setTimeout> | undefined;
     private readonly others: OtherShip[] = [];
+    /** Rebuilt on snapshot ticks only; ships move every tick but nobody looks between snapshots. */
+    private readonly grid = new ShipGrid<Player>();
+    private readonly all: Player[] = [];
+    private readonly near: Player[] = [];
+    private readonly entering: Player[] = [];
+    private pass = 0;
     private snapshotBuf = new ArrayBuffer(snapshotBytes(MAX_PLAYERS));
     private readonly stats: Omit<WorldStats, 'players' | 'sockets' | 'loopRunning' | 'tick'> = {
         loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, kicked: 0,
+        snapshotsSent: 0, snapshotBytes: 0, othersSent: 0, enters: 0, leaves: 0,
     };
     private readonly helloTimeoutMs: number;
     private readonly idleTimeoutMs: number;
@@ -260,8 +285,12 @@ export class World {
             return;
         }
         if (!this.timer) this.startLoop();
-        const id = this.nextId;
-        this.nextId = (this.nextId % 0xffff) + 1;
+        // Ids wrap at 0xffff; skip any still in use (at most MAX_PLAYERS are, so this ends).
+        const used = new Set<number>();
+        for (const q of this.players.values()) used.add(q.id);
+        let id = this.nextId;
+        while (used.has(id)) id = (id % 0xffff) + 1;
+        this.nextId = (id % 0xffff) + 1;
         const ship = createShip(
             GAME_SIZE * (0.4 + 0.2 * Math.random()),
             GAME_SIZE * (0.4 + 0.2 * Math.random()),
@@ -272,6 +301,7 @@ export class World {
             inputs: Array.from({ length: RING }, () => ({ tick: -1, seq: 0, bits: 0 })),
             lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD, lastInputAt: this.now(), strikes: 0, strikesAt: 0,
             tokens: MSG_BURST, tokensAt: this.now(),
+            visible: new Set(), seen: 0,
         };
         this.players.set(ws, player);
         ws.send(encodeWelcome({ you: id, tick: this.tick, epochMs: this.epochMs, seed: this.seed }));
@@ -389,21 +419,62 @@ export class World {
     }
 
     private sendSnapshots(t: number): void {
-        for (const p of this.players.values()) {
-            const others = this.others;
+        const { all, near, entering, others, grid } = this;
+        all.length = 0;
+        for (const p of this.players.values()) all.push(p);
+        grid.build(all);
+        const enterR2 = VIEW_RADIUS * VIEW_RADIUS;
+        const keepR = VIEW_RADIUS + VIEW_LEAVE_MARGIN;
+        for (const p of all) {
+            // Who is in view now: anyone within VIEW_RADIUS, and whoever was already in
+            // view until they are VIEW_LEAVE_MARGIN farther.
+            const pass = ++this.pass;
             others.length = 0;
-            for (const o of this.players.values()) if (o !== p) others.push({ id: o.id, ship: o.ship });
+            entering.length = 0;
+            grid.query(p.ship.x, p.ship.y, keepR, near);
+            for (const o of near) {
+                if (o === p) continue;
+                if (!p.visible.has(o)) {
+                    const dx = o.ship.x - p.ship.x;
+                    const dy = o.ship.y - p.ship.y;
+                    if (dx * dx + dy * dy > enterR2) continue;
+                    entering.push(o);
+                }
+                o.seen = pass;
+                others.push({ id: o.id, ship: o.ship });
+            }
+            // Leave first, then Enter, then the snapshot that holds the new ships: the
+            // socket keeps order, so the client has met every id before it sees its state.
+            for (const o of p.visible) {
+                if (o.seen !== pass) {
+                    p.visible.delete(o);
+                    this.trySend(p, encodeLeave(o.id));
+                    this.stats.leaves++;
+                }
+            }
+            for (const o of entering) {
+                p.visible.add(o);
+                this.trySend(p, encodeEnter(o.id, o.name));
+                this.stats.enters++;
+            }
             const msg = encodeSnapshot(
                 { tick: t, ackSeq: p.ackSeq, inputLead: p.minLead, you: p.ship },
                 others,
                 this.snapshotBuf,
             );
             p.minLead = NO_INPUT_LEAD;
-            try {
-                p.ws.send(msg);
-            } catch {
-                // The socket is closing; webSocketClose will remove the player.
-            }
+            this.trySend(p, msg);
+            this.stats.snapshotsSent++;
+            this.stats.snapshotBytes += msg.byteLength;
+            this.stats.othersSent += others.length;
+        }
+    }
+
+    private trySend(p: Player, msg: ArrayBuffer | Uint8Array): void {
+        try {
+            p.ws.send(msg);
+        } catch {
+            // The socket is closing; webSocketClose will remove the player.
         }
     }
 }

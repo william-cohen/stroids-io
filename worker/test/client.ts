@@ -1,5 +1,5 @@
 import {
-    MsgType, decodeSnapshot, decodeWelcome, encodeHello, encodeInput,
+    MsgType, decodeEnter, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
 
@@ -7,6 +7,9 @@ import {
 export class TestClient {
     readonly snapshots: Snapshot[] = [];
     welcome: Welcome | undefined;
+    /** Ships in view by Enter/Leave, and snapshots that held a ship nobody had introduced. */
+    readonly known = new Map<number, string>();
+    strangers = 0;
     closed: { code: number; reason: string } | undefined;
     private waiters: Array<() => void> = [];
     private seq = 0;
@@ -17,7 +20,16 @@ export class TestClient {
             const data = e.data as ArrayBuffer;
             const type = new Uint8Array(data)[0];
             if (type === MsgType.Welcome) this.welcome = decodeWelcome(data) ?? undefined;
-            if (type === MsgType.Snapshot) this.snapshots.push(decodeSnapshot(data)!);
+            if (type === MsgType.Enter) {
+                const e = decodeEnter(data)!;
+                this.known.set(e.id, e.name);
+            }
+            if (type === MsgType.Leave) this.known.delete(decodeLeave(data)!.id);
+            if (type === MsgType.Snapshot) {
+                const snap = decodeSnapshot(data)!;
+                this.snapshots.push(snap);
+                for (const o of snap.others) if (!this.known.has(o.id)) this.strangers++;
+            }
             this.wake();
         });
         ws.addEventListener('close', (e) => {

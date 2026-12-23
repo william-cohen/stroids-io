@@ -13,6 +13,12 @@ export const SNAPSHOT_EVERY = 2;
 /** Entities within this distance of a player are sent to that player. */
 export const VIEW_RADIUS = 1000;
 
+/** A ship already in view stays in view until it is this much farther than VIEW_RADIUS, so one hovering at the edge doesn't flicker. */
+export const VIEW_LEAVE_MARGIN = 100;
+
+/** Other ships are drawn this many ticks (3 = 100 ms) behind the newest snapshot, between the two around that time. Tunable. */
+export const INTERP_DELAY_TICKS = 3;
+
 /** Asteroids in the world. The field is a pure function of the seed, so this is the whole cost. */
 export const ASTEROID_COUNT = 500;
 

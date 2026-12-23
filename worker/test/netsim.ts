@@ -7,7 +7,7 @@
 import { vi } from 'vitest';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType,
-    decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeEnter, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
 } from '@stroids/shared';
 import { World, type WorldStats } from '../src/World';
 import { Session } from '../../client/src/net/Session';
@@ -42,6 +42,7 @@ export interface SimClient {
     /** Stop running frames (a hidden tab) until `resumeAt`. */
     pausedUntil: number;
     errors: number[];
+    ws: WebSocket;
 }
 
 export async function startSim() {
@@ -66,7 +67,7 @@ export async function startSim() {
         const up = link(opts, random);
         const down = link(opts, random);
         const c: SimClient = {
-            session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false }, bits: 0, pausedUntil: 0, errors: [],
+            session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
         };
         const ws = {
             send(data: ArrayBuffer | Uint8Array) {
@@ -74,6 +75,8 @@ export async function startSim() {
                 down(() => {
                     const type = messageType(copy);
                     if (type === MsgType.Welcome) c.session.onWelcome(decodeWelcome(copy)!, Date.now() - helloAt, Date.now());
+                    if (type === MsgType.Enter) c.session.onEnter(decodeEnter(copy)!);
+                    if (type === MsgType.Leave) c.session.onLeave(decodeLeave(copy)!);
                     if (type === MsgType.Snapshot) {
                         c.session.onSnapshot(decodeSnapshot(copy)!, Date.now());
                         c.errors.push(c.session.predictor.lastError);
@@ -88,6 +91,7 @@ export async function startSim() {
             const msg = encodeInput(seq, tick, bits);
             up(() => world.webSocketMessage(ws, msg));
         });
+        c.ws = ws;
         const helloAt = Date.now();
         const hello = encodeHello('sim');
         up(() => world.webSocketMessage(ws, hello));
@@ -133,8 +137,15 @@ export async function startSim() {
         return sock;
     }
 
+    /** Put a client's ship somewhere (and stop it), as if it had flown there. */
+    function place(c: SimClient, x: number, y: number): void {
+        const players = (world as unknown as { players: Map<WebSocket, { ship: { x: number; y: number; vx: number; vy: number } }> }).players;
+        const ship = players.get(c.ws)!.ship;
+        ship.x = x; ship.y = y; ship.vx = 0; ship.vy = 0;
+    }
+
     return {
-        world, join, wander, rawSocket,
+        world, join, wander, rawSocket, place,
         stats: (): WorldStats => world.getStats(),
         run: (ms: number) => vi.advanceTimersByTimeAsync(ms),
     };

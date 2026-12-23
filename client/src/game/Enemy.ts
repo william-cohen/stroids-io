@@ -1,25 +1,45 @@
-import type { ShipState } from '@stroids/shared';
+import * as PIXI from 'pixi.js';
+import type { Track } from '../interp/Interpolator';
 import { makeShipSprite, poseShipSprite } from './shipSprite';
 
+const NAME_STYLE = new PIXI.TextStyle({ fontFamily: 'RetroComputer', fontSize: 14, fill: 'white', align: 'center' });
+/** The name floats this far below the ship's centre. */
+const NAME_OFFSET = 34;
+
 /**
- * Another player's ship, drawn naively at its latest snapshot position.
- * #37 replaces this with interpolation (and adds names).
+ * Another player's ship on screen: a sprite and its name, posed from an interpolated
+ * track. Where the ship is and whether it still exists is the Interpolator's call.
  */
 class Enemy {
     private readonly sprite = makeShipSprite();
+    private readonly label: PIXI.Text;
 
-    constructor(readonly id: number) {}
+    constructor(readonly track: Track) {
+        this.label = new PIXI.Text(track.name, NAME_STYLE);
+        this.label.anchor.set(0.5, 0);
+        this.sprite.visible = this.label.visible = false;
+    }
 
-    draw(s: ShipState): void {
-        poseShipSprite(this.sprite, s.x, s.y, s.angle, s.thrusting);
+    /** Pose from the track, or hide until its first snapshot is reached. */
+    draw(): void {
+        const { drawn, pose } = this.track;
+        this.sprite.visible = this.label.visible = drawn;
+        if (!drawn) return;
+        poseShipSprite(this.sprite, pose.x, pose.y, pose.angle, pose.thrusting);
+        this.label.x = pose.x;
+        this.label.y = pose.y + NAME_OFFSET;
     }
 
     insertInto(camera: Viewport): void {
         camera.addChild(this.sprite);
+        camera.addChild(this.label);
     }
 
     removeFrom(camera: Viewport): void {
         camera.removeChild(this.sprite);
+        camera.removeChild(this.label);
+        this.sprite.destroy();
+        this.label.destroy();
     }
 }
 
