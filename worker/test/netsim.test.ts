@@ -3,7 +3,7 @@ import { INPUT_RIGHT, INPUT_THRUST, TICK_MS, encodeHello, encodeInput } from '@s
 import { startSim, type NetOptions } from './netsim';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 /** Fly one player for `seconds` of virtual time after a 3 s warm-up; return the numbers. */
 async function fly(net: NetOptions, seconds = 60) {
@@ -166,6 +166,8 @@ describe('other ships over a simulated network (real World, real client Sessions
         };
         const id = b.session.welcome!.you;
         const frames: Array<{ x: number; y: number; err: number }> = [];
+        // What the draw clock did, a point per probe: when, the tick, the delay behind the stream, the jitter it covers.
+        const trace: Array<{ ms: number; tick: number; delay: number; jitter: number }> = [];
         let worst = 0;
         const t0 = Date.now();
         const sampler = setInterval(() => {
@@ -177,6 +179,8 @@ describe('other ships over a simulated network (real World, real client Sessions
             a.session.interp.update(tick);
             a.session.interp.held = held; // the frame loop counts starved frames; don't count this probe's too
             const track = a.session.interp.get(id);
+            const clock = a.session.clock;
+            trace.push({ ms: now - t0, tick, delay: clock.interpDelay(now), jitter: clock.jitterTicks });
             if (!track?.drawn || now - t0 < 3000) return;
             const lo = truth.get(Math.floor(tick));
             const hi = truth.get(Math.floor(tick) + 1);
@@ -196,7 +200,7 @@ describe('other ships over a simulated network (real World, real client Sessions
             if (d < 100) { maxStep = Math.max(maxStep, d); steps++; }
         }
         vi.clearAllTimers(); // this sim's frame loops and world must not keep running under the next one
-        return { a, b, frames: frames.length, steps, worst, maxStep, sim, id };
+        return { a, b, frames: frames.length, steps, worst, maxStep, sim, id, trace };
     }
 
     it('at lag 150 jitter 30, B glides in A\'s view: continuous, true to B\'s path, never extrapolated', async () => {
@@ -224,8 +228,7 @@ describe('other ships over a simulated network (real World, real client Sessions
         expect(held, `held frames per seed pair: ${held}`).toEqual(SEEDS.map(() => 0));
     });
 
-    it('at lag 300 jitter 60 INTERP_DELAY_TICKS is at its edge: a few starved frames, under 0.5%', async () => {
-        // Delay 3 is not inside the margin here: some seeds drop a few frames (see #46, an adaptive delay).
+    it('at lag 300 jitter 60 the delay grows to fit: no seed starves the buffer (a fixed 3 starved 0.016%)', async () => {
         const held = [];
         let frames = 0;
         for (const seeds of SEEDS) {
@@ -236,7 +239,118 @@ describe('other ships over a simulated network (real World, real client Sessions
         }
         const total = held.reduce((x, y) => x + y, 0);
         console.log(JSON.stringify({ heldPerSeed: held, total, frames, pct: +((100 * total) / frames).toFixed(3) }));
-        expect(total, `held frames per seed pair: ${held} of ${frames} frames`).toBeLessThan(frames * 0.005);
+        expect(total, `held frames per seed pair: ${held} of ${frames} frames`).toBe(0);
+    });
+
+    describe('with bursty jitter: stalls on top of lag 150 jitter 30', () => {
+        const stalls = (forMs: [number, number], until?: number): NetOptions => ({ lagMs: 150, jitterMs: 30, stalls: { everyMs: [3000, 8000], forMs, until } });
+        /** Stalls the cap (8 ticks) can nearly cover, and the 200-500 ms ones it can't. */
+        const SHORT: [number, number] = [100, 180];
+        const LONG: [number, number] = [200, 500];
+
+        /** Delay (ticks behind the stream) over time: min and max in each `bucketMs` of the run, and the jitter it is covering. */
+        function delays(trace: Array<{ ms: number; delay: number; jitter: number }>, bucketMs = 5000) {
+            const rows: Array<{ s: number; delayMin: number; delayMax: number; jitterMax: number }> = [];
+            for (const p of trace) {
+                const k = Math.floor(p.ms / bucketMs);
+                const r = rows[k] ??= { s: (k * bucketMs) / 1000, delayMin: Infinity, delayMax: -Infinity, jitterMax: 0 };
+                r.delayMin = Math.min(r.delayMin, p.delay);
+                r.delayMax = Math.max(r.delayMax, p.delay);
+                r.jitterMax = Math.max(r.jitterMax, p.jitter);
+            }
+            return rows.map((r) => ({ ...r, delayMin: +r.delayMin.toFixed(2), delayMax: +r.delayMax.toFixed(2), jitterMax: +r.jitterMax.toFixed(2) }));
+        }
+
+        /** How the draw clock moved between probes: ticks of draw time per tick of real time, at its slowest and fastest, and how often it went backwards. */
+        function clockMoves(trace: Array<{ ms: number; tick: number }>) {
+            let slowest = Infinity;
+            let fastest = -Infinity;
+            let backwards = 0;
+            for (let i = 1; i < trace.length; i++) {
+                const dt = (trace[i].ms - trace[i - 1].ms) / TICK_MS;
+                const dTick = trace[i].tick - trace[i - 1].tick;
+                if (dTick < 0) backwards++;
+                if (dt > 0) { slowest = Math.min(slowest, dTick / dt); fastest = Math.max(fastest, dTick / dt); }
+            }
+            return { slowest: +slowest.toFixed(3), fastest: +fastest.toFixed(3), backwards };
+        }
+
+        /** Run every seed pair; frames starved over frames, and the delay and clock behaviour overall. */
+        async function over(net: NetOptions, seconds: number, label: string) {
+            const held: number[] = [];
+            let frames = 0;
+            let delayMax = 0;
+            let slowest = Infinity;
+            let fastest = -Infinity;
+            let backwards = 0;
+            const traces: Array<Array<{ ms: number; tick: number; delay: number; jitter: number }>> = [];
+            for (const seeds of SEEDS) {
+                const r = await watch(net, { seeds, seconds });
+                held.push(r.a.session.interp.held);
+                frames += r.frames;
+                traces.push(r.trace);
+                const m = clockMoves(r.trace);
+                slowest = Math.min(slowest, m.slowest);
+                fastest = Math.max(fastest, m.fastest);
+                backwards += m.backwards;
+                delayMax = Math.max(delayMax, ...r.trace.map((p) => p.delay));
+            }
+            const total = held.reduce((x, y) => x + y, 0);
+            const out = { label, heldPerSeed: held, total, frames, pct: +((100 * total) / frames).toFixed(3), delayMax: +delayMax.toFixed(2), slowest, fastest, backwards };
+            console.log(JSON.stringify(out));
+            return { ...out, traces };
+        }
+
+        it('a calm link at lag 150 jitter 30: the delay settles near 3 ticks, on every seed', async () => {
+            const r = await over({ lagMs: 150, jitterMs: 30 }, 30, 'calm 150/30');
+            for (const t of r.traces) {
+                const settled = t.filter((p) => p.ms > 10_000).map((p) => p.delay);
+                expect(Math.min(...settled)).toBeGreaterThan(2.4);
+                expect(Math.max(...settled)).toBeLessThan(3.6);
+            }
+            expect(r.total).toBe(0);
+            expect(r.backwards).toBe(0);
+        });
+
+        it('short stalls (100-180 ms): the delay grows to cover them and extrapolation all but stops', async () => {
+            const r = await over(stalls(SHORT), 60, 'short stalls 100-180 ms');
+            console.log(JSON.stringify({ table: delays(r.traces[0]) }));
+            expect(r.backwards).toBe(0);
+            expect(r.delayMax).toBeLessThan(8.5);
+            expect(r.pct).toBeLessThan(0.5);
+        });
+
+        it('long stalls (200-500 ms): the delay reaches its cap, and extrapolation is cut', async () => {
+            const r = await over(stalls(LONG), 60, 'long stalls 200-500 ms');
+            console.log(JSON.stringify({ table: delays(r.traces[0]) }));
+            expect(r.backwards).toBe(0);
+            expect(r.delayMax).toBeGreaterThan(7);
+            expect(r.delayMax).toBeLessThan(8.5);
+            // What the fixed delay of 3 left: see the PR. Stalls past ~6 ticks of lateness can't be covered at a cap of 8.
+            expect(r.pct).toBeLessThan(2);
+        });
+
+        it('the draw clock only ever speeds up or slows down a little, never backwards, never a jump', async () => {
+            const r = await over(stalls(LONG), 30, 'clock rate under long stalls');
+            expect(r.backwards).toBe(0);
+            expect(r.slowest).toBeGreaterThan(0.85); // at worst ~0.9, and probes are whole ms
+            expect(r.fastest).toBeLessThan(1.1); // at most 1.05
+        });
+
+        it('when the stalls stop the delay shrinks back to about 3, gradually', async () => {
+            // Stalls for the first 15 s, then 45 s of calm: the window (8 s) forgets them.
+            const r = await over(stalls(SHORT, 15_000), 60, 'stalls until 15 s, then calm');
+            let grew = 0;
+            for (const t of r.traces) {
+                const early = Math.max(...t.filter((p) => p.ms < 25_000).map((p) => p.delay));
+                if (early > 3.5) grew++;
+                const late = t.filter((p) => p.ms > 45_000).map((p) => p.delay);
+                console.log(JSON.stringify({ early: +early.toFixed(2), lateMin: +Math.min(...late).toFixed(2), lateMax: +Math.max(...late).toFixed(2) }));
+                expect(Math.max(...late)).toBeLessThan(3.6);
+            }
+            expect(grew, 'seeds whose delay grew during the stalls').toBeGreaterThanOrEqual(8);
+            expect(r.backwards).toBe(0);
+        });
     });
 
     it('a 6 s hidden tab (no frames) comes back drawing B in the right place with no starvation afterwards', async () => {
