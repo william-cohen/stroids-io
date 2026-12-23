@@ -13,7 +13,14 @@ import { World, type WorldStats } from '../src/World';
 import { Session } from '../../client/src/net/Session';
 import type { Pose } from '../../client/src/predict/Predictor';
 
-export interface NetOptions { lagMs: number; jitterMs: number; seed?: number }
+/**
+ * Bursts on top of the uniform jitter: every `everyMs` (a random time in the range) the
+ * server-to-client direction stalls for `forMs` (also random). Nothing is lost: what was
+ * sent during a stall arrives together, in order, when it ends, as on a Wi-Fi hiccup or a
+ * mobile handover. No stall starts later than `until` ms after the link was made.
+ */
+export interface Stalls { everyMs: [number, number]; forMs: [number, number]; until?: number }
+export interface NetOptions { lagMs: number; jitterMs: number; seed?: number; stalls?: Stalls }
 
 function rng(seed: number): () => number {
     let a = seed >>> 0;
@@ -25,12 +32,25 @@ function rng(seed: number): () => number {
     };
 }
 
-/** One direction of a link: delay lag/2 ± jitter/2, never reordering. */
-function link(opts: NetOptions, random: () => number) {
+/** One direction of a link: delay lag/2 ± jitter/2, never reordering, and held back during any stall. */
+function link(opts: NetOptions, random: () => number, stalls?: Stalls) {
     let last = 0;
+    const t0 = Date.now();
+    const range = ([lo, hi]: [number, number]) => lo + random() * (hi - lo);
+    // The stall at or after now: [start, end). Infinity when there are none.
+    let stallStart = Infinity;
+    let stallEnd = Infinity;
+    const schedule = (after: number) => {
+        stallStart = after + range(stalls!.everyMs);
+        if (stalls!.until !== undefined && stallStart - t0 > stalls!.until) stallStart = stallEnd = Infinity;
+        else stallEnd = stallStart + range(stalls!.forMs);
+    };
+    if (stalls) schedule(t0);
     return (deliver: () => void) => {
         const now = Date.now();
+        while (now >= stallEnd) schedule(stallEnd);
         last = Math.max(last, now + Math.max(0, opts.lagMs / 2 + (random() - 0.5) * opts.jitterMs));
+        if (now >= stallStart) last = Math.max(last, stallEnd);
         setTimeout(deliver, last - now);
     };
 }
@@ -46,6 +66,8 @@ export interface SimClient {
 }
 
 export async function startSim() {
+    // The World spawns ships at a random heading: seed it, so a run is the same every time.
+    vi.spyOn(Math, 'random').mockImplementation(rng(0x5eed));
     const storage = new Map<string, unknown>();
     const sockets: unknown[] = [];
     const ctx = {
@@ -65,7 +87,7 @@ export async function startSim() {
     function join(opts: NetOptions): SimClient {
         const random = rng(opts.seed ?? 1);
         const up = link(opts, random);
-        const down = link(opts, random);
+        const down = link(opts, random, opts.stalls);
         const c: SimClient = {
             session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
         };

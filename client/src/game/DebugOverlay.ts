@@ -1,3 +1,5 @@
+import { TICK_MS } from '@stroids/shared';
+
 /** Netcode numbers behind `?debug`, as plain DOM text over the canvas. */
 export interface DebugStats {
     rttMs: number;
@@ -21,6 +23,10 @@ export interface DebugStats {
     interpDepth: number;
     /** Frames a ship ran out of snapshots (extrapolation); should stay 0. */
     held: number;
+    /** How many ticks behind the snapshot stream other ships are drawn (it adapts), the worst lateness it is covering, and the draw clock's speed. */
+    interpDelay: number;
+    jitter: number;
+    interpRate: number;
 }
 
 export default class DebugOverlay {
@@ -43,6 +49,7 @@ export default class DebugOverlay {
             `reconcile    ${s.reconcileError.toFixed(3)} u (max ${s.maxReconcileError.toFixed(3)}, ${s.corrections} fixes)`,
             `smoothing    ${s.renderOffset.toFixed(2)} u left`,
             `ships       ${s.shipsInView} in view   buffer ${s.interpDepth} snapshots   extrapolated ${s.held}`,
+            `draw delay   ${s.interpDelay.toFixed(2)} ticks (${(s.interpDelay * TICK_MS).toFixed(0)} ms)   jitter ${s.jitter.toFixed(2)} ticks   rate ${((s.interpRate - 1) * 100).toFixed(1)}%`,
             `late inputs  ${s.lateInputs}   resyncs ${s.resyncs}`,
             `bytes/s      in ${s.bytesInPerSec.toFixed(0)}  out ${s.bytesOutPerSec.toFixed(0)}`,
             `turn lag     ${s.turnLatencyFrames ?? '-'}   fps ${s.fps.toFixed(0)}`,

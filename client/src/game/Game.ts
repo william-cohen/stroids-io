@@ -87,7 +87,7 @@ class Game {
             reconcileError: 0, maxReconcileError: 0, corrections: 0, renderOffset: 0,
             bytesInPerSec: 0, bytesOutPerSec: 0, lateInputs: 0, resyncs: 0,
             turnLatencyFrames: null, fps: 0,
-            shipsInView: 0, interpDepth: 0, held: 0,
+            shipsInView: 0, interpDepth: 0, held: 0, interpDelay: 3, jitter: 0, interpRate: 1,
         };
         let frameNo = 0;
         // Turn lag: frames from the one that first sees a turn key held to the first that
@@ -240,6 +240,9 @@ class Game {
             stats.shipsInView = session.interp.size;
             stats.interpDepth = session.interp.minDepth(clock.interpTick(now));
             stats.held = session.interp.held;
+            stats.interpDelay = clock.interpDelay(now);
+            stats.jitter = clock.jitterTicks;
+            stats.interpRate = clock.interpRate;
             stats.resyncs = clock.resyncs;
             if (now - shownAt > 250) {
                 shownAt = now;
