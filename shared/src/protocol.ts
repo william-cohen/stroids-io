@@ -22,15 +22,10 @@ export interface PlayerState {
     rotation: number;
 }
 
-export interface AsteroidState {
-    id: number;
-    x: number;
-    y: number;
-    vx: number;
-    vy: number;
-}
-
-/** Per-player snapshot, culled to entities within VIEW_RADIUS of the player. */
+/**
+ * Per-player snapshot, culled to entities within VIEW_RADIUS of the player.
+ * Asteroids are not in it: they are a pure function of seed and tick (see sim/asteroids.ts).
+ */
 export interface GameState {
     /** Server time in ms when the snapshot was taken (see TimeSyncReply). */
     timestamp: number;
@@ -39,7 +34,6 @@ export interface GameState {
     /** Id of the highest-scoring player, if any. */
     leader?: string;
     enemies: PlayerState[];
-    asteroids: AsteroidState[];
 }
 
 export interface PlayerInfo {

@@ -1,0 +1,66 @@
+import * as PIXI from 'pixi.js';
+import { ASTEROID_SEED, TORUS_SIZE, asteroidsNear, makeField } from '@stroids/shared';
+
+const TEXTURES = ['rock1.png', 'rock2.png', 'rock3.png'];
+const TAU = Math.PI * 2;
+/** `asteroidsNear` wants a radius under half the torus, less the biggest rock. */
+const MAX_QUERY_RADIUS = TORUS_SIZE / 2 - 100;
+
+/** The part of a pixi-viewport the field needs. */
+interface Camera {
+    readonly center: { x: number; y: number };
+    readonly worldScreenWidth: number;
+    readonly worldScreenHeight: number;
+}
+
+/**
+ * Draws the asteroids you can see. They are never sent by the server: each frame this asks the
+ * shared field (`asteroidsNear`) for the rocks in view at the current tick, so every client
+ * agrees, and one sprite per rock is made the first time it comes into view and reused after.
+ */
+class AsteroidField {
+    private readonly field = makeField(ASTEROID_SEED);
+    private readonly sprites: Array<PIXI.Sprite | undefined> = new Array(this.field.count);
+    /** Whether each rock was drawn last frame / is drawn this frame. */
+    private shown = new Uint8Array(this.field.count);
+    private seen = new Uint8Array(this.field.count);
+    private tick = 0;
+
+    constructor(private readonly container: PIXI.Container) {}
+
+    /** Show the rocks on screen in `camera` as they are at `tick`. */
+    update(tick: number, camera: Camera): void {
+        this.tick = tick;
+        this.seen.fill(0);
+        // A circle round the screen: a few extra rocks are drawn off screen, none are missed.
+        const radius = Math.hypot(camera.worldScreenWidth, camera.worldScreenHeight) / 2 + 30;
+        const { x, y } = camera.center;
+        asteroidsNear(this.field, tick, x, y, Math.min(radius, MAX_QUERY_RADIUS), this.place);
+
+        for (let i = 0; i < this.field.count; i++) {
+            if (this.shown[i] && !this.seen[i]) this.sprites[i]!.visible = false;
+        }
+        [this.shown, this.seen] = [this.seen, this.shown];
+    }
+
+    /** Created once, so querying the field allocates nothing. */
+    private readonly place = (i: number, x: number, y: number): void => {
+        let sprite = this.sprites[i];
+        if (!sprite) {
+            // Size class and so art come from the index, as in the 2019 server.
+            const textures = PIXI.loader.resources['assets/spritesheet.json'].textures!;
+            sprite = new PIXI.Sprite(textures[TEXTURES[i % 3]]);
+            sprite.anchor.set(0.5);
+            this.container.addChild(sprite);
+            this.sprites[i] = sprite;
+        }
+        sprite.visible = true;
+        sprite.x = x;
+        sprite.y = y;
+        // Spin is only for looks, so the client's own float math is fine here.
+        sprite.rotation = (this.field.spin[i] * this.tick) % TAU;
+        this.seen[i] = 1;
+    };
+}
+
+export default AsteroidField;

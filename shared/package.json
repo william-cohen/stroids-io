@@ -8,6 +8,11 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "test": "vitest run",
+    "bench": "tsx --expose-gc scripts/bench-asteroids.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.16"
   }
 }

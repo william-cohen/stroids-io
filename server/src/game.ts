@@ -61,8 +61,8 @@ export class Game {
 
     /** Advance the simulation by `dt` seconds. */
     update(_dt: number): void {
-        // Next task: apply input to players, move players and asteroids, resolve
-        // collisions via a spatial grid.
+        // Next task: apply input to players, move players, resolve collisions
+        // (asteroids come from asteroidsNear in @stroids/shared).
     }
 
     /** One GameState per joined player, keyed by player id. */
@@ -70,15 +70,14 @@ export class Game {
         const leader = this.leaderId();
         const out = new Map<string, GameState>();
         for (const player of this.players.values()) {
-            // TODO(culling): once enemies and asteroids exist, fill these from the
-            // spatial grid with entities within VIEW_RADIUS of player.state.
+            // TODO(culling): once enemies exist, fill this from the spatial grid with
+            // entities within VIEW_RADIUS of player.state. Asteroids are never sent.
             out.set(player.id, {
                 timestamp,
                 player: player.state,
                 score: player.score,
                 leader,
                 enemies: [],
-                asteroids: [],
             });
         }
         return out;

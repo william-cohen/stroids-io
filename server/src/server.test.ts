@@ -106,7 +106,8 @@ describe('join and state', () => {
         expect(first.player.x).toBeLessThan(GAME_SIZE);
         expect(first.player.y).toBeGreaterThanOrEqual(0);
         expect(first.player.y).toBeLessThan(GAME_SIZE);
-        expect(first).toMatchObject({ score: 0, leader: client.id, enemies: [], asteroids: [] });
+        expect(first).toMatchObject({ score: 0, leader: client.id, enemies: [] });
+        expect(first).not.toHaveProperty('asteroids');
 
         // Server timestamps: 4 intervals of ~1/6 s.
         const interval = (received[4]!.timestamp - first.timestamp) / 4;

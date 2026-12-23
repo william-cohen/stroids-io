@@ -9,12 +9,13 @@ import MobileControls from './controls/MobileControls';
 import UIOverlay from './UIOverlay'; //FIXME
 import Player from './Player';
 import Enemy from './Enemy';
-import Asteroid from './Asteroid';
+import AsteroidField from './AsteroidField';
+import { currentTick } from './currentTick';
 import Star from './Star'; //FIXME
 import Latency from './Latency';
 import Controls from './controls/Controls';
 import { GAME_SIZE, DEFAULT_SERVER_PORT } from '@stroids/shared';
-import type { ClientToServerEvents, ServerToClientEvents, GameState, PlayerState, AsteroidState, PlayerInfo } from '@stroids/shared';
+import type { ClientToServerEvents, ServerToClientEvents, GameState, PlayerState, PlayerInfo } from '@stroids/shared';
 import Entity from './Entity';
 import TimeSync from '../util/TimeSync';
 
@@ -80,6 +81,7 @@ class Game {
         
         let entities: Map<string | number, Entity>;
         let leaderInfo: PlayerInfo = {id: '', username: ''};
+        let asteroidField: AsteroidField;
         let stars: Array<Star>;
         let ui: UIOverlay;
         let playerControls: Controls;
@@ -90,6 +92,7 @@ class Game {
         
         function setup() {
             camera.addChild(graphics);
+            asteroidField = new AsteroidField(camera);
         
             ui = new UIOverlay(CANVAS_WIDTH, username);
             ui.insertInto(gui);
@@ -131,7 +134,6 @@ class Game {
                 leaderInfo.id = state.leader ?? '';
                 let playerState: PlayerState = state.player;
                 let enemyStates: Array<PlayerState> = state.enemies; 
-                let asteroidStates: Array<AsteroidState> = state.asteroids;
         
                 const delta = (state.timestamp - timeSync.getTime()) / 1000;
 
@@ -151,18 +153,6 @@ class Game {
                         newEnemy.insertInto(camera);
                     }
                     entities.get(enemyId)!.updateState(enemyState, delta);
-                }
-        
-                //Create/update Asteroids as nessesary
-                for (let i = 0; i < asteroidStates.length; i++) {
-                    let asteroidInfo: AsteroidState = asteroidStates[i];
-                    let id: number = asteroidInfo.id;
-                    if (!entities.has(id)) {
-                        let newAsteroid = new Asteroid(id);
-                        entities.set(id, newAsteroid);
-                        newAsteroid.insertInto(camera);
-                    }
-                    entities.get(id)!.updateState(asteroidInfo, delta);
                 }
         
                 //Update name of leader (possible bug if lestrinaderID not found?)
@@ -234,6 +224,8 @@ class Game {
             for (let entity of entities.values()) {
                 entity.draw();
             }
+
+            asteroidField.update(currentTick(), camera);
         
             if (player.isAlive()) {
                 player.draw();
