@@ -23,13 +23,11 @@ class MobileControls extends Controls {
         this.upButton.interactive = true;
         this.upButton.on('pointerdown', (event) => {
             this.upButton.style.fill = 'red';
-            this.input[0] = true;
-            super.notifyChange();
+            this.set('thrust', true);
         });
         this.upButton.on('pointerup', (event) => {
             this.upButton.style.fill = 'white';
-            this.input[0] = false;
-            super.notifyChange();
+            this.set('thrust', false);
         });
 
         this.leftButton = new PIXI.Text(
@@ -46,13 +44,11 @@ class MobileControls extends Controls {
         this.leftButton.interactive = true;
         this.leftButton.on('pointerdown', (event) => {
             this.leftButton.style.fill = 'red';
-            this.input[1] = true;
-            super.notifyChange();
+            this.set('left', true);
         });
         this.leftButton.on('pointerup', (event) => {
             this.leftButton.style.fill = 'white';
-            this.input[1] = false;
-            super.notifyChange();
+            this.set('left', false);
         });
 
         this.rightButton = new PIXI.Text(
@@ -69,13 +65,11 @@ class MobileControls extends Controls {
         this.rightButton.interactive = true;
         this.rightButton.on('pointerdown', (event) => {
             this.rightButton.style.fill = 'red';
-            this.input[3] = true;
-            super.notifyChange();
+            this.set('right', true);
         });
         this.rightButton.on('pointerup', (event) => {
             this.rightButton.style.fill = 'white';
-            this.input[3] = false;
-            super.notifyChange();
+            this.set('right', false);
         });
     }
 

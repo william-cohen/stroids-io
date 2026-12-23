@@ -13,7 +13,7 @@
     "client"
   ],
   "scripts": {
-    "dev": "npm run dev --workspace server & npm run dev --workspace client & wait",
+    "dev": "npm run dev --workspace worker & npm run dev --workspace client & wait",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present"

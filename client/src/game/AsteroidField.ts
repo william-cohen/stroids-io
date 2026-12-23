@@ -1,5 +1,5 @@
 import * as PIXI from 'pixi.js';
-import { ASTEROID_SEED, MAX_NEAR_RADIUS, asteroidsNear, makeField, makeNearIndex } from '@stroids/shared';
+import { MAX_NEAR_RADIUS, asteroidsNear, makeField, makeNearIndex } from '@stroids/shared';
 
 const TEXTURES = ['rock1.png', 'rock2.png', 'rock3.png'];
 const TAU = Math.PI * 2;
@@ -17,16 +17,28 @@ interface Camera {
  * agrees, and one sprite per rock is made the first time it comes into view and reused after.
  */
 class AsteroidField {
-    private readonly field = makeField(ASTEROID_SEED);
+    private readonly field;
     /** This drawing code's own index, so it never fights prediction or the server over the cells. */
-    private readonly near = makeNearIndex(this.field);
-    private readonly sprites: Array<PIXI.Sprite | undefined> = new Array(this.field.count);
+    private readonly near;
+    private readonly sprites: Array<PIXI.Sprite | undefined>;
     /** Whether each rock was drawn last frame / is drawn this frame. */
-    private shown = new Uint8Array(this.field.count);
-    private seen = new Uint8Array(this.field.count);
+    private shown: Uint8Array;
+    private seen: Uint8Array;
     private tick = 0;
 
-    constructor(private readonly container: PIXI.Container) {}
+    /** `seed` is the world's, from the server's Welcome. */
+    constructor(private readonly container: PIXI.Container, readonly seed: number) {
+        this.field = makeField(seed);
+        this.near = makeNearIndex(this.field);
+        this.sprites = new Array(this.field.count);
+        this.shown = new Uint8Array(this.field.count);
+        this.seen = new Uint8Array(this.field.count);
+    }
+
+    /** Remove every sprite (the world changed). */
+    destroy(): void {
+        for (const s of this.sprites) if (s) this.container.removeChild(s);
+    }
 
     /** Show the rocks on screen in `camera` as they are at `tick`. */
     update(tick: number, camera: Camera): void {

@@ -75,7 +75,7 @@ class UIOverlay {
         this.pingText.text = 'Ping: ' + ping;
     }
     
-    setScore(score: number) {
+    setScore(score: number | string) {
         this.scoreText.text = 'Score: ' + score;
     }
 

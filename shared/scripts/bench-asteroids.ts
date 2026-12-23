@@ -10,7 +10,7 @@ import { mulberry32 } from '../src/sim/rng';
 const field = makeField(ASTEROID_SEED);
 const near = makeNearIndex(field);
 const rand = mulberry32(1);
-const TICK0 = 9.2e8; // about "today" for DEV_EPOCH_MS
+const TICK0 = 9.2e8; // a large tick, like a world some months old
 let sink = 0;
 const visit = (i: number, x: number, y: number) => {
     sink += i + x + y;
