@@ -16,6 +16,11 @@ export interface DebugStats {
     /** Frames from a turn key going down to the ship drawn rotated (0 = drawn rotated by the first frame to see the key). */
     turnLatencyFrames: number | null;
     fps: number;
+    shipsInView: number;
+    /** Fewest snapshots buffered ahead of the interpolation time, across ships in view. */
+    interpDepth: number;
+    /** Frames a ship ran out of snapshots (extrapolation); should stay 0. */
+    held: number;
 }
 
 export default class DebugOverlay {
@@ -37,6 +42,7 @@ export default class DebugOverlay {
             `clock rate   ${((s.clockRate - 1) * 100).toFixed(1)}%   tick ${s.tick.toFixed(1)}`,
             `reconcile    ${s.reconcileError.toFixed(3)} u (max ${s.maxReconcileError.toFixed(3)}, ${s.corrections} fixes)`,
             `smoothing    ${s.renderOffset.toFixed(2)} u left`,
+            `ships       ${s.shipsInView} in view   buffer ${s.interpDepth} snapshots   extrapolated ${s.held}`,
             `late inputs  ${s.lateInputs}   resyncs ${s.resyncs}`,
             `bytes/s      in ${s.bytesInPerSec.toFixed(0)}  out ${s.bytesOutPerSec.toFixed(0)}`,
             `turn lag     ${s.turnLatencyFrames ?? '-'}   fps ${s.fps.toFixed(0)}`,

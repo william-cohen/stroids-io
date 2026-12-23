@@ -11,6 +11,8 @@
  *   Welcome   [0]=3  [1] u16 you  [3] u32 tick  [7] f64 epochMs  [15] u32 seed    19 bytes
  *   Snapshot  [0]=4  [1] u32 tick  [5] u32 ackSeq  [9] i8 inputLead
  *                    [10] Ship you  [29] u16 count  [31] count x (u16 id, Ship)
+ *   Enter     [0]=5  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship came into view
+ *   Leave     [0]=6  [1] u16 id                                      3 bytes, a ship left it
  *
  *   Ship (19 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle, u8 flags (bit 0 = thrusting)
  *
@@ -19,6 +21,11 @@
  * early your inputs arrived since the previous snapshot (the smallest, so the worst
  * case); 0 or less means they arrived too late and were dropped, and NO_INPUT_LEAD
  * (127) means none arrived.
+ *
+ * A snapshot carries only the ships within VIEW_RADIUS of you. The server sends Enter
+ * (with the ship's name, once) before the first snapshot that holds the ship, and Leave
+ * after the last one, on the same ordered socket, so a client never sees an id it was
+ * not introduced to.
  *
  * Decoders never throw: anything malformed (wrong type, wrong length, bad UTF-8,
  * reserved input bits, non-finite floats) gives null.
@@ -31,6 +38,8 @@ export const MsgType = {
     Input: 2,
     Welcome: 3,
     Snapshot: 4,
+    Enter: 5,
+    Leave: 6,
 } as const;
 export type MsgType = (typeof MsgType)[keyof typeof MsgType];
 
@@ -51,6 +60,8 @@ const OTHER_BYTES = 2 + SHIP_BYTES;
 export interface Hello { name: string }
 export interface Input { seq: number; tick: number; bits: number }
 export interface Welcome { you: number; tick: number; epochMs: number; seed: number }
+export interface Enter { id: number; name: string }
+export interface Leave { id: number }
 export interface OtherShip { id: number; ship: ShipState }
 export interface Snapshot {
     tick: number;
@@ -77,14 +88,17 @@ export function messageType(data: ArrayBuffer | ArrayBufferView): number | null 
 
 // --- Hello ---
 
+/** `name` as UTF-8, cut on a code point boundary to MAX_NAME_BYTES so the frame stays valid. */
+function nameBytes(name: string): Uint8Array {
+    const bytes = encoder.encode(name);
+    if (bytes.length <= MAX_NAME_BYTES) return bytes;
+    let end = MAX_NAME_BYTES;
+    while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+    return bytes.subarray(0, end);
+}
+
 export function encodeHello(name: string): ArrayBuffer {
-    let bytes = encoder.encode(name);
-    if (bytes.length > MAX_NAME_BYTES) {
-        // Cut on a code point boundary so the frame stays valid UTF-8.
-        let end = MAX_NAME_BYTES;
-        while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
-        bytes = bytes.subarray(0, end);
-    }
+    const bytes = nameBytes(name);
     const out = new Uint8Array(2 + bytes.length);
     out[0] = MsgType.Hello;
     out[1] = bytes.length;
@@ -215,4 +229,44 @@ export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot | 
         at += OTHER_BYTES;
     }
     return { tick: v.getUint32(1, true), ackSeq: v.getUint32(5, true), inputLead: v.getInt8(9), you, others };
+}
+
+// --- Enter / Leave ---
+
+export function encodeEnter(id: number, name: string): ArrayBuffer {
+    const bytes = nameBytes(name);
+    const out = new Uint8Array(4 + bytes.length);
+    const v = new DataView(out.buffer);
+    v.setUint8(0, MsgType.Enter);
+    v.setUint16(1, id, true);
+    v.setUint8(3, bytes.length);
+    out.set(bytes, 4);
+    return out.buffer;
+}
+
+export function decodeEnter(data: ArrayBuffer | ArrayBufferView): Enter | null {
+    const v = view(data);
+    if (v.byteLength < 4 || v.getUint8(0) !== MsgType.Enter) return null;
+    const len = v.getUint8(3);
+    if (len > MAX_NAME_BYTES || v.byteLength !== 4 + len) return null;
+    try {
+        return { id: v.getUint16(1, true), name: decoder.decode(new Uint8Array(v.buffer, v.byteOffset + 4, len)) };
+    } catch {
+        return null;
+    }
+}
+
+export const LEAVE_BYTES = 3;
+
+export function encodeLeave(id: number): ArrayBuffer {
+    const v = new DataView(new ArrayBuffer(LEAVE_BYTES));
+    v.setUint8(0, MsgType.Leave);
+    v.setUint16(1, id, true);
+    return v.buffer;
+}
+
+export function decodeLeave(data: ArrayBuffer | ArrayBufferView): Leave | null {
+    const v = view(data);
+    if (v.byteLength !== LEAVE_BYTES || v.getUint8(0) !== MsgType.Leave) return null;
+    return { id: v.getUint16(1, true) };
 }

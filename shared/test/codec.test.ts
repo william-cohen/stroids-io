@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
     MAX_CLIENT_MESSAGE_BYTES, MAX_NAME_BYTES, MsgType, NO_INPUT_LEAD, createShip,
-    decodeHello, decodeInput, decodeSnapshot, decodeWelcome,
-    encodeHello, encodeInput, encodeSnapshot, encodeWelcome, messageType, stepShip,
+    decodeEnter, decodeHello, decodeInput, decodeLeave, decodeSnapshot, decodeWelcome,
+    encodeEnter, encodeHello, encodeInput, encodeLeave, encodeSnapshot, encodeWelcome, messageType, stepShip,
 } from '../src';
 
 const ship = () => {
@@ -73,5 +73,26 @@ describe('wire codec', () => {
         new DataView(nan.buffer).setFloat32(10, NaN, true);
         expect(decodeSnapshot(nan)).toBeNull();
         expect(messageType(new Uint8Array([]))).toBeNull();
+    });
+
+    it('round-trips Enter and Leave, and rejects malformed ones', () => {
+        expect(decodeEnter(encodeEnter(65535, 'Ada 🚀'))).toEqual({ id: 65535, name: 'Ada 🚀' });
+        expect(decodeEnter(encodeEnter(1, ''))).toEqual({ id: 1, name: '' });
+        expect(decodeLeave(encodeLeave(4242))).toEqual({ id: 4242 });
+        expect(encodeLeave(1).byteLength).toBe(3);
+        expect(encodeEnter(1, 'abc').byteLength).toBe(7);
+        // Long names are cut on a code point boundary, like Hello.
+        expect(decodeEnter(encodeEnter(1, '🚀'.repeat(40)))!.name).toBe('🚀'.repeat(MAX_NAME_BYTES / 4));
+        const enter = new Uint8Array(encodeEnter(1, 'abc'));
+        expect(decodeEnter(enter.slice(0, 6))).toBeNull();
+        const lying = enter.slice();
+        lying[3] = 9;
+        expect(decodeEnter(lying)).toBeNull();
+        const badUtf8 = enter.slice();
+        badUtf8[4] = 0xff;
+        expect(decodeEnter(badUtf8)).toBeNull();
+        expect(decodeLeave(new Uint8Array([MsgType.Leave, 1]))).toBeNull();
+        expect(decodeLeave(encodeEnter(1, 'abc'))).toBeNull();
+        expect(decodeEnter(encodeLeave(1))).toBeNull();
     });
 });

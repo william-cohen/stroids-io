@@ -5,7 +5,7 @@ import { isMobile } from 'is-mobile';
 import WebFont from 'webfontloader';
 import {
     GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
-    decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeEnter, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
 
@@ -21,6 +21,7 @@ import DebugOverlay, { type DebugStats } from './DebugOverlay';
 import { Connection, lagFromQuery } from '../net/Connection';
 import { Session } from '../net/Session';
 import type { Pose } from '../predict/Predictor';
+import type { Track } from '../interp/Interpolator';
 
 const IS_MOBILE: boolean = isMobile();
 const CANVAS_WIDTH: number = 0.95 * window.innerWidth;
@@ -63,7 +64,11 @@ class Game {
         const rockLayer = new PIXI.Container();
         let conn: Connection | undefined;
         let session: Session;
-        const enemies = new Map<number, Enemy>();
+        /** One sprite per interpolated track (a re-entered ship has two while the old one plays out). */
+        const enemies = new Map<Track, Enemy>();
+        const present = new Set<Track>();
+        /** Between Welcome and the socket dying: only then is the session's view of other ships current. */
+        let live = false;
         const pose: Pose = { x: GAME_SIZE / 2, y: GAME_SIZE / 2, angle: 0, thrusting: false };
         const debug = QUERY.has('debug') ? new DebugOverlay() : undefined;
 
@@ -80,6 +85,7 @@ class Game {
             reconcileError: 0, maxReconcileError: 0, corrections: 0, renderOffset: 0,
             bytesInPerSec: 0, bytesOutPerSec: 0, lateInputs: 0, resyncs: 0,
             turnLatencyFrames: null, fps: 0,
+            shipsInView: 0, interpDepth: 0, held: 0,
         };
         let frameNo = 0;
         // Turn lag: frames from the one that first sees a turn key held to the first that
@@ -95,6 +101,7 @@ class Game {
             const c = Connection.sameOrigin(LAG);
             conn = c;
             lastSnapshotAt = performance.now(); // the watchdog also covers a Welcome that never comes
+            clearEnemies();
             session = new Session((seq, tick, bits) => c.send(encodeInput(seq, tick, bits)));
             let helloAt = 0;
             c.onOpen = () => {
@@ -107,6 +114,7 @@ class Game {
                     const welcome = decodeWelcome(data);
                     if (!welcome) return;
                     session.onWelcome(welcome, performance.now() - helloAt, performance.now());
+                    live = true;
                     // The field is a pure function of the world's seed and the tick: build it once per world.
                     if (asteroids?.seed !== welcome.seed) {
                         asteroids?.destroy();
@@ -116,12 +124,21 @@ class Game {
                 } else if (type === MsgType.Snapshot) {
                     const snap = decodeSnapshot(data);
                     if (snap && session.welcome) onSnapshot(snap);
+                } else if (type === MsgType.Enter) {
+                    const enter = decodeEnter(data);
+                    if (enter) session.onEnter(enter);
+                } else if (type === MsgType.Leave) {
+                    const leave = decodeLeave(data);
+                    if (leave) session.onLeave(leave);
                 }
             };
             c.onClose = () => reconnect();
         }
 
         function reconnect(): void {
+            // The ships we were drawing are the last we heard of, not where anyone is now.
+            live = false;
+            clearEnemies();
             conn?.close();
             conn = undefined;
             setTimeout(connect, RECONNECT_MS);
@@ -130,20 +147,31 @@ class Game {
         function onSnapshot(snap: Snapshot): void {
             lastSnapshotAt = performance.now();
             session.onSnapshot(snap, lastSnapshotAt);
-            const seen = new Set<number>();
-            for (const o of snap.others) {
-                seen.add(o.id);
-                if (!enemies.has(o.id)) {
-                    const e = new Enemy(o.id);
-                    e.insertInto(camera);
-                    enemies.set(o.id, e);
+        }
+
+        function clearEnemies(): void {
+            for (const e of enemies.values()) e.removeFrom(camera);
+            enemies.clear();
+        }
+
+        /** Keep one sprite per track the interpolator holds, and pose them. */
+        function drawEnemies(): void {
+            present.clear();
+            for (const track of session.interp.values()) present.add(track);
+            for (const [track, e] of enemies) {
+                if (!present.has(track)) {
+                    e.removeFrom(camera);
+                    enemies.delete(track);
                 }
             }
-            for (const [id, e] of enemies) {
-                if (!seen.has(id)) {
-                    e.removeFrom(camera);
-                    enemies.delete(id);
+            for (const track of present) {
+                let e = enemies.get(track);
+                if (!e) {
+                    e = new Enemy(track);
+                    e.insertInto(camera);
+                    enemies.set(track, e);
                 }
+                e.draw();
             }
         }
 
@@ -163,7 +191,7 @@ class Game {
 
             if (session?.frame(now, dt, bits, pose)) {
                 player.draw(pose);
-                for (const o of session.latest!.others) enemies.get(o.id)?.draw(o.ship);
+                if (live) drawEnemies();
                 // Rocks at the predicted tick: the same moment the local ship is drawn at.
                 asteroids?.update(session.clock.currentTick(), camera);
             }
@@ -206,6 +234,9 @@ class Game {
             stats.renderOffset = predictor.offsetSize();
             stats.lastLead = session.lastLead;
             stats.lateInputs = session.lateInputs;
+            stats.shipsInView = session.interp.size;
+            stats.interpDepth = session.interp.minDepth(clock.interpTick(now));
+            stats.held = session.interp.held;
             stats.resyncs = clock.resyncs;
             if (now - shownAt > 250) {
                 shownAt = now;
@@ -248,6 +279,9 @@ class Game {
             (window as unknown as { __stroids: unknown }).__stroids = {
                 stats,
                 currentTick: () => session.clock.currentTick(),
+                interpTick: () => session.clock.interpTick(performance.now()),
+                enemies: () => [...enemies.values()].map((e) => ({ id: e.track.id, name: e.track.name, drawn: e.track.drawn, x: e.track.pose.x, y: e.track.pose.y })),
+                interp: () => session.interp,
                 pose,
                 latest: () => session.latest,
                 you: () => session.welcome?.you,

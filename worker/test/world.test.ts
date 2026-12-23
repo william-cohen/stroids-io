@@ -214,13 +214,20 @@ describe('World', () => {
         }
     });
 
-    it('sends each player the other ships', async () => {
+    it('introduces every ship it shows (Enter before the snapshot that holds it)', async () => {
+        // Spawns are random, so a pair may or may not start in view of each other; whichever
+        // it is, the socket must never show a ship it hasn't introduced. interest.test.ts
+        // places ships and checks the sequences.
         const a = await join('A');
         const b = await join('B');
-        const sa = await a.until(() => a.snapshots.find((s) => s.others.length === 1));
-        const sb = await b.until(() => b.snapshots.find((s) => s.others.length === 1));
-        expect(sa.others[0].id).toBe(b.welcome!.you);
-        expect(sb.others[0].id).toBe(a.welcome!.you);
+        await a.snapshotAt((await a.snapshotAt(0)).tick + 10);
+        await b.snapshotAt((await b.snapshotAt(0)).tick + 10);
+        expect(a.strangers + b.strangers).toBe(0);
+        for (const [c, other] of [[a, b], [b, a]] as const) {
+            const seen = new Set(c.snapshots.flatMap((s) => s.others.map((o) => o.id)));
+            expect([...seen].every((id) => id === other.welcome!.you)).toBe(true);
+            expect([...c.known]).toEqual(seen.size ? [[other.welcome!.you, other === a ? 'A' : 'B']] : []);
+        }
     });
 
     it('stops the loop when the last socket closes, and resumes on the same clock', async () => {
