@@ -123,6 +123,13 @@ describe('World', () => {
         expect(st.loopRunning).toBe(true);
     });
 
+    it('closes a socket that sends anything but Hello first', async () => {
+        const c = await TestClient.connect(url);
+        clients.push(c);
+        c.send(new Uint8Array([MsgType.Input, 1, 0, 0, 0, 1, 0, 0, 0, 0]));
+        expect((await c.until(() => c.closed)).code).toBe(1008);
+    });
+
     it('caps the message rate per socket', async () => {
         const c = await join();
         const s0 = await c.snapshotAt(0);

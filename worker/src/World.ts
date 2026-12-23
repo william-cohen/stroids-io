@@ -137,6 +137,13 @@ export class World {
         }
         if (typeof message === 'string' || message.byteLength > MAX_CLIENT_MESSAGE_BYTES) {
             this.stats.droppedMalformed++;
+            if (!player) ws.close(1008, 'hello first');
+            return;
+        }
+        if (!player && messageType(message) !== MsgType.Hello) {
+            // Before Hello only Hello is valid: close rather than keep reading junk.
+            this.stats.droppedMalformed++;
+            ws.close(1008, 'hello first');
             return;
         }
         switch (messageType(message)) {

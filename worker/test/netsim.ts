@@ -73,9 +73,9 @@ export async function startSim() {
                 const copy = (data instanceof Uint8Array ? data.slice() : new Uint8Array(data.slice(0))).buffer;
                 down(() => {
                     const type = messageType(copy);
-                    if (type === MsgType.Welcome) c.session.onWelcome(decodeWelcome(copy)!, Date.now() - helloAt);
+                    if (type === MsgType.Welcome) c.session.onWelcome(decodeWelcome(copy)!, Date.now() - helloAt, Date.now());
                     if (type === MsgType.Snapshot) {
-                        c.session.onSnapshot(decodeSnapshot(copy)!);
+                        c.session.onSnapshot(decodeSnapshot(copy)!, Date.now());
                         c.errors.push(c.session.predictor.lastError);
                     }
                 });
@@ -95,7 +95,7 @@ export async function startSim() {
         setInterval(() => {
             const now = Date.now();
             if (now < c.pausedUntil) return;
-            c.session.frame(now - last, c.bits, c.pose);
+            c.session.frame(now, now - last, c.bits, c.pose);
             last = now;
         }, 1000 / 60);
         clients.push(c);

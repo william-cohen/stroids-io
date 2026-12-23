@@ -90,6 +90,7 @@ class Game {
         function connect(): void {
             const c = Connection.sameOrigin(LAG);
             conn = c;
+            lastSnapshotAt = performance.now(); // the watchdog also covers a Welcome that never comes
             session = new Session((seq, tick, bits) => c.send(encodeInput(seq, tick, bits)));
             let helloAt = 0;
             c.onOpen = () => {
@@ -101,7 +102,7 @@ class Game {
                 if (type === MsgType.Welcome) {
                     const welcome = decodeWelcome(data);
                     if (!welcome) return;
-                    session.onWelcome(welcome, performance.now() - helloAt);
+                    session.onWelcome(welcome, performance.now() - helloAt, performance.now());
                     // The field is a pure function of the world's seed and the tick: build it once per world.
                     if (asteroids?.seed !== welcome.seed) {
                         asteroids?.destroy();
@@ -124,7 +125,7 @@ class Game {
 
         function onSnapshot(snap: Snapshot): void {
             lastSnapshotAt = performance.now();
-            session.onSnapshot(snap);
+            session.onSnapshot(snap, lastSnapshotAt);
             const seen = new Set<number>();
             for (const o of snap.others) {
                 seen.add(o.id);
@@ -146,9 +147,9 @@ class Game {
             const dt = app.ticker.elapsedMS;
             const now = performance.now();
             frameNo++;
-            if (conn && session.welcome && now - lastSnapshotAt > SILENCE_MS) reconnect();
+            if (conn && now - lastSnapshotAt > SILENCE_MS) reconnect();
 
-            if (session?.frame(dt, controls.bits(), pose)) {
+            if (session?.frame(now, dt, controls.bits(), pose)) {
                 player.draw(pose);
                 for (const o of session.latest!.others) enemies.get(o.id)?.draw(o.ship);
                 // Rocks at the predicted tick: the same moment the local ship is drawn at.

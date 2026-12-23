@@ -61,19 +61,26 @@ describe('netcode over a simulated network (real World, real client Session)', (
         expect(r.meanLead).toBeGreaterThan(2); // a bigger buffer than on a steady link
     });
 
-    it('recovers from a 2 s hidden tab without getting stuck', async () => {
+    it.each([2, 3, 6, 60])('after a %i s hidden tab, inputs are applied again within a second', async (hiddenS) => {
         const sim = await startSim();
         const c = sim.join({ lagMs: 200, jitterMs: 30 });
         sim.wander(c, 3);
         await sim.run(5000);
-        c.pausedUntil = Date.now() + 2000;
-        await sim.run(5000);
-        const before = sim.stats().applied;
+        c.pausedUntil = Date.now() + hiddenS * 1000;
+        await sim.run(hiddenS * 1000);
+        // Within a second of coming back, the server applies inputs again...
+        const back = sim.stats().applied;
+        await sim.run(1000);
+        expect(sim.stats().applied - back).toBeGreaterThan(10);
+        // ...and from then on every tick's input arrives in time and prediction is exact.
+        const steady = sim.stats();
+        c.errors.length = 0;
         await sim.run(10_000);
-        // Inputs flow again (about 30 a second) and arrive on time.
-        expect(sim.stats().applied - before).toBeGreaterThan(280);
-        const errs = c.errors.slice(-100);
-        expect(Math.max(...errs)).toBe(0);
+        const end = sim.stats();
+        expect(end.applied - steady.applied).toBeGreaterThan(290);
+        expect(end.droppedEarly - steady.droppedEarly).toBe(0);
+        expect(end.droppedLate - steady.droppedLate).toBe(0);
+        expect(Math.max(...c.errors)).toBe(0);
     });
 });
 

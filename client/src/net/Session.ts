@@ -23,28 +23,38 @@ export class Session {
         this.predictor = new Predictor(send);
     }
 
-    onWelcome(w: Welcome, helloRttMs: number): void {
+    onWelcome(w: Welcome, helloRttMs: number, nowMs: number): void {
         this.welcome = w;
-        this.clock.start(w.tick, helloRttMs);
+        this.clock.start(w.tick, helloRttMs, nowMs);
     }
 
-    onSnapshot(snap: Snapshot): void {
+    onSnapshot(snap: Snapshot, nowMs: number): void {
         if (!this.welcome) return;
         this.latest = snap;
         if (snap.inputLead !== NO_INPUT_LEAD) {
             this.lastLead = snap.inputLead;
             if (snap.inputLead <= 0) this.lateInputs++;
         }
-        if (this.clock.onSnapshot(snap, this.predictor.seq)) this.predictor.reset(snap);
-        else this.predictor.onSnapshot(snap);
+        const before = this.clock.tick;
+        if (this.clock.onSnapshot(snap, this.predictor.seq, nowMs)) {
+            // Jumped back: inputs sent for ticks past the new clock were most likely
+            // dropped as too early, so send those ticks again.
+            if (this.clock.tick < before) this.predictor.unsendAfter(Math.floor(this.clock.tick));
+            this.predictor.reset(snap);
+        } else {
+            this.predictor.onSnapshot(snap);
+        }
         this.maxError = Math.max(this.maxError, this.predictor.lastError);
     }
 
-    /** Advance by one animation frame under `bits`; fills `pose` and returns false until the first snapshot. */
-    frame(dtMs: number, bits: InputBits, pose: Pose): boolean {
+    /**
+     * One animation frame at `nowMs` (`dtMs` since the last one) under `bits`. Fills
+     * `pose`; returns false until the first snapshot.
+     */
+    frame(nowMs: number, dtMs: number, bits: InputBits, pose: Pose): boolean {
         if (!this.latest) return false;
         const { clock, predictor } = this;
-        clock.advance(dtMs);
+        clock.advanceTo(nowMs);
         const target = Math.floor(clock.tick);
         if (!predictor.started || target - predictor.tick > MAX_CATCH_UP_TICKS) predictor.reset(this.latest);
         predictor.advanceTo(target, bits);

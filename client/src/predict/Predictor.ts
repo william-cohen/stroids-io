@@ -83,12 +83,15 @@ export class Predictor {
                 continue;
             }
             stepShip(this.state, bits);
-            if (t > this.sentTick) {
-                this.sentTick = t;
-                this.send(++this.seq, t, bits);
-            }
+            this.sentTick = Math.max(this.sentTick, t);
+            this.send(++this.seq, t, bits);
             this.record(t, this.seq, bits);
         }
+    }
+
+    /** Treat inputs sent for ticks after `tick` as never sent, so they are sent again. */
+    unsendAfter(tick: number): void {
+        this.sentTick = Math.min(this.sentTick, tick);
     }
 
     /** Reconcile with a snapshot. */

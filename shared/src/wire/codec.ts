@@ -186,7 +186,8 @@ export function encodeSnapshot(
     v.setUint8(0, MsgType.Snapshot);
     v.setUint32(1, s.tick, true);
     v.setUint32(5, s.ackSeq, true);
-    v.setInt8(9, Math.max(-128, Math.min(127, s.inputLead)));
+        // Real leads clamp to [-128, 126] so they can never read as NO_INPUT_LEAD (127).
+    v.setInt8(9, s.inputLead === NO_INPUT_LEAD ? NO_INPUT_LEAD : Math.max(-128, Math.min(NO_INPUT_LEAD - 1, s.inputLead)));
     writeShip(v, 10, s.you);
     v.setUint16(10 + SHIP_BYTES, others.length, true);
     let at = SNAPSHOT_HEADER;

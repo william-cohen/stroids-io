@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    MAX_CLIENT_MESSAGE_BYTES, MAX_NAME_BYTES, MsgType, createShip,
+    MAX_CLIENT_MESSAGE_BYTES, MAX_NAME_BYTES, MsgType, NO_INPUT_LEAD, createShip,
     decodeHello, decodeInput, decodeSnapshot, decodeWelcome,
     encodeHello, encodeInput, encodeSnapshot, encodeWelcome, messageType, stepShip,
 } from '../src';
@@ -33,6 +33,12 @@ describe('wire codec', () => {
         const buf = encodeHello('🚀'.repeat(40));
         expect(buf.byteLength).toBeLessThanOrEqual(MAX_CLIENT_MESSAGE_BYTES);
         expect(decodeHello(buf)!.name).toBe('🚀'.repeat(MAX_NAME_BYTES / 4));
+    });
+
+    it('never encodes a real lead as NO_INPUT_LEAD', () => {
+        const lead = (inputLead: number) => decodeSnapshot(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead, you: ship() }, []))!.inputLead;
+        expect([lead(126), lead(127 + 1), lead(1000), lead(-1000)]).toEqual([126, 126, 126, -128]);
+        expect(lead(NO_INPUT_LEAD)).toBe(NO_INPUT_LEAD);
     });
 
     it('reuses a buffer passed in', () => {

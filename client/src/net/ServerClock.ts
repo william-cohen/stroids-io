@@ -9,6 +9,8 @@ export const MAX_RATE_NUDGE = 0.05;
 /** One lead further off than this, or the smoothed lead further off than SETTLED_RESYNC_TICKS, and the clock jumps instead of nudging. */
 export const RESYNC_TICKS = 8;
 export const SETTLED_RESYNC_TICKS = 4;
+/** Further ahead of the server than RTT + buffer + this, inputs are dropped as too early (the World allows 60). */
+export const MAX_AHEAD_TICKS = 30;
 
 /**
  * The client's tick: where the local ship lives. It runs ahead of the server by about
@@ -37,8 +39,15 @@ export class ServerClock {
     private settleSeq = -1;
     private settleTick = 0;
 
-    /** Start from the Welcome: `serverTick` was the server's tick when it answered, `rttMs` the Hello round trip. */
-    start(serverTick: number, rttMs: number): void {
+    /** When `tick` was last brought up to date (ms, the caller's clock). */
+    private atMs = 0;
+
+    /**
+     * Start from the Welcome: `serverTick` was the server's tick when it answered,
+     * `rttMs` the Hello round trip, `nowMs` the time it arrived.
+     */
+    start(serverTick: number, rttMs: number, nowMs: number): void {
+        this.atMs = nowMs;
         this.rttMs = rttMs;
         this.tick = serverTick + rttMs / TICK_MS + TARGET_LEAD;
         this.lead = TARGET_LEAD;
@@ -48,8 +57,14 @@ export class ServerClock {
         this.settleSeq = -1;
     }
 
-    advance(dtMs: number): void {
-        this.tick += (dtMs / TICK_MS) * this.rate;
+    /**
+     * Bring the clock up to `nowMs`. It runs on elapsed time, not frames: snapshots
+     * call this too, so a hidden tab (no frames) keeps true time and isn't counted twice.
+     */
+    advanceTo(nowMs: number): void {
+        const dt = nowMs - this.atMs;
+        this.atMs = nowMs;
+        if (dt > 0) this.tick += (dt / TICK_MS) * this.rate;
     }
 
     /** The tick to draw the world at (asteroids, and later collisions). */
@@ -65,12 +80,15 @@ export class ServerClock {
      * one RTT ago. So after a jump the clock ignores leads until the server acks an input
      * sent after the jump (or 30 ticks pass); otherwise it would correct twice.
      */
-    onSnapshot(snap: { tick: number; inputLead: number; ackSeq: number }, sentSeq: number): boolean {
+    onSnapshot(snap: { tick: number; inputLead: number; ackSeq: number }, sentSeq: number, nowMs: number): boolean {
+        this.advanceTo(nowMs);
         const { tick: snapshotTick, inputLead } = snap;
-        if (this.tick < snapshotTick) {
-            // Behind the server itself: every input we'd send is already late, so no lead
-            // would ever come back to steer by. Jump ahead.
-            this.tick = snapshotTick + this.rttMs / TICK_MS + this.target;
+        const ideal = snapshotTick + this.rttMs / TICK_MS + this.target;
+        if (this.tick < snapshotTick || this.tick > ideal + MAX_AHEAD_TICKS) {
+            // Behind the server itself (every input we'd send is already late) or so far
+            // ahead that the server drops them as too early: either way no lead would come
+            // back to steer by. Jump to where we should be.
+            this.tick = ideal;
             return this.jumped(sentSeq, snapshotTick);
         }
         if (inputLead === NO_INPUT_LEAD) return false;
