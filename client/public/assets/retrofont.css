@@ -1,9 +1,0 @@
-@font-face {
-  font-family: "RetroComputer";
-  src: url("./fonts/retrocomputerpersonaluse.woff2") format("woff2"),
-    url("./fonts/retrocomputerpersonaluse.woff") format("woff"),
-    url("./fonts/retrocomputerpersonaluse.ttf") format("truetype"),
-    url("./fonts/retrocomputerpersonaluse.otf") format("opentype");
-  font-weight: normal;
-  font-style: normal;
-}

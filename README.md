@@ -158,7 +158,7 @@ The 2019 client talked to a separate Java server,
 TypeScript server replaces it. It keeps the Java server's design (10,000-unit world,
 nearby-only snapshots, name lookups, clock sync) but uses better algorithms.
 
-### Known issues
+### Fonts
 
-- The only font, `retrocomputerpersonaluse`, is probably licensed for personal use
-  only. Replace it before any public release.
+The HUD font is VT323 (SIL OFL 1.1), self-hosted from
+`client/public/assets/fonts/vt323/` with its `OFL.txt`.

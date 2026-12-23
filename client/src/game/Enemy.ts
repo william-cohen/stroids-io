@@ -1,8 +1,9 @@
 import * as PIXI from 'pixi.js';
 import type { Track } from '../interp/Interpolator';
 import { makeShipSprite, poseShipSprite, shieldAlpha } from './shipSprite';
+import { FONT, SIZE } from './font';
 
-const NAME_STYLE = new PIXI.TextStyle({ fontFamily: 'RetroComputer', fontSize: 14, fill: 'white', align: 'center' });
+const NAME_STYLE = new PIXI.TextStyle({ fontFamily: FONT, fontSize: SIZE.enemy, fill: 'white', align: 'center' });
 /** The name floats this far below the ship's centre. */
 const NAME_OFFSET = 34;
 

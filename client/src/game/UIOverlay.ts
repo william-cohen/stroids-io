@@ -1,25 +1,24 @@
 import * as PIXI from 'pixi.js';
-
-const FONT = 'RetroComputer';
+import { FONT, SCORE_Y, SIZE, TOP, leaderSize, leaderY } from './font';
 
 class UIOverlay {
     private static LeaderTextStyle = new PIXI.TextStyle({
         fontFamily: FONT,
-        fontSize: 20,
+        fontSize: SIZE.leader,
         fill: 'white',
         align: 'center'
     });
 
     private static ScoreTextStyle = new PIXI.TextStyle({
         fontFamily: FONT,
-        fontSize: 16,
+        fontSize: SIZE.score,
         fill: 'white',
         align: 'right'
     });
 
     private static PingTextStyle = new PIXI.TextStyle({
         fontFamily: FONT,
-        fontSize: 16,
+        fontSize: SIZE.ping,
         fill: 'white',
         align: 'right'
     });
@@ -35,29 +34,33 @@ class UIOverlay {
             'Leader: ',
             UIOverlay.LeaderTextStyle
         );
-        this.leaderText.anchor.set(0.5);
-        this.leaderText.position.set(canvasWidth/2, 30);
+        this.leaderText.anchor.set(0.5, 0);
+        this.leaderText.position.set(canvasWidth/2, leaderY(canvasWidth));
+        if (leaderSize(canvasWidth) !== SIZE.leader) {
+            this.leaderText.style = UIOverlay.LeaderTextStyle.clone();
+            this.leaderText.style.fontSize = leaderSize(canvasWidth);
+        }
 
         this.pingText = new PIXI.Text(
             'Ping: ',
             UIOverlay.PingTextStyle
         );
-        this.pingText.anchor.set(0);
-        this.pingText.position.set(7*canvasWidth/8, 30);
+        this.pingText.anchor.set(1, 0);
+        this.pingText.position.set(canvasWidth - canvasWidth/16, TOP);
 
         this.nameText = new PIXI.Text(
             'Name: ' + name,
             UIOverlay.ScoreTextStyle
         );
         this.nameText.anchor.set(0);
-        this.nameText.position.set(canvasWidth/16, 30);
+        this.nameText.position.set(canvasWidth/16, TOP);
 
         this.scoreText = new PIXI.Text(
             'Score: ',
             UIOverlay.ScoreTextStyle
         );
         this.scoreText.anchor.set(0);
-        this.scoreText.position.set(canvasWidth/16, 50);
+        this.scoreText.position.set(canvasWidth/16, SCORE_Y);
 
         this.deathText = new PIXI.Text('You have died :(', UIOverlay.LeaderTextStyle);
         this.deathText.anchor.set(0.5);

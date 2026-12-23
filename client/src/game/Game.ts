@@ -2,7 +2,6 @@ import * as PIXI from 'pixi.js';
 import { Application, Graphics, loader } from 'pixi.js';
 import Viewport from 'pixi-viewport';
 import { isMobile } from 'is-mobile';
-import WebFont from 'webfontloader';
 import {
     GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
     decodeDied, decodeEnter, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
@@ -19,6 +18,7 @@ import AsteroidField from './AsteroidField';
 import Star from './Star';
 import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
+import { makeHowto, type Howto } from '../howto/Howto';
 import { Backoff } from '../net/Backoff';
 import { Connection, lagFromQuery } from '../net/Connection';
 import { Session } from '../net/Session';
@@ -40,7 +40,9 @@ class Game {
             height: CANVAS_HEIGHT,
             antialias: false,
             transparent: false,
-            resolution: 1,
+            // Crisp on phones: one canvas pixel per device pixel (capped at 2), CSS size unchanged.
+            resolution: Math.min(window.devicePixelRatio || 1, 2),
+            autoResize: true,
         });
         const camera = new Viewport({
             screenWidth: CANVAS_WIDTH,
@@ -54,7 +56,6 @@ class Game {
             worldWidth: GAME_SIZE,
             worldHeight: GAME_SIZE,
         });
-        WebFont.load({ custom: { families: ['RetroComputer'] } });
         document.body.appendChild(app.view);
         app.stage.addChild(camera);
         app.stage.addChild(gui);
@@ -87,6 +88,7 @@ class Game {
         let stars: Star[];
         let asteroids: AsteroidField | undefined;
         let lastSnapshotAt = 0;
+        let howto: Howto | undefined;
 
         // Numbers for the overlay and for scripts (window.__stroids).
         const stats: DebugStats = {
@@ -226,6 +228,7 @@ class Game {
             if (conn && now - lastSnapshotAt > SILENCE_MS) reconnect();
 
             const bits = controls.bits();
+            howto?.frame(bits);
             const turnHeld = (bits & (INPUT_LEFT | INPUT_RIGHT)) !== 0;
             if (turnHeld && !turning) {
                 turnFrame = frameNo;
@@ -320,6 +323,7 @@ class Game {
 
             player = new Player();
             player.insertInto(camera);
+            howto = makeHowto({ canvas: app.view, mobile: IS_MOBILE });
 
             Star.setMaxBounds(GAME_SIZE, GAME_SIZE);
             Star.setScreenBounds(1000, 1000);
