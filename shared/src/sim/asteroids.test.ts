@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ASTEROID_COUNT, ASTEROID_SEED, GAME_SIZE, TICK_RATE, VIEW_RADIUS } from '../constants';
-import { asteroidAt, asteroidsNear, makeField, TORUS_SIZE, wrapTorus } from './asteroids';
+import { asteroidAt, asteroidsNear, makeField, makeNearIndex, MAX_NEAR_RADIUS, TORUS_SIZE, wrapTorus } from './asteroids';
 import type { Point } from './asteroids';
 import { mix32, mulberry32 } from './rng';
 
@@ -144,10 +144,11 @@ function bruteForce(field: ReturnType<typeof makeField>, tick: number, x: number
 
 describe('asteroidsNear', () => {
     const field = makeField(ASTEROID_SEED);
+    const index = makeNearIndex(field);
 
     function near(tick: number, x: number, y: number, r: number): Array<[number, number, number]> {
         const found: Array<[number, number, number]> = [];
-        asteroidsNear(field, tick, x, y, r, (i, px, py) => found.push([i, px, py]));
+        asteroidsNear(index, tick, x, y, r, (i, px, py) => found.push([i, px, py]));
         return found;
     }
 
@@ -168,6 +169,32 @@ describe('asteroidsNear', () => {
             total += ids.length;
         }
         expect(total).toBeGreaterThan(5000); // the test actually exercised hits
+    });
+
+    it('matches brute force right up to MAX_NEAR_RADIUS', () => {
+        const rand = mulberry32(11);
+        for (const r of [0, 1, 500, 2999, 5000, MAX_NEAR_RADIUS]) {
+            for (let q = 0; q < 40; q++) {
+                const x = rand() * GAME_SIZE;
+                const y = rand() * GAME_SIZE;
+                const tick = Math.floor(rand() * 1e9);
+                const ids: number[] = [];
+                asteroidsNear(index, tick, x, y, r, (i) => ids.push(i));
+                expect(ids.sort((a, b) => a - b)).toEqual(bruteForce(field, tick, x, y, r));
+            }
+        }
+    });
+
+    it('throws on a NaN or infinite tick, position or radius, and on a radius out of range', () => {
+        const bad: Array<[number, number, number, number]> = [
+            [NaN, 0, 0, 10], [0, NaN, 0, 10], [0, 0, NaN, 10], [0, 0, 0, NaN],
+            [Infinity, 0, 0, 10], [0, -Infinity, 0, 10], [0, 0, 0, Infinity],
+            [0, 0, 0, -1], [0, 0, 0, MAX_NEAR_RADIUS + 1],
+        ];
+        for (const [tick, x, y, r] of bad) {
+            expect(() => asteroidsNear(index, tick, x, y, r, () => {})).toThrow(RangeError);
+        }
+        expect(() => asteroidsNear(index, 0, 0, 0, MAX_NEAR_RADIUS, () => {})).not.toThrow();
     });
 
     it('reports each asteroid at the copy nearest the query, so it is continuous across the seam', () => {
@@ -198,8 +225,8 @@ describe('asteroidsNear', () => {
     });
 
     it('returns the same set whatever the call history', () => {
-        const fresh = makeField(ASTEROID_SEED);
-        const warm = makeField(ASTEROID_SEED);
+        const fresh = makeNearIndex(field);
+        const warm = makeNearIndex(field);
         const a: number[] = [];
         const b: number[] = [];
         asteroidsNear(warm, 3e8, 100, 100, 50, () => {}); // anchor somewhere else entirely
@@ -212,10 +239,91 @@ describe('asteroidsNear', () => {
         const rand = mulberry32(3);
         let visited = 0;
         for (let q = 0; q < 1000; q++) {
-            asteroidsNear(field, 1e8 + q, rand() * GAME_SIZE, rand() * GAME_SIZE, 20, () => visited++);
+            asteroidsNear(index, 1e8 + q, rand() * GAME_SIZE, rand() * GAME_SIZE, 20, () => visited++);
         }
         // About 500 * pi * 45^2 / 12000^2 = 0.02 true hits per query.
         expect(visited / 1000).toBeLessThan(1);
+    });
+
+    // Re-entrancy: drawing at one tick while a collision check runs at another, inside the visitor.
+    describe('when the visitor calls asteroidsNear again', () => {
+        const OUTER = { tick: 5e8, x: 5000, y: 5000, r: 900 };
+
+        function outerWithInner(idx: ReturnType<typeof makeNearIndex>, innerIndex: ReturnType<typeof makeNearIndex>, innerTickGap: number) {
+            const outer: number[] = [];
+            const inner: Array<[number, number[]]> = [];
+            asteroidsNear(idx, OUTER.tick, OUTER.x, OUTER.y, OUTER.r, (i, x, y) => {
+                outer.push(i);
+                const here: number[] = [];
+                // A ship-sized check on this rock's position, a few ticks away.
+                asteroidsNear(innerIndex, OUTER.tick + innerTickGap, x, y, 40, (j) => here.push(j));
+                inner.push([i, here.sort((a, b) => a - b)]);
+            });
+            return { outer, inner };
+        }
+
+        for (const gap of [0, 20, 33, 40, 1000, -1000, 1e6]) {
+            it(`still visits every asteroid exactly once, nested on the same index, inner call ${gap} ticks away`, () => {
+                const idx = makeNearIndex(field);
+                const { outer, inner } = outerWithInner(idx, idx, gap);
+                expect(outer.length).toBeGreaterThan(3);
+                expect(new Set(outer).size).toBe(outer.length);
+                expect(outer.slice().sort((a, b) => a - b)).toEqual(bruteForce(field, OUTER.tick, OUTER.x, OUTER.y, OUTER.r));
+                // ...and the inner answers are right too.
+                const p: Point = { x: 0, y: 0 };
+                for (const [i, found] of inner) {
+                    asteroidAt(field, i, OUTER.tick, p);
+                    expect(found).toEqual(bruteForce(field, OUTER.tick + gap, p.x, p.y, 40));
+                }
+            });
+        }
+
+        it('leaves the outer index alone when the inner call needs a rebuild', () => {
+            const idx = makeNearIndex(field);
+            outerWithInner(idx, idx, 1000);
+            expect(idx.rebuilds).toBe(1); // only the outer query's own build
+            expect(idx.depth).toBe(0);
+        });
+
+        it('never rebuilds either index when each caller holds its own', () => {
+            const draw = makeNearIndex(field);
+            const predict = makeNearIndex(field);
+            outerWithInner(draw, predict, 1000);
+            outerWithInner(draw, predict, 1000);
+            expect(draw.rebuilds).toBe(1);
+            expect(predict.rebuilds).toBe(1);
+        });
+
+        it('stays usable if the visitor throws', () => {
+            const idx = makeNearIndex(field);
+            expect(() => asteroidsNear(idx, OUTER.tick, OUTER.x, OUTER.y, OUTER.r, () => { throw new Error('boom'); })).toThrow('boom');
+            expect(idx.depth).toBe(0);
+            const ids: number[] = [];
+            asteroidsNear(idx, 9e8, 5000, 5000, 900, (i) => ids.push(i)); // a rebuild, which a stuck depth would have skipped
+            expect(ids.sort((a, b) => a - b)).toEqual(bruteForce(field, 9e8, 5000, 5000, 900));
+        });
+    });
+
+    describe('alternating between two ticks far apart', () => {
+        it('is correct on one shared index, but rebuilds every call; separate indexes rebuild once each', () => {
+            const shared = makeNearIndex(field);
+            const a = makeNearIndex(field);
+            const b = makeNearIndex(field);
+            const rand = mulberry32(21);
+            for (let q = 0; q < 200; q++) {
+                const x = rand() * GAME_SIZE;
+                const y = rand() * GAME_SIZE;
+                const tick = q % 2 === 0 ? 7e8 : 7e8 + 40;
+                const want = bruteForce(field, tick, x, y, 300);
+                for (const idx of [shared, q % 2 === 0 ? a : b]) {
+                    const ids: number[] = [];
+                    asteroidsNear(idx, tick, x, y, 300, (i) => ids.push(i));
+                    expect(ids.sort((m, n) => m - n)).toEqual(want);
+                }
+            }
+            expect(shared.rebuilds).toBe(200);
+            expect([a.rebuilds, b.rebuilds]).toEqual([1, 1]);
+        });
     });
 
     // `asteroidsNear` reports each rock at the copy nearest the query, so the wrap seam never shows
@@ -233,7 +341,7 @@ describe('asteroidsNear', () => {
             let before = new Map<number, [number, number]>();
             for (let tick = 1e6; tick < 1e6 + 6000; tick++) {
                 const now = new Map<number, [number, number]>();
-                asteroidsNear(field, tick, sx, sy, Math.hypot(half, half), (i, x, y) => {
+                asteroidsNear(index, tick, sx, sy, Math.hypot(half, half), (i, x, y) => {
                     // Visible = the rock's centre is in the window, whatever its size: the window is the strictest test.
                     if (Math.abs(x - sx) <= half && Math.abs(y - sy) <= half) now.set(i, [x, y]);
                 });

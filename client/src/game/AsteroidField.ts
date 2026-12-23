@@ -1,10 +1,8 @@
 import * as PIXI from 'pixi.js';
-import { ASTEROID_SEED, TORUS_SIZE, asteroidsNear, makeField } from '@stroids/shared';
+import { ASTEROID_SEED, MAX_NEAR_RADIUS, asteroidsNear, makeField, makeNearIndex } from '@stroids/shared';
 
 const TEXTURES = ['rock1.png', 'rock2.png', 'rock3.png'];
 const TAU = Math.PI * 2;
-/** `asteroidsNear` wants a radius under half the torus, less the biggest rock. */
-const MAX_QUERY_RADIUS = TORUS_SIZE / 2 - 100;
 
 /** The part of a pixi-viewport the field needs. */
 interface Camera {
@@ -20,6 +18,8 @@ interface Camera {
  */
 class AsteroidField {
     private readonly field = makeField(ASTEROID_SEED);
+    /** This drawing code's own index, so it never fights prediction or the server over the cells. */
+    private readonly near = makeNearIndex(this.field);
     private readonly sprites: Array<PIXI.Sprite | undefined> = new Array(this.field.count);
     /** Whether each rock was drawn last frame / is drawn this frame. */
     private shown = new Uint8Array(this.field.count);
@@ -35,7 +35,7 @@ class AsteroidField {
         // A circle round the screen: a few extra rocks are drawn off screen, none are missed.
         const radius = Math.hypot(camera.worldScreenWidth, camera.worldScreenHeight) / 2 + 30;
         const { x, y } = camera.center;
-        asteroidsNear(this.field, tick, x, y, Math.min(radius, MAX_QUERY_RADIUS), this.place);
+        asteroidsNear(this.near, tick, x, y, Math.min(radius, MAX_NEAR_RADIUS), this.place);
 
         for (let i = 0; i < this.field.count; i++) {
             if (this.shown[i] && !this.seen[i]) this.sprites[i]!.visible = false;

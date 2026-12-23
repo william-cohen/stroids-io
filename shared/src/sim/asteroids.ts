@@ -25,6 +25,15 @@ const HALF_TORUS = TORUS_SIZE / 2;
 /** Radius of an asteroid by size class (1 to 3): `radius = RADIUS_BY_SIZE[size]`. From the 2019 Java server. */
 const RADIUS_BY_SIZE = [0, 10, 15, 25];
 
+/** The biggest asteroid radius there is. */
+const MAX_ROCK_RADIUS = RADIUS_BY_SIZE[3];
+
+/**
+ * The largest `r` `asteroidsNear` accepts. Past this a query circle could touch the same rock
+ * through both sides of the torus, and only the nearer copy would be reported.
+ */
+export const MAX_NEAR_RADIUS = TORUS_SIZE / 2 - MAX_ROCK_RADIUS;
+
 /** Java: `VEL_SCALE * (6 - 1.5 * size)` world units per second, so small rocks are fast. */
 const VEL_SCALE = 30;
 
@@ -56,19 +65,31 @@ export interface AsteroidField {
     /** Largest speed (units per tick) and radius in the field. */
     readonly maxSpeed: number;
     readonly maxRadius: number;
-    /** Spatial index. Mutable cache; never changes what a query returns, only how fast. */
-    readonly index: {
-        anchor: number;
-        /** Cell c holds items[cellStart[c] .. cellStart[c + 1]). */
-        readonly cellStart: Int32Array;
-        readonly items: Int32Array;
-        readonly cellOf: Int32Array;
-    };
 }
 
 export interface Point {
     x: number;
     y: number;
+}
+
+/**
+ * A spatial index over a field, for `asteroidsNear`. It is a cache built for one anchor tick, so it is
+ * mutable: **each caller makes its own** with `makeNearIndex` (the server tick, the client's drawing and
+ * the client's prediction each hold one), because callers that ask about different ticks would
+ * otherwise rebuild it on every call. Never share one between threads.
+ */
+export interface NearIndex {
+    readonly field: AsteroidField;
+    /** Tick the cells were built for; NaN before the first query. */
+    anchor: number;
+    /** Cell c holds items[cellStart[c] .. cellStart[c + 1]). */
+    readonly cellStart: Int32Array;
+    readonly items: Int32Array;
+    readonly cellOf: Int32Array;
+    /** Queries in progress on this index (more than 1 means a visitor called back in). */
+    depth: number;
+    /** How many times the cells were rebuilt: for tests and benchmarks. */
+    rebuilds: number;
 }
 
 /** Called by `asteroidsNear` with an asteroid's index and its position as a world coordinate. */
@@ -132,12 +153,19 @@ export function makeField(seed: number, count: number = ASTEROID_COUNT): Asteroi
         spin,
         maxSpeed,
         maxRadius,
-        index: {
-            anchor: NaN,
-            cellStart: new Int32Array(GRID * GRID + 1),
-            items: new Int32Array(count),
-            cellOf: new Int32Array(count),
-        },
+    };
+}
+
+/** A fresh index for `asteroidsNear`. Cheap (three small arrays); make one per caller. */
+export function makeNearIndex(field: AsteroidField): NearIndex {
+    return {
+        field,
+        anchor: NaN,
+        cellStart: new Int32Array(GRID * GRID + 1),
+        items: new Int32Array(field.count),
+        cellOf: new Int32Array(field.count),
+        depth: 0,
+        rebuilds: 0,
     };
 }
 
@@ -150,8 +178,8 @@ export function asteroidAt(field: AsteroidField, i: number, tick: number, out: P
     out.y = wrapTorus(field.startY[i] + field.vy[i] * tick) - OFFSET;
 }
 
-function rebuildIndex(field: AsteroidField, anchor: number): void {
-    const { cellStart, items, cellOf } = field.index;
+function rebuildIndex(index: NearIndex, anchor: number): void {
+    const { field, cellStart, items, cellOf } = index;
     cellStart.fill(0);
     for (let i = 0; i < field.count; i++) {
         const cx = Math.min(GRID - 1, Math.floor(wrapTorus(field.startX[i] + field.vx[i] * anchor) / CELL_SIZE));
@@ -165,7 +193,30 @@ function rebuildIndex(field: AsteroidField, anchor: number): void {
     for (let i = 0; i < field.count; i++) items[cellStart[cellOf[i]]++] = i;
     for (let c = GRID * GRID; c > 0; c--) cellStart[c] = cellStart[c - 1];
     cellStart[0] = 0;
-    field.index.anchor = anchor;
+    index.anchor = anchor;
+    index.rebuilds++;
+}
+
+/** The exact test for one asteroid: visit it if its circle touches the query circle. (cx, cy) is the query in torus coordinates. */
+function visitIfTouching(
+    field: AsteroidField,
+    i: number,
+    tick: number,
+    cx: number,
+    cy: number,
+    x: number,
+    y: number,
+    r: number,
+    visit: AsteroidVisitor,
+): void {
+    let dx = wrapTorus(field.startX[i] + field.vx[i] * tick) - cx;
+    if (dx > HALF_TORUS) dx -= TORUS_SIZE;
+    else if (dx < -HALF_TORUS) dx += TORUS_SIZE;
+    let dy = wrapTorus(field.startY[i] + field.vy[i] * tick) - cy;
+    if (dy > HALF_TORUS) dy -= TORUS_SIZE;
+    else if (dy < -HALF_TORUS) dy += TORUS_SIZE;
+    const reach = r + field.radius[i];
+    if (dx * dx + dy * dy <= reach * reach) visit(i, x + dx, y + dy);
 }
 
 /**
@@ -173,26 +224,43 @@ function rebuildIndex(field: AsteroidField, anchor: number): void {
  * world point (`x`, `y`) at `tick`. (x, y) is the nearest copy of the asteroid to the query
  * point, so it is continuous with it even when the asteroid is across the torus seam.
  *
+ * - `tick`, `x`, `y` and `r` must be finite and `0 <= r <= MAX_NEAR_RADIUS`, or this throws a RangeError
+ *   (a NaN position that quietly found nothing would let a ship fly through rocks).
  * - Order is unspecified, and may differ between calls with the same arguments. Don't depend on it.
- * - `r` must be under `TORUS_SIZE / 2 - maxRadius` (it is about 1000 at most in practice).
  * - Does not allocate, as long as `visit` is a long-lived function. Cost is about the number of asteroids
  *   in the cells near the query, not the size of the field.
+ * - Rebuilding the cells costs about 12 µs. It happens when `tick` is more than 32 from the index's anchor,
+ *   so give each caller that works at its own tick its own `NearIndex`.
+ * - `visit` may call `asteroidsNear` again, on the same index or another. A nested call that would need to
+ *   rebuild the cells (which would corrupt the outer walk) scans every asteroid instead: correct, just slower.
+ *   If `visit` throws, the index is still usable.
  */
 export function asteroidsNear(
-    field: AsteroidField,
+    index: NearIndex,
     tick: number,
     x: number,
     y: number,
     r: number,
     visit: AsteroidVisitor,
 ): void {
-    const index = field.index;
-    if (!(Math.abs(tick - index.anchor) <= REBUILD_TICKS)) rebuildIndex(field, Math.round(tick));
+    if (!Number.isFinite(tick + x + y + r) || r < 0 || r > MAX_NEAR_RADIUS) {
+        throw new RangeError(`asteroidsNear: bad query (tick ${tick}, x ${x}, y ${y}, r ${r}; r must be 0 to ${MAX_NEAR_RADIUS})`);
+    }
+    const field = index.field;
+    const cx = wrapTorus(x + OFFSET);
+    const cy = wrapTorus(y + OFFSET);
+
+    const stale = !(Math.abs(tick - index.anchor) <= REBUILD_TICKS);
+    if (stale && index.depth > 0) {
+        // Called back in from `visit`, at a tick the cells are not built for: rebuilding would rewrite
+        // the arrays the outer query is walking. Scan everything instead.
+        for (let i = 0; i < field.count; i++) visitIfTouching(field, i, tick, cx, cy, x, y, r, visit);
+        return;
+    }
+    if (stale) rebuildIndex(index, Math.round(tick));
 
     // How far from the query centre an asteroid's anchor-tick position can be and still touch it.
     const reach = r + field.maxRadius + field.maxSpeed * Math.abs(tick - index.anchor);
-    const cx = wrapTorus(x + OFFSET);
-    const cy = wrapTorus(y + OFFSET);
 
     let gx0 = Math.floor((cx - reach) / CELL_SIZE);
     let nx = Math.floor((cx + reach) / CELL_SIZE) - gx0 + 1;
@@ -208,26 +276,23 @@ export function asteroidsNear(
     }
 
     const { cellStart, items } = index;
-    for (let j = 0; j < ny; j++) {
-        let gy = gy0 + j;
-        if (gy < 0) gy += GRID;
-        else if (gy >= GRID) gy -= GRID;
-        for (let k = 0; k < nx; k++) {
-            let gx = gx0 + k;
-            if (gx < 0) gx += GRID;
-            else if (gx >= GRID) gx -= GRID;
-            const cell = gy * GRID + gx;
-            for (let s = cellStart[cell], end = cellStart[cell + 1]; s < end; s++) {
-                const i = items[s];
-                let dx = wrapTorus(field.startX[i] + field.vx[i] * tick) - cx;
-                if (dx > HALF_TORUS) dx -= TORUS_SIZE;
-                else if (dx < -HALF_TORUS) dx += TORUS_SIZE;
-                let dy = wrapTorus(field.startY[i] + field.vy[i] * tick) - cy;
-                if (dy > HALF_TORUS) dy -= TORUS_SIZE;
-                else if (dy < -HALF_TORUS) dy += TORUS_SIZE;
-                const reachI = r + field.radius[i];
-                if (dx * dx + dy * dy <= reachI * reachI) visit(i, x + dx, y + dy);
+    index.depth++;
+    try {
+        for (let j = 0; j < ny; j++) {
+            let gy = gy0 + j;
+            if (gy < 0) gy += GRID;
+            else if (gy >= GRID) gy -= GRID;
+            for (let k = 0; k < nx; k++) {
+                let gx = gx0 + k;
+                if (gx < 0) gx += GRID;
+                else if (gx >= GRID) gx -= GRID;
+                const cell = gy * GRID + gx;
+                for (let n = cellStart[cell], end = cellStart[cell + 1]; n < end; n++) {
+                    visitIfTouching(field, items[n], tick, cx, cy, x, y, r, visit);
+                }
             }
         }
+    } finally {
+        index.depth--;
     }
 }
