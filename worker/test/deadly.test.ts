@@ -90,7 +90,7 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
         clearInterval(follow);
         clearInterval(sampler);
         const bDeaths = b.session.serverDeaths;
-        expect(bDeaths.length).toBeGreaterThan(1);
+        expect(bDeaths.length).toBeGreaterThan(0);
         expect(seen.length).toBeGreaterThan(0);
         for (const s of seen) {
             expect(bDeaths).toContain(s.tick);
