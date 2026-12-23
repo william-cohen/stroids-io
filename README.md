@@ -78,10 +78,12 @@ when the object is first created, so change it *before* the first deploy if you 
 The World is stored in SQLite (`new_sqlite_classes` in the migration): a class can't switch storage after its first deploy.
 
 **Production vs local.** `wrangler.jsonc` is the production config: `ENV=production`, so the server's dev-only
-features are off (the `/__stats` endpoint on the World) and each IP may hold 4 sockets open (`MAX_CONNECTIONS_PER_IP`,
-from `CF-Connecting-IP`; a fifth gets HTTP 429, and the client keeps retrying every second). `npm run dev` runs
+features are off (the `/__stats` endpoint on the World) and each IP may hold 8 sockets open (`MAX_CONNECTIONS_PER_IP`, a
+flood guard, not a fairness rule: a household or a dorm shares one address; from `CF-Connecting-IP`; a ninth gets HTTP 429).
+The client reconnects with backoff, 1 s, 2, 4 … up to 30 s, each varied by ±20%, starting over after a Welcome,
+because every upgrade request is billed and a crowd dropped by a deploy shouldn't return all at once. `npm run dev` runs
 `wrangler dev --var ENV:development`: no cap, and all the dev features. Running bare `wrangler dev` behaves as
-production, and local tabs all come from 127.0.0.1, so the fifth tab is turned away. The in-browser `?debug` overlay,
+production, and local tabs all come from 127.0.0.1, so the ninth tab is turned away. The in-browser `?debug` overlay,
 `?lag=` simulator and `window.__stroids` stay on in production: they only touch your own tab.
 
 **What it costs** (Workers Paid, prices as of 2026-12-23; the research is on

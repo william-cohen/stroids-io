@@ -32,7 +32,7 @@ export interface Env {
     MAX_CONNECTIONS_PER_IP?: string | number;
 }
 
-export const DEFAULT_MAX_CONNECTIONS_PER_IP = 4;
+export const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
 
 /** An input may be stamped at most this many ticks ahead (2 s); further ahead it is dropped. */
 export const MAX_INPUT_LEAD = 60;

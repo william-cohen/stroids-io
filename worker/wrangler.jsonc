@@ -21,7 +21,7 @@
   // ENV=production turns the dev-only server features off and the per-IP connection cap on.
   // Socket limits (ms): no Hello within HELLO_TIMEOUT_MS, or no input for IDLE_TIMEOUT_MS, and the socket closes.
   // MAX_CONNECTIONS_PER_IP: sockets open at once from one CF-Connecting-IP (production only).
-  "vars": { "ENV": "production", "MAX_CONNECTIONS_PER_IP": 4, "HELLO_TIMEOUT_MS": 5000, "IDLE_TIMEOUT_MS": 60000 },
+  "vars": { "ENV": "production", "MAX_CONNECTIONS_PER_IP": 8, "HELLO_TIMEOUT_MS": 5000, "IDLE_TIMEOUT_MS": 60000 },
   // SQLite-backed Durable Object, chosen once: a class can't change its storage backend after its first deploy.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["World"] }],
   "workers_dev": true,
