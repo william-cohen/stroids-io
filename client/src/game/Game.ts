@@ -76,7 +76,8 @@ class Game {
         const explosions = new Set<Explosion>();
         /** Our own death as drawn: its explosion and the respawn tick it waits for, to tell a respawn from a death undone. */
         let ownDeath: { boom: Explosion; respawnTick: number } | undefined;
-        let wasAlive = true;
+        /** Whether our ship was alive last frame; undefined until a session's first frame. */
+        let wasAlive: boolean | undefined;
         let frameErrors = 0;
         const debug = QUERY.has('debug') ? new DebugOverlay() : undefined;
 
@@ -111,7 +112,7 @@ class Game {
             lastSnapshotAt = performance.now(); // the watchdog also covers a Welcome that never comes
             clearEnemies();
             session = new Session((seq, tick, bits) => c.send(encodeInput(seq, tick, bits)));
-            wasAlive = true;
+            wasAlive = undefined;
             ownDeath = undefined;
             ui?.clearDeath();
             for (const e of explosions) e.destroy();
@@ -198,7 +199,10 @@ class Game {
         /** Our death and respawn as predicted, and other ships' deaths once they are drawn at that tick. */
         function drawLife(now: number): void {
             const state = session.predictor.state;
-            if (wasAlive && !pose.alive) {
+            if (wasAlive === undefined) {
+                // A new session (say, a reconnect while dead): show where we are, but don't replay the explosion.
+                if (!pose.alive) ui.notifyOfDeath();
+            } else if (wasAlive && !pose.alive) {
                 const boom = new Explosion(camera, pose.x, pose.y, 0);
                 explosions.add(boom);
                 ownDeath = { boom, respawnTick: state.respawnTick };

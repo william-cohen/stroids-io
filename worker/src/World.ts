@@ -380,6 +380,8 @@ export class World {
 
     private leave(ws: WebSocket): void {
         this.devSpawn.delete(ws);
+        const p = this.players.get(ws);
+        if (p) this.lives.forget(p);
         this.players.delete(ws);
         if (this.players.size === 0) this.stopLoop();
     }

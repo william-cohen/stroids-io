@@ -89,8 +89,8 @@ export class Session {
         if (!snap || snap.leaderId === 0) return undefined;
         const you = this.welcome?.you;
         // Our own score is predicted, so if we lead show that rather than the server's older count.
-        const ours = snap.leaderId === you && this.predictor.state.alive;
-        const score = ours ? this.predictor.state.score : snap.leaderScore;
+        // (0 once we're predicted dead, rather than the server's last count from before.)
+        const score = snap.leaderId === you ? this.predictor.state.score : snap.leaderScore;
         const name = this.leaderNames.get(snap.leaderId) ?? '';
         return { id: snap.leaderId, name, score };
     }

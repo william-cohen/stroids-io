@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RESPAWN_TICKS, TICK_MS } from '@stroids/shared';
+import { MsgType, RESPAWN_TICKS, TICK_MS, decodeLeader, encodeHello, messageType } from '@stroids/shared';
 import { startSim, type NetOptions } from './netsim';
 import { MAX_CATCH_UP } from '../src/World';
 
@@ -160,5 +160,24 @@ describe('the stall rule', () => {
         expect(after.ticksRun - before.ticksRun).toBeLessThanOrEqual(MAX_CATCH_UP + 2);
         expect(after.graceGiven - before.graceGiven).toBe(after.deaths > before.deaths ? 0 : 1);
         expect(after.tick).toBe(Math.floor((Date.now() - (sim.world as unknown as { epochMs: number }).epochMs) / TICK_MS));
+    });
+});
+
+describe('the leader leaving', () => {
+    it('a tab joining after the leader left is not told the departed player leads', async () => {
+        const sim = await startSim({ asteroids: 0 });
+        const a = sim.join({ lagMs: 0, jitterMs: 0 });
+        await sim.run(1000); // a scores and leads
+        const aId = a.session.welcome!.you;
+        expect(a.session.latest!.leaderId).toBe(aId);
+        const world = sim.world as unknown as {
+            webSocketClose(ws: unknown, code: number): void;
+            webSocketMessage(ws: unknown, m: ArrayBuffer): void;
+        };
+        world.webSocketClose(a.ws, 1000); // the loop stops with nobody left
+        const sent: ArrayBuffer[] = [];
+        world.webSocketMessage({ send: (m: ArrayBuffer) => sent.push(m), close() {}, readyState: 1 }, encodeHello('b'));
+        const leaders = sent.filter((m) => messageType(m) === MsgType.Leader).map((m) => decodeLeader(m)!);
+        expect(leaders[0]).toEqual({ id: 0, name: '' });
     });
 });

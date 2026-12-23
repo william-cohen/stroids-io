@@ -105,6 +105,16 @@ export class Lives<P extends Mortal> {
         }
     }
 
+    /**
+     * A player left. If they led, nobody does until the next tick picks again (which tells
+     * everyone), so a Welcome in between never names someone who is gone.
+     */
+    forget(p: P): void {
+        if (this.leader === p) this.leader = undefined;
+        const i = this.died.indexOf(p);
+        if (i >= 0) this.died.splice(i, 1);
+    }
+
     /** The Leader message for who leads now: sent on every change, and after each Welcome. */
     leaderMessage(): ArrayBuffer {
         return encodeLeader(this.leader?.id ?? 0, this.leader?.name ?? '');
