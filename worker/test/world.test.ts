@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { TestHarness } from 'wrangler';
 import {
@@ -40,6 +41,17 @@ async function until(check: () => Promise<boolean>, ms = 5000): Promise<void> {
     }
 }
 
+/**
+ * The close code a kicked client sees. The close frame arrives at once, but under the
+ * local runtime the closing handshake doesn't always finish (always for a close from
+ * alarm(); for a flooder whose reply is queued behind its own frames), and then Node
+ * fires 'close' only after its own 10 s closing timeout. So wait that long for the code;
+ * callers check promptness on the server side.
+ */
+async function closeCode(c: TestClient): Promise<number> {
+    return (await c.until(() => c.closed, 15_000)).code;
+}
+
 /** Replay the server's rule locally: each tick applies its own input, or repeats the last. */
 function replay(from: Snapshot, to: number, inputs: Map<number, number>, lastBits = 0) {
     const s = copyShip(from.you, createShip(0, 0));
@@ -51,9 +63,13 @@ function replay(from: Snapshot, to: number, inputs: Map<number, number>, lastBit
 }
 
 describe('the Worker', () => {
-    it('answers 426 to a plain GET /ws and 404 elsewhere', async () => {
+    it('answers 426 to a plain GET /ws; other paths are static assets', async () => {
         expect((await server.fetch('/ws')).status).toBe(426);
-        expect((await server.fetch('/nope')).status).toBe(404);
+        // With a client build the SPA serves index.html for any path; without one, 404.
+        const built = existsSync(new URL('../../client/dist/index.html', import.meta.url));
+        const res = await server.fetch('/nope');
+        expect(res.status).toBe(built ? 200 : 404);
+        if (built) expect(res.headers.get('content-type')).toContain('text/html');
     });
 });
 
@@ -143,14 +159,16 @@ describe('World', () => {
         expect(c.closed).toBeUndefined();
     });
 
-    it('closes a flooding socket with 1008 and keeps serving a good player', async () => {
+    it('closes a flooding socket with 1008 and keeps serving a good player', { timeout: 20_000 }, async () => {
         const good = await join('good');
         const flood = await join('flood');
         const s0 = await good.snapshotAt(0);
+        const kicked0 = (await stats()).kicked;
         for (let i = 0; i < 5000; i++) flood.input(s0.tick + 2 + (i % 50), 0);
-        expect((await flood.until(() => flood.closed)).code).toBe(1008);
-        const st = await stats();
-        expect(st.players).toBe(1);
+        // Promptly: the server drops the flooder within a second.
+        await until(async () => (await stats()).kicked > kicked0, 1000);
+        expect((await stats()).players).toBe(1);
+        expect(await closeCode(flood)).toBe(1008);
         const later = await good.snapshotAt(s0.tick + 30);
         expect(later.others).toEqual([]);
     });
@@ -177,11 +195,7 @@ describe('World', () => {
         }
         expect(Date.now() - t0).toBeGreaterThanOrEqual(TEST_HELLO_TIMEOUT_MS - 100);
         await c.until(() => c.ws.readyState >= 2, 500);
-        // The close frame arrives on time, but under the local runtime a close sent from
-        // alarm() never completes its handshake, so Node fires 'close' only after its own
-        // 10 s closing timeout. The code still says why.
-        const closed = await c.until(() => c.closed, 15_000);
-        expect(closed.code).toBe(1008);
+        expect(await closeCode(c)).toBe(1008);
     });
 
     it('frees the slot of a player who sends no input', async () => {
