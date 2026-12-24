@@ -32,8 +32,12 @@ function rng(seed: number): () => number {
     };
 }
 
-/** One direction of a link: delay lag/2 ± jitter/2, never reordering, and held back during any stall. */
-function link(opts: NetOptions, random: () => number, stalls?: Stalls) {
+/**
+ * One direction of a link: delay lag/2 ± jitter/2, never reordering, and held back during any stall.
+ * A message sent `aside` (Died, Leader: the rare ones) draws its jitter from `asideRandom`, so
+ * adding such messages doesn't shift the draws for snapshots: a seed stays the same network.
+ */
+function link(opts: NetOptions, random: () => number, stalls?: Stalls, asideRandom = random) {
     let last = 0;
     const t0 = Date.now();
     const range = ([lo, hi]: [number, number]) => lo + random() * (hi - lo);
@@ -46,10 +50,11 @@ function link(opts: NetOptions, random: () => number, stalls?: Stalls) {
         else stallEnd = stallStart + range(stalls!.forMs);
     };
     if (stalls) schedule(t0);
-    return (deliver: () => void) => {
+    return (deliver: () => void, aside = false) => {
         const now = Date.now();
         while (now >= stallEnd) schedule(stallEnd);
-        last = Math.max(last, now + Math.max(0, opts.lagMs / 2 + (random() - 0.5) * opts.jitterMs));
+        const r = aside ? asideRandom() : random();
+        last = Math.max(last, now + Math.max(0, opts.lagMs / 2 + (r - 0.5) * opts.jitterMs));
         if (now >= stallStart) last = Math.max(last, stallEnd);
         setTimeout(deliver, last - now);
     };
@@ -108,7 +113,7 @@ export async function startSim(simOpts: { asteroids?: number } = {}) {
     function join(opts: NetOptions): SimClient {
         const random = rng(opts.seed ?? 1);
         const up = link(opts, random);
-        const down = link(opts, random, opts.stalls);
+        const down = link(opts, random, opts.stalls, rng((opts.seed ?? 1) ^ 0x9e3779b9));
         const c: SimClient = {
             session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
         };
@@ -126,7 +131,7 @@ export async function startSim(simOpts: { asteroids?: number } = {}) {
                         c.session.onSnapshot(decodeSnapshot(copy)!, Date.now());
                         c.errors.push(c.session.predictor.lastError);
                     }
-                });
+                }, messageType(copy) === MsgType.Died || messageType(copy) === MsgType.Leader);
             },
             close() {},
             readyState: 1,

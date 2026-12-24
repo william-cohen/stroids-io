@@ -82,13 +82,18 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
             const bs = players.get(b.ws)!.ship;
             sim.place(a, Math.min(9900, bs.x + 300), bs.y);
         }, 500);
-        const seen: Array<{ tick: number; interp: number; drawnAlive: boolean | undefined }> = [];
+        const seen: Array<{ tick: number; interp: number; drawnAlive: boolean | undefined; gap: number }> = [];
+        let drawnBefore: { x: number; y: number } | undefined;
         const sampler = setInterval(() => {
             const interp = a.session.clock.interpTick(Date.now());
             a.session.interp.update(interp);
             a.session.takeDeaths(interp, (d) => {
-                if (d.id === bId) seen.push({ tick: d.tick, interp, drawnAlive: undefined });
+                // How far the explosion is from where B was drawn the frame before.
+                const gap = drawnBefore ? Math.hypot(drawnBefore.x - d.x, drawnBefore.y - d.y) : NaN;
+                if (d.id === bId) seen.push({ tick: d.tick, interp, drawnAlive: undefined, gap });
             });
+            const pose = a.session.interp.get(bId)?.pose;
+            drawnBefore = pose?.alive ? { x: pose.x, y: pose.y } : undefined;
             // One frame after the death plays, B is drawn dead.
             const last = seen[seen.length - 1];
             if (last && last.drawnAlive === undefined && interp > last.tick) last.drawnAlive = a.session.interp.get(bId)?.pose.alive;
@@ -105,7 +110,10 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
             expect(s.interp - s.tick).toBeGreaterThanOrEqual(0);
             expect(s.interp - s.tick).toBeLessThan(1);
             if (s.drawnAlive !== undefined) expect(s.drawnAlive).toBe(false);
+            // Where B was drawn: within one frame's flight (at most ~17 units a tick, frames half a tick apart).
+            if (!Number.isNaN(s.gap)) expect(s.gap).toBeLessThan(17.2);
         }
+        console.log(JSON.stringify({ deathsSeen: seen.length, gaps: seen.map((s) => +s.gap.toFixed(2)) }));
     }, 30_000);
 
     it('both tabs agree on the leader, by id and name; nobody leads at the start', async () => {
