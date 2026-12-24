@@ -14,12 +14,10 @@
   "dependencies": {
     "@stroids/shared": "*",
     "is-mobile": "2.0.0",
-    "pixi-viewport": "3.18.3",
-    "pixi.js": "4.8.6",
-    "url": "^0.11.4"
+    "pixi-viewport": "6.0.3",
+    "pixi.js": "8.24.0"
   },
   "devDependencies": {
-    "@types/pixi.js": "4.8.6",
     "vite": "^8.4.5"
   }
 }

@@ -1,15 +1,15 @@
-import * as PIXI from 'pixi.js';
+import { Graphics, type Container } from 'pixi.js';
 
 const LIFE_MS = 900;
 const SHARDS = 10;
 
 /** A ship blowing up: a ring and shards flying out, fading over LIFE_MS. Only for looks. */
 class Explosion {
-    private readonly g = new PIXI.Graphics();
+    private readonly g = new Graphics();
     private age = 0;
     private readonly dirs: number[] = [];
 
-    constructor(private readonly container: PIXI.Container, x: number, y: number, seed: number) {
+    constructor(private readonly container: Container, x: number, y: number, seed: number) {
         this.g.x = x;
         this.g.y = y;
         for (let i = 0; i < SHARDS; i++) this.dirs.push(((i + ((seed * 0.618) % 1)) / SHARDS) * Math.PI * 2);
@@ -39,15 +39,14 @@ class Explosion {
         const r = 10 + 70 * Math.sqrt(u);
         const g = this.g;
         g.clear();
-        g.lineStyle(3, 0xffaa33, fade);
-        g.drawCircle(0, 0, r);
-        g.lineStyle(2, 0xffffff, fade);
+        g.circle(0, 0, r).stroke({ width: 3, color: 0xffaa33, alpha: fade });
         for (const a of this.dirs) {
             const c = Math.cos(a);
             const s = Math.sin(a);
             g.moveTo(c * r * 0.7, s * r * 0.7);
             g.lineTo(c * (r * 0.7 + 12), s * (r * 0.7 + 12));
         }
+        g.stroke({ width: 2, color: 0xffffff, alpha: fade });
     }
 }
 

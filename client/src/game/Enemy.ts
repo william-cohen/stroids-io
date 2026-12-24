@@ -1,9 +1,10 @@
-import * as PIXI from 'pixi.js';
+import { Text, TextStyle, type Spritesheet } from 'pixi.js';
+import type { Viewport } from 'pixi-viewport';
 import type { Track } from '../interp/Interpolator';
 import { makeShipSprite, poseShipSprite, shieldAlpha } from './shipSprite';
 import { FONT, SIZE } from './font';
 
-const NAME_STYLE = new PIXI.TextStyle({ fontFamily: FONT, fontSize: SIZE.enemy, fill: 'white', align: 'center' });
+const NAME_STYLE = new TextStyle({ fontFamily: FONT, fontSize: SIZE.enemy, fill: 'white', align: 'center' });
 /** The name floats this far below the ship's centre. */
 const NAME_OFFSET = 34;
 
@@ -12,11 +13,12 @@ const NAME_OFFSET = 34;
  * track. Where the ship is and whether it still exists is the Interpolator's call.
  */
 class Enemy {
-    private readonly sprite = makeShipSprite();
-    private readonly label: PIXI.Text;
+    private readonly sprite;
+    private readonly label: Text;
 
-    constructor(readonly track: Track) {
-        this.label = new PIXI.Text(track.name, NAME_STYLE);
+    constructor(readonly track: Track, sheet: Spritesheet) {
+        this.sprite = makeShipSprite(sheet);
+        this.label = new Text({ text: track.name, style: NAME_STYLE });
         this.label.anchor.set(0.5, 0);
         this.sprite.visible = this.label.visible = false;
     }

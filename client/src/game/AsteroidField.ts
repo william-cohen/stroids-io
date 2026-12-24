@@ -1,4 +1,4 @@
-import * as PIXI from 'pixi.js';
+import { Sprite, type Container, type Spritesheet } from 'pixi.js';
 import { MAX_NEAR_RADIUS, asteroidsNear, makeField, makeNearIndex } from '@stroids/shared';
 
 const TEXTURES = ['rock1.png', 'rock2.png', 'rock3.png'];
@@ -20,14 +20,14 @@ class AsteroidField {
     private readonly field;
     /** This drawing code's own index, so it never fights prediction or the server over the cells. */
     private readonly near;
-    private readonly sprites: Array<PIXI.Sprite | undefined>;
+    private readonly sprites: Array<Sprite | undefined>;
     /** Whether each rock was drawn last frame / is drawn this frame. */
     private shown: Uint8Array;
     private seen: Uint8Array;
     private tick = 0;
 
     /** `seed` is the world's, from the server's Welcome. */
-    constructor(private readonly container: PIXI.Container, readonly seed: number) {
+    constructor(private readonly container: Container, private readonly sheet: Spritesheet, readonly seed: number) {
         this.field = makeField(seed);
         this.near = makeNearIndex(this.field);
         this.sprites = new Array(this.field.count);
@@ -60,8 +60,7 @@ class AsteroidField {
         let sprite = this.sprites[i];
         if (!sprite) {
             // Size class and so art come from the index, as in the 2019 server.
-            const textures = PIXI.loader.resources['assets/spritesheet.json'].textures!;
-            sprite = new PIXI.Sprite(textures[TEXTURES[i % 3]]);
+            sprite = new Sprite(this.sheet.textures[TEXTURES[i % 3]]);
             sprite.anchor.set(0.5);
             this.container.addChild(sprite);
             this.sprites[i] = sprite;

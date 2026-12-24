@@ -1,14 +1,20 @@
+import type { Spritesheet } from 'pixi.js';
+import type { Viewport } from 'pixi-viewport';
 import type { Pose } from '../predict/Predictor';
 import { makeShipSprite, poseShipSprite, shieldAlpha } from './shipSprite';
 
 /** The local ship's sprite. Where it is comes from the Predictor; this only draws it. */
 class Player {
-    private readonly sprite = makeShipSprite();
+    private readonly sprite;
     private x = 0;
     private y = 0;
     /** Movement since the last frame, for the star parallax. */
     private dx = 0;
     private dy = 0;
+
+    constructor(sheet: Spritesheet) {
+        this.sprite = makeShipSprite(sheet);
+    }
 
     draw(pose: Pose): void {
         this.dx = pose.x - this.x;

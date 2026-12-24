@@ -1,6 +1,7 @@
-import * as PIXI from 'pixi.js';
-import { Application, Graphics, loader } from 'pixi.js';
-import Viewport from 'pixi-viewport';
+import { Application, Assets, Container, Graphics, UPDATE_PRIORITY, type Spritesheet } from 'pixi.js';
+import { Viewport } from 'pixi-viewport';
+// Pointer events (touch buttons, the camera) are the only browser extension this game needs.
+import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
     GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
@@ -33,37 +34,44 @@ const LAG = lagFromQuery(location.search);
 /** No snapshot for this long and the socket is presumed dead: reconnect. */
 const SILENCE_MS = 3000;
 
+/** Start the game: make the renderer, load the sprites, connect. */
+export default async function startGame(username: string): Promise<void> {
+    const app = new Application();
+    await app.init({
+        width: CANVAS_WIDTH,
+        height: CANVAS_HEIGHT,
+        preference: 'webgl',
+        antialias: false,
+        background: 0x000000,
+        // Crisp on phones: one canvas pixel per device pixel (capped at 2), CSS size unchanged.
+        resolution: Math.min(window.devicePixelRatio || 1, 2),
+        autoDensity: true,
+        // Skip the accessibility, DOM and filter extensions Pixi loads by default: about 10 kB unused.
+        skipExtensionImports: true,
+    });
+    const sheet: Spritesheet = await Assets.load('assets/spritesheet.json');
+    new Game(app, sheet, username);
+}
+
 class Game {
-    constructor(username: string) {
-        const app = new Application({
-            width: CANVAS_WIDTH,
-            height: CANVAS_HEIGHT,
-            antialias: false,
-            transparent: false,
-            // Crisp on phones: one canvas pixel per device pixel (capped at 2), CSS size unchanged.
-            resolution: Math.min(window.devicePixelRatio || 1, 2),
-            autoResize: true,
-        });
-        const camera = new Viewport({
+    constructor(app: Application, sheet: Spritesheet, username: string) {
+        const viewport = () => new Viewport({
             screenWidth: CANVAS_WIDTH,
             screenHeight: CANVAS_HEIGHT,
             worldWidth: GAME_SIZE,
             worldHeight: GAME_SIZE,
+            events: app.renderer.events,
         });
-        const gui = new Viewport({
-            screenWidth: CANVAS_WIDTH,
-            screenHeight: CANVAS_HEIGHT,
-            worldWidth: GAME_SIZE,
-            worldHeight: GAME_SIZE,
-        });
-        document.body.appendChild(app.view);
+        const camera = viewport();
+        const gui = viewport();
+        document.body.appendChild(app.canvas);
         app.stage.addChild(camera);
         app.stage.addChild(gui);
         camera.drag().pinch().wheel().decelerate();
 
         const graphics = new Graphics();
         // Rocks under the ships: their sprites are made lazily, so give them their own layer.
-        const rockLayer = new PIXI.Container();
+        const rockLayer = new Container();
         let conn: Connection | undefined;
         // Every failed reconnect waits longer (1 s up to 30 s); a Welcome starts it over.
         const backoff = new Backoff();
@@ -135,7 +143,7 @@ class Game {
                     // The field is a pure function of the world's seed and the tick: build it once per world.
                     if (asteroids?.seed !== welcome.seed) {
                         asteroids?.destroy();
-                        asteroids = new AsteroidField(rockLayer, welcome.seed);
+                        asteroids = new AsteroidField(rockLayer, sheet, welcome.seed);
                     }
                     lastSnapshotAt = performance.now();
                 } else if (type === MsgType.Snapshot) {
@@ -190,7 +198,7 @@ class Game {
             for (const track of present) {
                 let e = enemies.get(track);
                 if (!e) {
-                    e = new Enemy(track);
+                    e = new Enemy(track, sheet);
                     e.insertInto(camera);
                     enemies.set(track, e);
                 }
@@ -245,7 +253,7 @@ class Game {
                     asteroids?.update(session.clock.currentTick(), camera);
                 }
             } catch (err) {
-                // One bad frame must not stop the ticker (Pixi 4 stops on a throw).
+                // One bad frame must not stop the game.
                 if (frameErrors++ < 5) console.error('frame failed', err);
             }
             for (const e of explosions) if (!e.update(dt)) explosions.delete(e);
@@ -257,13 +265,9 @@ class Game {
 
             for (const star of stars) star.update();
             graphics.clear();
-            graphics.lineStyle(2, 0xffffff, 1);
-            graphics.drawRect(0, 0, GAME_SIZE, GAME_SIZE);
-            graphics.endFill();
-            graphics.beginFill(0xffffff);
-            graphics.lineStyle(0, 0x0, 0);
+            graphics.rect(0, 0, GAME_SIZE, GAME_SIZE).stroke({ width: 2, color: 0xffffff });
             for (const star of stars) star.draw(graphics);
-            graphics.endFill();
+            graphics.fill(0xffffff);
 
             updateStats(now);
         }
@@ -321,9 +325,9 @@ class Game {
                 controls = new KeyboardControls();
             }
 
-            player = new Player();
+            player = new Player(sheet);
             player.insertInto(camera);
-            howto = makeHowto({ canvas: app.view, mobile: IS_MOBILE });
+            howto = makeHowto({ canvas: app.canvas, mobile: IS_MOBILE });
 
             Star.setMaxBounds(GAME_SIZE, GAME_SIZE);
             Star.setScreenBounds(1000, 1000);
@@ -334,7 +338,7 @@ class Game {
             }
 
             // Before the renderer, in the same animation frame, so input shows on the next paint.
-            app.ticker.add(frame, undefined, PIXI.UPDATE_PRIORITY.HIGH);
+            app.ticker.add(frame, undefined, UPDATE_PRIORITY.HIGH);
             connect();
 
             (window as unknown as { __stroids: unknown }).__stroids = {
@@ -359,8 +363,6 @@ class Game {
             };
         }
 
-        loader.add('assets/spritesheet.json').load(setup);
+        setup();
     }
 }
-
-export default Game;
