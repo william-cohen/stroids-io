@@ -269,7 +269,7 @@ describe('the stall rule', () => {
         // One rock, from the fixed world seed, so where it will be is known. The ship sits on the
         // rock's path where the rock is 20 ticks into the last MAX_CATCH_UP ticks of a 2 s stall:
         // clear of it when the stall begins and on the first stepped tick, touching it later.
-        const sim = await startSim({ asteroids: 1 });
+        const sim = await startSim({ asteroids: 1, seed: DEFAULT_WORLD_SEED });
         const c = sim.join({ lagMs: 0, jitterMs: 0 });
         // Past the spawn shield: it ends SHIELD_LINGER_TICKS after the first thrust.
         c.bits = INPUT_THRUST;
@@ -385,10 +385,13 @@ describe('a stalled world, with real clients over the network', () => {
 
     /**
      * Asteroid fields (World seeds) on which a client predicted a death after a stall that the
-     * server never ran (#58). The snapshot at the stall's end showed one input in time (lead 1),
-     * which cleared the hold; the server then dropped the next inputs as late without saying so
-     * (no lead, and the ack stuck), and until four such snapshots in a row held deaths again
-     * the client predicted a death from inputs the server wasn't applying.
+     * server never ran (#58). The server runs its catch-up ticks dropping the clients' queued inputs
+     * as stall-late, without a lead or a count, and the client's hold let go too early, twice over:
+     * the first snapshot after the stall (a stale one, the head of a backlog) showed a lead and
+     * cleared the silence while the client's clock was 36 ticks past it; and after one snapshot
+     * showed a lead, the next few said nothing and the ack stood still, which is fewer than the
+     * four leadless snapshots in a row that held deaths again. See Session.snapshotStale and
+     * Session.ackTrailsSent. Each seed failed before them and passes now.
      */
     it.each([
         [1000, 1444344041], [1000, 1957966034], [1000, 3711502885], [1000, 3872769170],
