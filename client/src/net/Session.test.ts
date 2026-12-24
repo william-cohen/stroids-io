@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, asteroidAt, createShip, makeField, makeNearIndex, shipHitsAsteroid,
+    ASTEROID_SEED, asteroidAt, copyShip, createShip, makeField, makeNearIndex, shipHitsAsteroid,
     type Point, type ShipState, type Snapshot,
 } from '@stroids/shared';
 import { Session } from './Session';
@@ -46,5 +46,35 @@ describe('Session: holding predicted deaths', () => {
         const s = run(-2);
         expect(s.predictor.predictedDeaths).toEqual([]);
         expect(s.predictor.state.alive).toBe(true); // flying through, until the server says
+    });
+});
+
+describe('Session: other ships\' deaths', () => {
+    it('a death waits for the snapshot that has the ship dead, so it never plays over a ship drawn alive', () => {
+        const s = new Session(() => {}, 0);
+        s.onWelcome({ you: 1, tick: 100, epochMs: 0, seed: ASTEROID_SEED }, 0, 0);
+        s.onEnter({ id: 2, name: 'b' });
+        const b = createShip(5000, 5000);
+        const snap = (tick: number, ship: ShipState): Snapshot => ({
+            tick, ackSeq: 0, inputLead: 1, leaderId: 0, leaderScore: 0, you: createShip(0, 0), others: [{ id: 2, ship }],
+        });
+        s.onSnapshot(snap(100, b), 0);
+        s.onDied({ id: 2, tick: 105, x: 5000, y: 5000 });
+        const played: number[] = [];
+        s.interp.update(106); // the buffer ran dry at 100: B is held there, alive
+        s.takeDeaths(106, (d) => played.push(d.tick));
+        expect(played).toEqual([]);
+        const dead = copyShip(b, createShip(0, 0));
+        dead.alive = false;
+        dead.respawnTick = 105 + 90;
+        s.onSnapshot(snap(106, dead), 0);
+        s.takeDeaths(106.5, (d) => played.push(d.tick));
+        expect(played).toEqual([105]);
+        // And it never waits more than a second.
+        s.onDied({ id: 2, tick: 300, x: 0, y: 0 });
+        s.takeDeaths(329, (d) => played.push(d.tick));
+        expect(played).toEqual([105]);
+        s.takeDeaths(330, (d) => played.push(d.tick));
+        expect(played).toEqual([105, 300]);
     });
 });

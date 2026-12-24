@@ -82,21 +82,29 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
             const bs = players.get(b.ws)!.ship;
             sim.place(a, Math.min(9900, bs.x + 300), bs.y);
         }, 500);
-        const seen: Array<{ tick: number; interp: number; drawnAlive: boolean | undefined; gap: number }> = [];
+        const seen: Array<{ tick: number; interp: number; drawnAlive: boolean | undefined; gap: number; withSnapshot: boolean }> = [];
         let drawnBefore: { x: number; y: number } | undefined;
+        let newestBefore = -1;
         const sampler = setInterval(() => {
             const interp = a.session.clock.interpTick(Date.now());
             a.session.interp.update(interp);
+            const newest = a.session.interp.get(bId)?.newestTick ?? -1;
             a.session.takeDeaths(interp, (d) => {
+                const withSnapshot = newestBefore < d.tick && newest >= d.tick;
                 // How far the explosion is from where B was drawn the frame before.
                 const gap = drawnBefore ? Math.hypot(drawnBefore.x - d.x, drawnBefore.y - d.y) : NaN;
-                if (d.id === bId) seen.push({ tick: d.tick, interp, drawnAlive: undefined, gap });
+                if (d.id === bId) seen.push({ tick: d.tick, interp, drawnAlive: undefined, gap, withSnapshot });
             });
-            const pose = a.session.interp.get(bId)?.pose;
-            drawnBefore = pose?.alive ? { x: pose.x, y: pose.y } : undefined;
+            newestBefore = newest;
+            const tr = a.session.interp.get(bId);
+            drawnBefore = tr?.drawn && tr.pose.alive ? { x: tr.pose.x, y: tr.pose.y } : undefined;
             // One frame after the death plays, B is drawn dead.
             const last = seen[seen.length - 1];
-            if (last && last.drawnAlive === undefined && interp > last.tick) last.drawnAlive = a.session.interp.get(bId)?.pose.alive;
+            if (last && last.drawnAlive === undefined && interp > last.tick) {
+                // Only a drawn track has a pose: B may have just come back into view.
+                const track = a.session.interp.get(bId);
+                if (track?.drawn) last.drawnAlive = track.pose.alive;
+            }
         }, 1000 / 60);
         await sim.run(120_000);
         clearInterval(follow);
@@ -106,14 +114,15 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
         expect(seen.length).toBeGreaterThan(0);
         for (const s of seen) {
             expect(bDeaths).toContain(s.tick);
-            // Played on the first frame whose draw time reached the death tick.
+            // Played on the first frame whose draw time reached the death tick, or, if the
+            // snapshot with B dead wasn't in yet (the buffer ran dry), on the frame it came.
             expect(s.interp - s.tick).toBeGreaterThanOrEqual(0);
-            expect(s.interp - s.tick).toBeLessThan(1);
+            if (!s.withSnapshot) expect(s.interp - s.tick).toBeLessThan(1);
             if (s.drawnAlive !== undefined) expect(s.drawnAlive).toBe(false);
             // Where B was drawn: within one frame's flight (at most ~17 units a tick, frames half a tick apart).
             if (!Number.isNaN(s.gap)) expect(s.gap).toBeLessThan(17.2);
         }
-        console.log(JSON.stringify({ deathsSeen: seen.length, gaps: seen.map((s) => +s.gap.toFixed(2)) }));
+        console.log(JSON.stringify({ deathsSeen: seen.length, gaps: seen.map((s) => +s.gap.toFixed(2)), waited: seen.filter((s) => s.withSnapshot && s.interp - s.tick >= 1).length }));
     }, 30_000);
 
     it('both tabs agree on the leader, by id and name; nobody leads at the start', async () => {

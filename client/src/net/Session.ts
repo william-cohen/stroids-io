@@ -17,6 +17,8 @@ export const SILENT_MS = 250;
 /** This many snapshots in a row (about 270 ms) saying none of our inputs came: held too. */
 export const NO_LEAD_RUN = 4;
 const SNAPSHOT_MS = SNAPSHOT_EVERY * TICK_MS;
+/** Longest an other ship's death waits for the snapshot that has it dead (1 s). */
+const DEATH_WAIT_TICKS = 30;
 
 /**
  * One connection's netcode, without the socket or the screen: the server clock, the
@@ -101,9 +103,20 @@ export class Session {
         }
     }
 
-    /** Call `visit` for each other ship's death the interp tick has now reached, once each. */
+    /**
+     * Call `visit` for each other ship's death the interp tick has now reached, once each.
+     * Died can come before the snapshot that has the ship dead; until that is in the ship's
+     * track, drawing past its newest snapshot holds it alive there, so the death waits for
+     * it (at most DEATH_WAIT_TICKS), and the explosion never plays over a ship still drawn.
+     */
     takeDeaths(interpTick: number, visit: (d: Died) => void): void {
-        while (this.pendingDeaths.length && this.pendingDeaths[0].tick <= interpTick) visit(this.pendingDeaths.shift()!);
+        while (this.pendingDeaths.length) {
+            const d = this.pendingDeaths[0];
+            if (d.tick > interpTick) return;
+            const track = this.interp.get(d.id);
+            if (track && track.newestTick < d.tick && interpTick < d.tick + DEATH_WAIT_TICKS) return;
+            visit(this.pendingDeaths.shift()!);
+        }
     }
 
     /** The leader's name, id and score as the HUD should show them, or undefined while nobody leads. */
