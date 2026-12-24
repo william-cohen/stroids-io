@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, GAME_SIZE, INPUT_RIGHT, INPUT_THRUST, LifeEvent, RESPAWN_TICKS, SHIP_RADIUS, SPAWN_CLEAR, SPAWN_SHIELD_TICKS, TICK_RATE, TORUS_SIZE,
+    ASTEROID_SEED, GAME_SIZE, INPUT_RIGHT, INPUT_THRUST, LifeEvent, RESPAWN_TICKS, SHIP_RADIUS, SHIELD_LINGER_TICKS, SPAWN_CLEAR, TICK_RATE, TORUS_SIZE,
     asteroidAt, copyShip, createShip, killShip, makeField, makeNearIndex, mulberry32, shipHitsAsteroid,
     spawnShip, stepPlayer, type Point,
 } from '../src';
@@ -151,6 +151,7 @@ describe('stepPlayer', () => {
         const index = makeNearIndex(field);
         const s = createShip(0, 0);
         spawnShip(s, index, 3, 1000);
+        s.shielded = false; // (a shielded ship scores nothing, below)
         for (let t = 1001; t <= 1000 + 2 * TICK_RATE; t++) stepPlayer(s, 0, t, index, 3);
         expect(s.alive).toBe(true);
         expect(s.score).toBe(20);
@@ -178,47 +179,59 @@ describe('stepPlayer', () => {
         expect(died).toBe(true);
     });
 
-    it('spawn protection: a fresh ship that sits still survives a rock, until 3 s or its first input', () => {
+    it('spawn protection: a fresh ship that sits still survives any rock, however long it waits', () => {
         const { index, s } = inPath(60); // a rock arrives ~60 ticks after tick 200
-        const p = copyShip(s, createShip(0, 0));
-        // Spawned at 190 (here, in the rock's path) and still: shielded the whole way through.
-        Object.assign(s, { shielded: true, respawnTick: 190 });
+        Object.assign(s, { shielded: true, shieldLinger: 0, respawnTick: 190 });
         let died = false;
-        for (let t = 200; t < 280; t++) died ||= stepPlayer(s, 0, t, index, 7) === LifeEvent.Died;
+        // Far past the old 3 s cap, with rocks passing through the ship the whole way.
+        for (let t = 200; t < 200 + 60 * TICK_RATE; t++) died ||= stepPlayer(s, 0, t, index, 7) === LifeEvent.Died;
         expect(died).toBe(false);
-        expect(s.shielded).toBe(true);
-        stepPlayer(s, 0, 280, index, 7);
-        expect(s.shielded).toBe(false); // 3 s after spawning (tick 280) it is gone at the latest
-        // The same ship that pressed a key first (turning on the spot) is no longer shielded, and dies.
-        Object.assign(p, { shielded: true, respawnTick: 190 });
-        expect(stepPlayer(p, INPUT_RIGHT, 200, index, 7)).toBe(LifeEvent.None);
-        expect(p.shielded).toBe(false);
-        died = false;
-        for (let t = 201; t < 280 && !died; t++) died = stepPlayer(p, 0, t, index, 7) === LifeEvent.Died;
-        expect(died).toBe(true);
-        // And one spawned long before the rock comes has lost it by then.
-        const { index: i3, s: q } = inPath(60);
-        Object.assign(q, { shielded: true, respawnTick: 200 - SPAWN_SHIELD_TICKS });
-        died = false;
-        for (let t = 200; t < 300 && !died; t++) died = stepPlayer(q, 0, t, i3, 7) === LifeEvent.Died;
-        expect(died).toBe(true);
+        expect(s).toMatchObject({ shielded: true, shieldLinger: 0, grace: false });
     });
 
-    it('a shield that runs out while a rock overlaps the ship hands over to grace, not death', () => {
+    it('the first input starts a 1 s linger: shielded on the input tick and the 29 after, gone on the 30th', () => {
         const { index, s } = inPath(60);
-        // The first tick the rock touches the still ship, and the shield running out the tick after.
+        Object.assign(s, { shielded: true, shieldLinger: 0, respawnTick: 190 });
+        for (let t = 200; t < 210; t++) stepPlayer(s, 0, t, index, 7);
+        expect(s.shielded).toBe(true);
+        stepPlayer(s, INPUT_RIGHT, 210, index, 7);
+        expect(s).toMatchObject({ shielded: true, shieldLinger: SHIELD_LINGER_TICKS });
+        // More input doesn't extend it; idle doesn't shorten it.
+        for (let t = 211; t < 210 + SHIELD_LINGER_TICKS; t++) {
+            stepPlayer(s, t % 2 ? INPUT_THRUST : 0, t, index, 7);
+            expect(s.shielded).toBe(true);
+        }
+        stepPlayer(s, INPUT_THRUST, 210 + SHIELD_LINGER_TICKS, index, 7);
+        expect(s).toMatchObject({ shielded: false, shieldLinger: 0 });
+    });
+
+    it('a rock on the ship during the linger kills nobody, and the hand-over to grace saves it after', () => {
+        const { index, s } = inPath(60);
         let h = 200;
         while (!shipHitsAsteroid(s, index, h)) h++;
-        expect(shipHitsAsteroid(s, index, h + 1)).toBe(true);
-        Object.assign(s, { shielded: true, respawnTick: h + 1 - SPAWN_SHIELD_TICKS });
+        // The first input comes so that the shield drops one tick into the rock.
+        const first = h + 1 - SHIELD_LINGER_TICKS;
+        Object.assign(s, { shielded: true, shieldLinger: 0, respawnTick: 190 });
         let died = false;
-        for (let t = 200; t <= h + 1; t++) died ||= stepPlayer(s, 0, t, index, 7) === LifeEvent.Died;
+        for (let t = 200; t <= h + 1; t++) died ||= stepPlayer(s, t === first ? INPUT_THRUST : 0, t, index, 7) === LifeEvent.Died;
         expect(died).toBe(false);
         expect(s).toMatchObject({ shielded: false, grace: true, alive: true });
-        // Grace lasts until the rock has passed, then the next rock is deadly as ever.
         for (let t = h + 2; shipHitsAsteroid(s, index, t - 1); t++) died ||= stepPlayer(s, 0, t, index, 7) === LifeEvent.Died;
         expect(died).toBe(false);
         expect(s.grace).toBe(false);
+    });
+
+    it('a shielded ship scores nothing, however long it sits; the score starts when the shield ends', () => {
+        const index = makeNearIndex(field);
+        const s = createShip(0, 0);
+        spawnShip(s, index, 3, 1000);
+        for (let t = 1001; t <= 1000 + 20 * TICK_RATE; t++) stepPlayer(s, 0, t, index, 3);
+        expect(s).toMatchObject({ alive: true, shielded: true, score: 0 });
+        const first = 1000 + 20 * TICK_RATE + 1;
+        for (let t = first; t < first + SHIELD_LINGER_TICKS; t++) stepPlayer(s, t === first ? INPUT_THRUST : 0, t, index, 3);
+        expect(s.score).toBe(0); // the linger is shielded too
+        for (let t = first + SHIELD_LINGER_TICKS; t < first + SHIELD_LINGER_TICKS + 30; t++) stepPlayer(s, 0, t, index, 3);
+        expect(s.score).toBe(10); // +1 every 3 ticks, paced by respawnTick
     });
 
     it('every spawn and respawn starts shielded; death clears it', () => {

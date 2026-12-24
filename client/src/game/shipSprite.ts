@@ -11,9 +11,14 @@ export function makeShipSprite(): PIXI.extras.AnimatedSprite {
     return sprite;
 }
 
-/** A protected (just spawned) ship blinks: half the time faint, half nearly solid. */
-export function shieldAlpha(shielded: boolean, nowMs: number): number {
-    return !shielded ? 1 : Math.floor(nowMs / 150) % 2 ? 0.25 : 0.75;
+/**
+ * A protected (just spawned) ship blinks: half the time faint, half nearly solid. Once the
+ * first input has come (`lingering`) it blinks more than twice as fast, so you can see the
+ * shield is about to end.
+ */
+export function shieldAlpha(shielded: boolean, nowMs: number, lingering = false): number {
+    if (!shielded) return 1;
+    return Math.floor(nowMs / (lingering ? 60 : 150)) % 2 ? 0.25 : 0.75;
 }
 
 /** Place a ship sprite. `angle` is in binary units (may be fractional). */

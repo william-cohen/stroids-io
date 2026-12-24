@@ -194,6 +194,7 @@ function blend(a: ShipState, b: ShipState, u: number, span: number, to: ShipStat
     to.score = a.score;
     to.grace = a.grace;
     to.shielded = a.shielded;
+    to.shieldLinger = a.shieldLinger;
 }
 
 function hermite(a: ShipState, b: ShipState, u: number, span: number, to: ShipState): void {

@@ -18,8 +18,11 @@ export const SHIP_RADIUS = 20;
 export const RESPAWN_TICKS = 3 * TICK_RATE;
 /** +1 point every this many ticks alive: 10 points a second, as in 2019. */
 export const SCORE_EVERY_TICKS = 3;
-/** Spawn protection lasts at most this long (3 s); the first input ends it sooner. */
-export const SPAWN_SHIELD_TICKS = 3 * TICK_RATE;
+/**
+ * Spawn protection lasts until the player's first input (however long that takes), then this
+ * many more ticks (1 s), so the first thrust can't be the fatal one.
+ */
+export const SHIELD_LINGER_TICKS = TICK_RATE;
 /** A spawn point has no asteroid within this distance on the tick it is used. */
 export const SPAWN_CLEAR = 200;
 /** Spawn points stay this far from the walls. */
@@ -72,6 +75,7 @@ export function spawnShip(s: ShipState, index: NearIndex, id: number, tick: numb
     s.score = 0;
     s.grace = false;
     s.shielded = true;
+    s.shieldLinger = 0;
 }
 
 /** Kill `s` on `tick`: it stays where it died, still, until `tick + RESPAWN_TICKS`. */
@@ -84,16 +88,19 @@ export function killShip(s: ShipState, tick: number): void {
     s.score = 0;
     s.grace = false;
     s.shielded = false;
+    s.shieldLinger = 0;
 }
 
 /**
  * One tick of one player: the server's rule and the predictor's. A dead ship ignores input
  * and respawns on its `respawnTick`. A live one flies (`stepShip`), then meets the asteroids
  * as they are at `tick`: touching one kills it, unless it has `grace`, which lasts until the
- * first tick it touches none, or is `shielded`: a fresh spawn, until its first input (this
- * tick's counts) or SPAWN_SHIELD_TICKS after spawning. The shield hands over to grace, so a
- * rock that drifted onto the ship while it was shielded doesn't kill it the tick the shield
- * drops. Surviving a tick scores.
+ * first tick it touches none, or is `shielded`: a fresh spawn, with no time limit until its
+ * first input (this tick's counts), then SHIELD_LINGER_TICKS more (the input's tick is the
+ * first of them, so the shield ends on tick first + SHIELD_LINGER_TICKS). The shield hands
+ * over to grace, so a rock that drifted onto the ship while it was shielded doesn't kill it
+ * the tick the shield drops. Surviving a tick scores, unless the ship is shielded: a ship
+ * can't collect points by sitting still (the server closes idle sockets after 60 s too).
  */
 export function stepPlayer(s: ShipState, bits: InputBits, tick: number, index: NearIndex, id: number): LifeEvent {
     if (!s.alive) {
@@ -101,9 +108,15 @@ export function stepPlayer(s: ShipState, bits: InputBits, tick: number, index: N
         spawnShip(s, index, id, tick);
         return LifeEvent.Respawned;
     }
-    if (s.shielded && ((bits & INPUT_MASK) !== 0 || tick >= s.respawnTick + SPAWN_SHIELD_TICKS)) {
-        s.shielded = false;
-        s.grace = true;
+    if (s.shielded) {
+        if (s.shieldLinger > 0) {
+            if (--s.shieldLinger === 0) {
+                s.shielded = false;
+                s.grace = true;
+            }
+        } else if ((bits & INPUT_MASK) !== 0) {
+            s.shieldLinger = SHIELD_LINGER_TICKS;
+        }
     }
     stepShip(s, bits);
     if (shipHitsAsteroid(s, index, tick)) {
@@ -114,6 +127,6 @@ export function stepPlayer(s: ShipState, bits: InputBits, tick: number, index: N
     } else {
         s.grace = false;
     }
-    if ((tick - s.respawnTick) % SCORE_EVERY_TICKS === 0) s.score++;
+    if (!s.shielded && (tick - s.respawnTick) % SCORE_EVERY_TICKS === 0) s.score++;
     return LifeEvent.None;
 }

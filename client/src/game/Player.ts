@@ -18,7 +18,7 @@ class Player {
         poseShipSprite(this.sprite, pose.x, pose.y, pose.angle, pose.thrusting);
         // Dead: hidden, but still where it died, so the camera (which follows it) waits there.
         this.sprite.visible = pose.alive;
-        this.sprite.alpha = shieldAlpha(pose.shielded, performance.now());
+        this.sprite.alpha = shieldAlpha(pose.shielded, performance.now(), pose.lingering === true);
     }
 
     /** Radians, as drawn (for the input latency probe). */

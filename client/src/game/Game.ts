@@ -349,7 +349,7 @@ class Game {
                 life: () => {
                     const { state, predictedDeaths, lifeMispredictions } = session.predictor;
                     return {
-                        alive: state.alive, shielded: state.shielded, score: state.score, respawnTick: state.respawnTick, x: state.x, y: state.y,
+                        alive: state.alive, shielded: state.shielded, shieldLinger: state.shieldLinger, score: state.score, respawnTick: state.respawnTick, x: state.x, y: state.y,
                         predictedDeaths: [...predictedDeaths], serverDeaths: [...session.serverDeaths], lifeMispredictions,
                     };
                 },

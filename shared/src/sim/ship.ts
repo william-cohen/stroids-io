@@ -31,9 +31,12 @@ export interface ShipState {
     grace: boolean;
     /**
      * Spawn protection: rocks can't kill a ship that has just (re)spawned until its player
-     * first presses something, or for SPAWN_SHIELD_TICKS, whichever comes first.
+     * first presses something, and then not for SHIELD_LINGER_TICKS after that (see collide.ts).
+     * No score accrues while it lasts.
      */
     shielded: boolean;
+    /** While shielded: 0 until the first input, then the ticks of shield left (counting down). */
+    shieldLinger: number;
 }
 
 /** Input bits for one tick, sent as a u8. Bit 3 is reserved; bits 4-7 must be zero. */
@@ -58,7 +61,7 @@ export const TURN_PER_TICK = Math.round((3 / TICK_RATE / (2 * Math.PI)) * ANGLE_
 export function createShip(x: number, y: number, angle = 0): ShipState {
     return {
         x: f(x), y: f(y), vx: 0, vy: 0, angle: wrapAngle(angle), thrusting: false,
-        alive: true, respawnTick: 0, score: 0, grace: false, shielded: false,
+        alive: true, respawnTick: 0, score: 0, grace: false, shielded: false, shieldLinger: 0,
     };
 }
 
@@ -74,6 +77,7 @@ export function copyShip(from: ShipState, to: ShipState): ShipState {
     to.score = from.score;
     to.grace = from.grace;
     to.shielded = from.shielded;
+    to.shieldLinger = from.shieldLinger;
     return to;
 }
 
@@ -81,7 +85,8 @@ export function copyShip(from: ShipState, to: ShipState): ShipState {
 export function sameShip(a: ShipState, b: ShipState): boolean {
     return a.x === b.x && a.y === b.y && a.vx === b.vx && a.vy === b.vy && a.angle === b.angle
         && a.thrusting === b.thrusting && a.alive === b.alive && a.respawnTick === b.respawnTick
-        && a.score === b.score && a.grace === b.grace && a.shielded === b.shielded;
+        && a.score === b.score && a.grace === b.grace && a.shielded === b.shielded
+        && a.shieldLinger === b.shieldLinger;
 }
 
 /**

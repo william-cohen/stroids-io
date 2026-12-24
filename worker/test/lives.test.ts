@@ -41,6 +41,7 @@ describe('Lives (the server side of death)', () => {
         const far = player(3);
         const players = new Map([[1, a], [2, b], [3, far]]);
         for (const p of players.values()) lives.spawn(p, 100);
+        for (const p of players.values()) p.ship.shielded = false; // these players never press a key
         expect(a.ship.alive && !shipHitsAsteroid(a.ship, lives.index, 100)).toBe(true);
         // Put a in a rock's path; b sees a, far doesn't.
         const spot = rockSpot(lives, 101, 200);
@@ -110,12 +111,25 @@ describe('Lives (the server side of death)', () => {
         expect(lives.stats.graceGiven).toBe(1);
     });
 
+    it('a shielded ship that sits still scores 0 and never leads, however long it waits', () => {
+        const lives = new Lives<P>(ASTEROID_SEED);
+        const a = player(1);
+        lives.spawn(a, 0);
+        expect(a.ship.shielded).toBe(true);
+        const players = new Map([[1, a]]);
+        run(lives, players, 1, 30 * 60, []); // a minute, with rocks passing through it
+        expect(a.ship).toMatchObject({ alive: true, shielded: true, score: 0 });
+        expect(lives.leader).toBeUndefined();
+        expect(lives.stats.deaths).toBe(0);
+    });
+
     it('a ship that throws (non-finite) is counted, and the others still step', () => {
         const lives = new Lives<P>(ASTEROID_SEED);
         const bad = player(1);
         bad.ship.x = NaN;
         const good = player(2);
         lives.spawn(good, 0);
+        good.ship.shielded = false;
         const errors: unknown[] = [];
         const orig = console.error;
         console.error = (...a: unknown[]) => errors.push(a);
