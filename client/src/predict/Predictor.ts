@@ -1,6 +1,6 @@
 import {
-    angleDelta, copyShip, createShip, stepShip,
-    type InputBits, type ShipState, type Snapshot,
+    LifeEvent, angleDelta, copyShip, createShip, sameShip, stepPlayer, stepShip,
+    type InputBits, type NearIndex, type ShipState, type Snapshot,
 } from '@stroids/shared';
 
 /** Ticks of history kept: covers a round trip of up to about 4 s. */
@@ -18,7 +18,15 @@ interface Frame {
 }
 
 /** Where to draw the local ship this frame. Angle is in binary units, fractional. */
-export interface Pose { x: number; y: number; angle: number; thrusting: boolean }
+export interface Pose { x: number; y: number; angle: number; thrusting: boolean; alive: boolean; shielded: boolean }
+
+/** Deaths kept for tests: the ticks the predictor first saw the ship die on. */
+const DEATHS_KEPT = 256;
+
+function keep(list: number[], tick: number): void {
+    list.push(tick);
+    if (list.length > DEATHS_KEPT) list.shift();
+}
 
 /**
  * Client-side prediction for the local ship.
@@ -46,6 +54,26 @@ export class Predictor {
     /** Seq of the last input sent. */
     seq = 0;
     /**
+     * Ticks on which our ship died the first time we stepped them (before any snapshot
+     * could correct it): the predicted deaths, newest last, for tests and counters.
+     */
+    readonly predictedDeaths: number[] = [];
+    /**
+     * While set, a rock our ship meets doesn't kill it here: it flies on as if under grace,
+     * and only the server's word (a snapshot that has it dead) shows the death. Session sets
+     * this while the server is silent or our inputs aren't reaching it, when what we predict
+     * is likely not what it will run.
+     */
+    deathsHeld = false;
+    /** Ticks a first-time step would have killed our ship, had deaths not been held; for tests. */
+    readonly heldDeaths: number[] = [];
+    /** Set by `step` when it held a death back. */
+    private held = false;
+    /** Snapshots whose life (alive, respawn tick, score or grace) differed from our prediction at that tick. */
+    lifeMispredictions = 0;
+    /** The asteroid field and our id, from Welcome; until then the ship only flies. */
+    private life: { index: NearIndex; id: number } | undefined;
+    /**
      * The highest tick an input was sent for. After a restart the ticks up to here are
      * stepped again but not re-sent: the server already has them, and a second copy
      * would only arrive late and look like a slow clock.
@@ -54,9 +82,16 @@ export class Predictor {
     private readonly ring: Frame[] = Array.from({ length: RING }, () => ({ tick: -1, seq: 0, bits: 0, state: createShip(0, 0) }));
     private readonly scratch: ShipState = createShip(0, 0);
     private readonly ahead: ShipState = createShip(0, 0);
+    private readonly before: ShipState = createShip(0, 0);
+    private readonly unheld: ShipState = createShip(0, 0);
     private readonly offset = { x: 0, y: 0, angle: 0 };
 
     constructor(private readonly send: (seq: number, tick: number, bits: InputBits) => void) {}
+
+    /** Predict collisions, deaths and respawns too, against this field index (ours alone) as ship `id`. */
+    setLife(index: NearIndex, id: number): void {
+        this.life = { index, id };
+    }
 
     get started(): boolean {
         return this.tick >= 0;
@@ -78,11 +113,13 @@ export class Predictor {
             const sent = t <= this.sentTick ? this.frame(t) : undefined;
             if (sent) {
                 // Already sent: step with what the server has, not what is held now.
-                stepShip(this.state, sent.bits);
+                this.step(this.state, sent.bits, t);
                 this.record(t, sent.seq, sent.bits);
                 continue;
             }
-            stepShip(this.state, bits);
+            this.held = false;
+            if (this.step(this.state, bits, t) === LifeEvent.Died) keep(this.predictedDeaths, t);
+            else if (this.held) keep(this.heldDeaths, t);
             this.sentTick = Math.max(this.sentTick, t);
             this.send(++this.seq, t, bits);
             this.record(t, this.seq, bits);
@@ -102,23 +139,47 @@ export class Predictor {
         const p = at.state;
         const s = snap.you;
         this.lastError = Math.hypot(p.x - s.x, p.y - s.y);
-        if (p.x === s.x && p.y === s.y && p.vx === s.vx && p.vy === s.vy && p.angle === s.angle) return;
+        if (sameShip(p, s)) return;
+        if (p.alive !== s.alive || p.respawnTick !== s.respawnTick || p.score !== s.score || p.grace !== s.grace || p.shielded !== s.shielded) this.lifeMispredictions++;
 
         this.corrections++;
-        const oldX = this.state.x;
-        const oldY = this.state.y;
-        const oldAngle = this.state.angle;
+        const old = copyShip(this.state, this.before);
         copyShip(s, p);
         const replay = copyShip(s, this.scratch);
         for (let t = snap.tick + 1; t <= this.tick; t++) {
             const f = this.frame(t)!;
-            stepShip(replay, f.bits);
+            this.step(replay, f.bits, t);
             copyShip(replay, f.state);
         }
         copyShip(replay, this.state);
-        this.offset.x += oldX - this.state.x;
-        this.offset.y += oldY - this.state.y;
-        this.offset.angle += angleDelta(oldAngle, this.state.angle);
+        if (!old.alive || !this.state.alive || old.respawnTick !== this.state.respawnTick) {
+            // A death undone or found, or a different spawn: a jump, not a drift to smooth over.
+            this.offset.x = this.offset.y = this.offset.angle = 0;
+            return;
+        }
+        this.offset.x += old.x - this.state.x;
+        this.offset.y += old.y - this.state.y;
+        this.offset.angle += angleDelta(old.angle, this.state.angle);
+    }
+
+    /**
+     * One tick, by the server's rules: with life once we know the field, else flight alone.
+     * While deaths are held, a tick that would kill is stepped again with grace instead.
+     */
+    private step(s: ShipState, bits: InputBits, t: number): LifeEvent {
+        if (!this.life) {
+            stepShip(s, bits);
+            return LifeEvent.None;
+        }
+        const { index, id } = this.life;
+        if (!this.deathsHeld) return stepPlayer(s, bits, t, index, id);
+        copyShip(s, this.unheld);
+        const e = stepPlayer(s, bits, t, index, id);
+        if (e !== LifeEvent.Died) return e;
+        copyShip(this.unheld, s);
+        this.held = true;
+        s.grace = true;
+        return stepPlayer(s, bits, t, index, id);
     }
 
     /**
@@ -131,9 +192,20 @@ export class Predictor {
         this.offset.y *= decay;
         this.offset.angle *= decay;
 
+        const s = this.state;
+        out.alive = s.alive;
+        // The first key press ends protection on the next tick; show that at once.
+        out.shielded = s.shielded && liveBits === 0;
+        if (!s.alive) {
+            out.x = s.x;
+            out.y = s.y;
+            out.angle = s.angle;
+            out.thrusting = false;
+            return out;
+        }
+        // Flight only: the speculative step is for drawing, and a hit shows on the real tick.
         const a = copyShip(this.state, this.ahead);
         stepShip(a, liveBits);
-        const s = this.state;
         out.x = s.x + (a.x - s.x) * alpha + this.offset.x;
         out.y = s.y + (a.y - s.y) * alpha + this.offset.y;
         out.angle = s.angle + angleDelta(a.angle, s.angle) * alpha + this.offset.angle;

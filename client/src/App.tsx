@@ -6,7 +6,7 @@ class App extends Component {
   constructor(props: any) {
     super(props);
     //const username = prompt('Enter a username');
-    const username = "TestDev_" + Math.floor(Math.random()*10);
+    const username = new URLSearchParams(location.search).get('name') || "TestDev_" + Math.floor(Math.random()*10);
     new Game(username);
   }
   render() {

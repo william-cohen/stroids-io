@@ -7,7 +7,7 @@
 import { vi } from 'vitest';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType,
-    decodeEnter, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeEnter, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
 } from '@stroids/shared';
 import { World, type WorldStats } from '../src/World';
 import { Session } from '../../client/src/net/Session';
@@ -32,8 +32,12 @@ function rng(seed: number): () => number {
     };
 }
 
-/** One direction of a link: delay lag/2 ± jitter/2, never reordering, and held back during any stall. */
-function link(opts: NetOptions, random: () => number, stalls?: Stalls) {
+/**
+ * One direction of a link: delay lag/2 ± jitter/2, never reordering, and held back during any stall.
+ * A message sent `aside` (Died, Leader: the rare ones) draws its jitter from `asideRandom`, so
+ * adding such messages doesn't shift the draws for snapshots: a seed stays the same network.
+ */
+function link(opts: NetOptions, random: () => number, stalls?: Stalls, asideRandom = random) {
     let last = 0;
     const t0 = Date.now();
     const range = ([lo, hi]: [number, number]) => lo + random() * (hi - lo);
@@ -46,10 +50,11 @@ function link(opts: NetOptions, random: () => number, stalls?: Stalls) {
         else stallEnd = stallStart + range(stalls!.forMs);
     };
     if (stalls) schedule(t0);
-    return (deliver: () => void) => {
+    return (deliver: () => void, aside = false) => {
         const now = Date.now();
         while (now >= stallEnd) schedule(stallEnd);
-        last = Math.max(last, now + Math.max(0, opts.lagMs / 2 + (random() - 0.5) * opts.jitterMs));
+        const r = aside ? asideRandom() : random();
+        last = Math.max(last, now + Math.max(0, opts.lagMs / 2 + (r - 0.5) * opts.jitterMs));
         if (now >= stallStart) last = Math.max(last, stallEnd);
         setTimeout(deliver, last - now);
     };
@@ -65,7 +70,8 @@ export interface SimClient {
     ws: WebSocket;
 }
 
-export async function startSim() {
+/** `asteroids: 0` gives an empty sky, for tests of flight alone (a ship flying circles for 30 s would hit a rock). */
+export async function startSim(simOpts: { asteroids?: number } = {}) {
     // The World spawns ships at a random heading: seed it, so a run is the same every time.
     vi.spyOn(Math, 'random').mockImplementation(rng(0x5eed));
     const storage = new Map<string, unknown>();
@@ -79,17 +85,37 @@ export async function startSim() {
         getWebSockets: () => sockets,
         acceptWebSocket: (ws: unknown) => sockets.push(ws),
     } as unknown as DurableObjectState;
-    const world = new World(ctx, {} as never);
+    const world = new World(ctx, {} as never, Date.now, simOpts.asteroids);
     await vi.advanceTimersByTimeAsync(0);
+
+    // A stall: until `stalledUntil` the World runs nothing. Its tick timer and every message
+    // that reaches it wait in `held`, in the order they came, and all run when it ends,
+    // as a Durable Object's queued events would.
+    // `wakeLast` runs the held tick after the messages instead, the other order a runtime might pick.
+    let stalledUntil = 0;
+    const held: (() => void)[] = [];
+    const toWorld = (f: () => void) => (Date.now() < stalledUntil ? held.push(f) : f());
+    const w = world as unknown as { wake: () => void };
+    const wake = w.wake;
+    w.wake = () => (Date.now() < stalledUntil ? held.push(wake) : wake());
+    function stall(ms: number, { wakeLast = false } = {}): void {
+        stalledUntil = Date.now() + ms;
+        setTimeout(() => {
+            const all = held.splice(0);
+            const last = wakeLast ? all.find((f) => f === wake) : undefined;
+            for (const f of all) if (f !== last) f();
+            last?.();
+        }, ms);
+    }
 
     const clients: SimClient[] = [];
 
     function join(opts: NetOptions): SimClient {
         const random = rng(opts.seed ?? 1);
         const up = link(opts, random);
-        const down = link(opts, random, opts.stalls);
+        const down = link(opts, random, opts.stalls, rng((opts.seed ?? 1) ^ 0x9e3779b9));
         const c: SimClient = {
-            session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
+            session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
         };
         const ws = {
             send(data: ArrayBuffer | Uint8Array) {
@@ -99,11 +125,13 @@ export async function startSim() {
                     if (type === MsgType.Welcome) c.session.onWelcome(decodeWelcome(copy)!, Date.now() - helloAt, Date.now());
                     if (type === MsgType.Enter) c.session.onEnter(decodeEnter(copy)!);
                     if (type === MsgType.Leave) c.session.onLeave(decodeLeave(copy)!);
+                    if (type === MsgType.Died) c.session.onDied(decodeDied(copy)!);
+                    if (type === MsgType.Leader) c.session.onLeader(decodeLeader(copy)!);
                     if (type === MsgType.Snapshot) {
                         c.session.onSnapshot(decodeSnapshot(copy)!, Date.now());
                         c.errors.push(c.session.predictor.lastError);
                     }
-                });
+                }, messageType(copy) === MsgType.Died || messageType(copy) === MsgType.Leader);
             },
             close() {},
             readyState: 1,
@@ -111,12 +139,12 @@ export async function startSim() {
         sockets.push(ws);
         c.session = new Session((seq, tick, bits) => {
             const msg = encodeInput(seq, tick, bits);
-            up(() => world.webSocketMessage(ws, msg));
-        });
+            up(() => toWorld(() => world.webSocketMessage(ws, msg)));
+        }, simOpts.asteroids);
         c.ws = ws;
         const helloAt = Date.now();
         const hello = encodeHello('sim');
-        up(() => world.webSocketMessage(ws, hello));
+        up(() => toWorld(() => world.webSocketMessage(ws, hello)));
 
         let last = Date.now();
         setInterval(() => {
@@ -167,7 +195,7 @@ export async function startSim() {
     }
 
     return {
-        world, join, wander, rawSocket, place,
+        world, join, wander, rawSocket, place, stall,
         stats: (): WorldStats => world.getStats(),
         run: (ms: number) => vi.advanceTimersByTimeAsync(ms),
     };

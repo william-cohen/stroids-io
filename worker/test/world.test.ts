@@ -3,9 +3,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { TestHarness } from 'wrangler';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType, NO_INPUT_LEAD, TICK_MS,
-    copyShip, createShip, encodeHello, stepShip, type Snapshot,
+    copyShip, createShip, encodeHello, makeField, makeNearIndex, shipHitsAsteroid, stepPlayer, type Snapshot,
 } from '@stroids/shared';
-import type { Env, WorldStats } from '../src/World';
+import { devSpawnFrom, type Env, type WorldStats } from '../src/World';
 import { MSG_BURST } from '../src/World';
 import { TEST_HELLO_TIMEOUT_MS, TEST_IDLE_TIMEOUT_MS, startWorld } from './harness';
 import { TestClient } from './client';
@@ -54,11 +54,12 @@ async function closeCode(c: TestClient): Promise<number> {
 }
 
 /** Replay the server's rule locally: each tick applies its own input, or repeats the last. */
-function replay(from: Snapshot, to: number, inputs: Map<number, number>, lastBits = 0) {
+function replay(c: TestClient, from: Snapshot, to: number, inputs: Map<number, number>, lastBits = 0) {
     const s = copyShip(from.you, createShip(0, 0));
+    const index = makeNearIndex(makeField(c.welcome!.seed));
     for (let t = from.tick + 1; t <= to; t++) {
         lastBits = inputs.get(t) ?? lastBits;
-        stepShip(s, lastBits);
+        stepPlayer(s, lastBits, t, index, c.welcome!.you);
     }
     return s;
 }
@@ -100,7 +101,7 @@ describe('World', () => {
             lastSeq = c.input(t, bits);
         }
         const end = await c.snapshotAt(start.tick + 40);
-        expect(end.you).toEqual(replay(start, end.tick, inputs));
+        expect(end.you).toEqual(replay(c, start, end.tick, inputs));
         expect(end.ackSeq).toBe(lastSeq);
         const leads = c.snapshots.filter((s) => s.tick > start.tick && s.inputLead !== NO_INPUT_LEAD).map((s) => s.inputLead);
         expect(leads.length).toBeGreaterThan(0);
@@ -119,8 +120,28 @@ describe('World', () => {
         expect(s2.inputLead).toBeLessThanOrEqual(0);
         expect((await stats()).droppedLate).toBe(before + 1);
         // The thrust never happened: the ship kept turning right.
-        expect(s2.you).toEqual(replay(s1, s2.tick, new Map(), INPUT_RIGHT));
+        expect(s2.you).toEqual(replay(c, s1, s2.tick, new Map(), INPUT_RIGHT));
         expect(s2.you.thrusting).toBe(false);
+    });
+
+    it('spawns clear of rocks and alive', async () => {
+        const c = await join();
+        const s = await c.snapshotAt(0);
+        expect(s.you.alive).toBe(true);
+        expect(shipHitsAsteroid(s.you, makeNearIndex(makeField(c.welcome!.seed)), s.tick)).toBe(false);
+    });
+
+    it('honours ?spawn= in development (as here) and only there', async () => {
+        const c = await TestClient.join(url, 'Test', '/ws?spawn=1234,4321');
+        clients.push(c);
+        const s = await c.snapshotAt(0);
+        expect([s.you.x, s.you.y]).toEqual([1234, 4321]);
+        const ws = 'http://world/ws?spawn=1234,4321';
+        expect(devSpawnFrom({ ENV: 'development' } as Env, ws)).toEqual({ x: 1234, y: 4321 });
+        expect(devSpawnFrom({ ENV: 'production' } as Env, ws)).toBeUndefined();
+        expect(devSpawnFrom({} as Env, ws)).toBeUndefined();
+        expect(devSpawnFrom({ ENV: 'development' } as Env, 'http://world/ws?spawn=1,99999')).toBeUndefined();
+        expect(devSpawnFrom({ ENV: 'development' } as Env, 'http://world/ws?spawn=-1,5')).toBeUndefined();
     });
 
     it('ignores malformed, oversized and repeated frames, and keeps ticking', async () => {

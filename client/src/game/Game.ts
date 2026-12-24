@@ -5,7 +5,7 @@ import { isMobile } from 'is-mobile';
 import WebFont from 'webfontloader';
 import {
     GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
-    decodeEnter, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeEnter, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
 
@@ -17,6 +17,7 @@ import Player from './Player';
 import Enemy from './Enemy';
 import AsteroidField from './AsteroidField';
 import Star from './Star';
+import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
 import { Backoff } from '../net/Backoff';
 import { Connection, lagFromQuery } from '../net/Connection';
@@ -71,7 +72,13 @@ class Game {
         const present = new Set<Track>();
         /** Between Welcome and the socket dying: only then is the session's view of other ships current. */
         let live = false;
-        const pose: Pose = { x: GAME_SIZE / 2, y: GAME_SIZE / 2, angle: 0, thrusting: false };
+        const pose: Pose = { x: GAME_SIZE / 2, y: GAME_SIZE / 2, angle: 0, thrusting: false, alive: true, shielded: false };
+        const explosions = new Set<Explosion>();
+        /** Our own death as drawn: its explosion and the respawn tick it waits for, to tell a respawn from a death undone. */
+        let ownDeath: { boom: Explosion; respawnTick: number } | undefined;
+        /** Whether our ship was alive last frame; undefined until a session's first frame. */
+        let wasAlive: boolean | undefined;
+        let frameErrors = 0;
         const debug = QUERY.has('debug') ? new DebugOverlay() : undefined;
 
         let player: Player;
@@ -100,11 +107,16 @@ class Game {
         let shownAt = 0;
 
         function connect(): void {
-            const c = Connection.sameOrigin(LAG);
+            const c = Connection.sameOrigin(LAG, QUERY.get('spawn'));
             conn = c;
             lastSnapshotAt = performance.now(); // the watchdog also covers a Welcome that never comes
             clearEnemies();
             session = new Session((seq, tick, bits) => c.send(encodeInput(seq, tick, bits)));
+            wasAlive = undefined;
+            ownDeath = undefined;
+            ui?.clearDeath();
+            for (const e of explosions) e.destroy();
+            explosions.clear();
             let helloAt = 0;
             c.onOpen = () => {
                 helloAt = performance.now();
@@ -133,6 +145,12 @@ class Game {
                 } else if (type === MsgType.Leave) {
                     const leave = decodeLeave(data);
                     if (leave) session.onLeave(leave);
+                } else if (type === MsgType.Died) {
+                    const died = decodeDied(data);
+                    if (died) session.onDied(died);
+                } else if (type === MsgType.Leader) {
+                    const leader = decodeLeader(data);
+                    if (leader) session.onLeader(leader);
                 }
             };
             c.onClose = () => reconnect();
@@ -178,6 +196,29 @@ class Game {
             }
         }
 
+        /** Our death and respawn as predicted, and other ships' deaths once they are drawn at that tick. */
+        function drawLife(now: number): void {
+            const state = session.predictor.state;
+            if (wasAlive === undefined) {
+                // A new session (say, a reconnect while dead): show where we are, but don't replay the explosion.
+                if (!pose.alive) ui.notifyOfDeath();
+            } else if (wasAlive && !pose.alive) {
+                const boom = new Explosion(camera, pose.x, pose.y, 0);
+                explosions.add(boom);
+                ownDeath = { boom, respawnTick: state.respawnTick };
+                ui.notifyOfDeath();
+            } else if (!wasAlive && pose.alive) {
+                ui.clearDeath();
+                // Alive again before the respawn tick: the server says we never died. Take the explosion back.
+                if (ownDeath && state.respawnTick < ownDeath.respawnTick && explosions.delete(ownDeath.boom)) ownDeath.boom.destroy();
+                ownDeath = undefined;
+            }
+            wasAlive = pose.alive;
+            session.takeDeaths(session.clock.interpTick(now), (d) => {
+                explosions.add(new Explosion(camera, d.x, d.y, d.id));
+            });
+        }
+
         function frame(): void {
             const dt = app.ticker.elapsedMS;
             const now = performance.now();
@@ -192,12 +233,19 @@ class Game {
             }
             turning = turnHeld;
 
-            if (session?.frame(now, dt, bits, pose)) {
-                player.draw(pose);
-                if (live) drawEnemies();
-                // Rocks at the predicted tick: the same moment the local ship is drawn at.
-                asteroids?.update(session.clock.currentTick(), camera);
+            try {
+                if (session?.frame(now, dt, bits, pose)) {
+                    player.draw(pose);
+                    drawLife(now);
+                    if (live) drawEnemies();
+                    // Rocks at the predicted tick: the same moment the local ship is drawn at.
+                    asteroids?.update(session.clock.currentTick(), camera);
+                }
+            } catch (err) {
+                // One bad frame must not stop the ticker (Pixi 4 stops on a throw).
+                if (frameErrors++ < 5) console.error('frame failed', err);
             }
+            for (const e of explosions) if (!e.update(dt)) explosions.delete(e);
 
             if (turnFrame !== null && player.getRotation() !== turnFrom) {
                 stats.turnLatencyFrames = frameNo - turnFrame;
@@ -247,6 +295,9 @@ class Game {
             if (now - shownAt > 250) {
                 shownAt = now;
                 ui.setPing(Math.round(clock.rttMs));
+                ui.setScore(predictor.state.score);
+                const leader = session.leaderNow();
+                ui.setLeaderText(leader ? `Leader: ${leader.name} (${leader.score})` : '');
                 debug?.show(stats);
             }
         }
@@ -291,6 +342,16 @@ class Game {
                 pose,
                 latest: () => session.latest,
                 you: () => session.welcome?.you,
+                life: () => {
+                    const { state, predictedDeaths, lifeMispredictions } = session.predictor;
+                    return {
+                        alive: state.alive, shielded: state.shielded, score: state.score, respawnTick: state.respawnTick, x: state.x, y: state.y,
+                        predictedDeaths: [...predictedDeaths], serverDeaths: [...session.serverDeaths], lifeMispredictions,
+                    };
+                },
+                leader: () => session.leaderNow(),
+                hud: () => ui.texts(),
+                explosions: () => explosions.size,
             };
         }
 

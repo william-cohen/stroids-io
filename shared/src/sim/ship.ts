@@ -18,6 +18,22 @@ export interface ShipState {
     angle: number;
     /** Whether thrust was applied on the last step (drawn as the flame). */
     thrusting: boolean;
+    /** False from the tick it hit an asteroid until it respawns (see collide.ts). */
+    alive: boolean;
+    /** While dead, the tick it comes back on; while alive, the tick it (re)spawned on. */
+    respawnTick: number;
+    /** Points: +1 every 3 ticks alive (10 a second), back to 0 on death. */
+    score: number;
+    /**
+     * Set by the server after it skips ticks (a stall): the ship can't die until the first
+     * tick it touches no asteroid, so a rock that jumped onto it during the skip is harmless.
+     */
+    grace: boolean;
+    /**
+     * Spawn protection: rocks can't kill a ship that has just (re)spawned until its player
+     * first presses something, or for SPAWN_SHIELD_TICKS, whichever comes first.
+     */
+    shielded: boolean;
 }
 
 /** Input bits for one tick, sent as a u8. Bit 3 is reserved; bits 4-7 must be zero. */
@@ -40,7 +56,10 @@ export const DT = f(1 / TICK_RATE);
 export const TURN_PER_TICK = Math.round((3 / TICK_RATE / (2 * Math.PI)) * ANGLE_UNITS);
 
 export function createShip(x: number, y: number, angle = 0): ShipState {
-    return { x: f(x), y: f(y), vx: 0, vy: 0, angle: wrapAngle(angle), thrusting: false };
+    return {
+        x: f(x), y: f(y), vx: 0, vy: 0, angle: wrapAngle(angle), thrusting: false,
+        alive: true, respawnTick: 0, score: 0, grace: false, shielded: false,
+    };
 }
 
 export function copyShip(from: ShipState, to: ShipState): ShipState {
@@ -50,7 +69,19 @@ export function copyShip(from: ShipState, to: ShipState): ShipState {
     to.vy = from.vy;
     to.angle = from.angle;
     to.thrusting = from.thrusting;
+    to.alive = from.alive;
+    to.respawnTick = from.respawnTick;
+    to.score = from.score;
+    to.grace = from.grace;
+    to.shielded = from.shielded;
     return to;
+}
+
+/** Whether two states are the same bits in every field. */
+export function sameShip(a: ShipState, b: ShipState): boolean {
+    return a.x === b.x && a.y === b.y && a.vx === b.vx && a.vy === b.vy && a.angle === b.angle
+        && a.thrusting === b.thrusting && a.alive === b.alive && a.respawnTick === b.respawnTick
+        && a.score === b.score && a.grace === b.grace && a.shielded === b.shielded;
 }
 
 /**

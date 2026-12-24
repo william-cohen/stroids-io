@@ -37,9 +37,11 @@ export class Connection {
         };
     }
 
-    static sameOrigin(lag: LagOptions): Connection {
+    /** `spawn` ("x,y") is passed on to the server, which honours it only under `npm run dev`. */
+    static sameOrigin(lag: LagOptions, spawn?: string | null): Connection {
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        return new Connection(`${proto}//${location.host}/ws`, lag);
+        const query = spawn ? `?spawn=${encodeURIComponent(spawn)}` : '';
+        return new Connection(`${proto}//${location.host}/ws${query}`, lag);
     }
 
     send(data: ArrayBuffer): void {

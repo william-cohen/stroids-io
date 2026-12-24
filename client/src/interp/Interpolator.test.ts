@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, INTERP_DELAY_TICKS, NO_INPUT_LEAD, TICK_MS,
+    INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, INTERP_DELAY_TICKS, NO_INPUT_LEAD, RESPAWN_TICKS, TICK_MS,
     copyShip, createShip, stepShip, type ShipState,
 } from '@stroids/shared';
 import { ServerClock } from '../net/ServerClock';
@@ -16,7 +16,7 @@ function rng(seed: number): () => number {
     };
 }
 
-const at = (x: number, y: number, angle = 0, vx = 0, vy = 0): ShipState => ({ x, y, vx, vy, angle, thrusting: false });
+const at = (x: number, y: number, angle = 0, vx = 0, vy = 0): ShipState => ({ x, y, vx, vy, angle, thrusting: false, alive: true, respawnTick: 0, score: 0, grace: false, shielded: false });
 
 describe('Interpolator', () => {
     it('hits the snapshots exactly and blends between them', () => {
@@ -256,5 +256,48 @@ describe('Interpolator behind a jittery snapshot stream', () => {
         // Just arrived: the stream is at tick 100, the draw time 3 ticks before it.
         expect(clock.interpTick(5000)).toBeCloseTo(100 - INTERP_DELAY_TICKS, 9);
         expect(clock.interpTick(5000 + 10 * TICK_MS)).toBeCloseTo(110 - INTERP_DELAY_TICKS, 9);
+    });
+});
+
+describe('Interpolator: death and respawn', () => {
+    const alive = (x: number, spawned: number): ShipState => ({ ...at(x, 0, 0, 10, 0), respawnTick: spawned });
+    const dead = (x: number, diedAt: number): ShipState => ({ ...at(x, 0), alive: false, respawnTick: diedAt + RESPAWN_TICKS });
+
+    it('is dead from the death tick, even between two snapshots', () => {
+        const i = new Interpolator();
+        i.enter(1, 'Ada');
+        i.add(1, 10, alive(100, 0));
+        i.add(1, 12, dead(115, 11));
+        i.update(10.9);
+        expect(i.get(1)!.pose.alive).toBe(true);
+        i.update(11);
+        expect(i.get(1)!.pose.alive).toBe(false);
+        i.update(12);
+        expect(i.get(1)!.pose.alive).toBe(false);
+    });
+
+    it('never blends a respawn across the map: the ship appears at its spawn point on its respawn tick', () => {
+        const i = new Interpolator();
+        i.enter(1, 'Ada');
+        const r = 11 + RESPAWN_TICKS; // odd: between two snapshots
+        i.add(1, r - 1, dead(100, 11));
+        i.add(1, r + 1, alive(9000, r));
+        i.update(r - 0.5);
+        expect(i.get(1)!.pose).toMatchObject({ alive: false, x: 100 });
+        i.update(r);
+        expect(i.get(1)!.pose).toMatchObject({ alive: true, x: 9000 });
+        i.update(r + 0.5);
+        expect(i.get(1)!.pose).toMatchObject({ alive: true, x: 9000 });
+    });
+
+    it('a death and respawn both inside one gap is still not blended', () => {
+        const i = new Interpolator();
+        i.enter(1, 'Ada');
+        i.add(1, 10, alive(100, 0));
+        i.add(1, 200, alive(9000, 150));
+        i.update(100);
+        expect(i.get(1)!.pose.alive).toBe(false);
+        i.update(150);
+        expect(i.get(1)!.pose).toMatchObject({ alive: true, x: 9000 });
     });
 });

@@ -3,6 +3,7 @@ import {
     MAX_CLIENT_MESSAGE_BYTES, MAX_NAME_BYTES, MsgType, NO_INPUT_LEAD, createShip,
     decodeEnter, decodeHello, decodeInput, decodeLeave, decodeSnapshot, decodeWelcome,
     encodeEnter, encodeHello, encodeInput, encodeLeave, encodeSnapshot, encodeWelcome, messageType, stepShip,
+    decodeDied, decodeLeader, encodeDied, encodeLeader, killShip,
 } from '../src';
 
 const ship = () => {
@@ -17,16 +18,24 @@ describe('wire codec', () => {
         expect(decodeInput(encodeInput(4_000_000_000, 123456, 5))).toEqual({ seq: 4_000_000_000, tick: 123456, bits: 5 });
         const w = { you: 65535, tick: 99, epochMs: 1766448000000.5, seed: 0xdeadbeef };
         expect(decodeWelcome(encodeWelcome(w))).toEqual(w);
-        const snap = { tick: 7, ackSeq: 6, inputLead: -3, you: ship() };
-        const others = [{ id: 2, ship: ship() }, { id: 3, ship: createShip(0, 0) }];
+        const dead = ship();
+        killShip(dead, 4_000_000_000);
+        dead.score = 0;
+        const scored = ship();
+        scored.score = 123_456_789;
+        scored.respawnTick = 77;
+        scored.grace = true;
+        scored.shielded = true;
+        const snap = { tick: 7, ackSeq: 6, inputLead: -3, leaderId: 65535, leaderScore: 4_000_000_001, you: scored };
+        const others = [{ id: 2, ship: ship() }, { id: 3, ship: createShip(0, 0) }, { id: 4, ship: dead }];
         expect(decodeSnapshot(encodeSnapshot(snap, others))).toEqual({ ...snap, others });
     });
 
     it('has the documented sizes', () => {
         expect(encodeInput(1, 1, 1).byteLength).toBe(10);
         expect(encodeWelcome({ you: 1, tick: 1, epochMs: 1, seed: 1 }).byteLength).toBe(19);
-        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, you: ship() }, []).byteLength).toBe(31);
-        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, you: ship() }, [{ id: 1, ship: ship() }]).byteLength).toBe(52);
+        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, []).byteLength).toBe(45);
+        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, [{ id: 1, ship: ship() }]).byteLength).toBe(74);
     });
 
     it('cuts long names on a code point boundary and stays under the client cap', () => {
@@ -36,14 +45,14 @@ describe('wire codec', () => {
     });
 
     it('never encodes a real lead as NO_INPUT_LEAD', () => {
-        const lead = (inputLead: number) => decodeSnapshot(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead, you: ship() }, []))!.inputLead;
+        const lead = (inputLead: number) => decodeSnapshot(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead, leaderId: 0, leaderScore: 0, you: ship() }, []))!.inputLead;
         expect([lead(126), lead(127 + 1), lead(1000), lead(-1000)]).toEqual([126, 126, 126, -128]);
         expect(lead(NO_INPUT_LEAD)).toBe(NO_INPUT_LEAD);
     });
 
     it('reuses a buffer passed in', () => {
         const into = new ArrayBuffer(1000);
-        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, you: ship() }, [], into).buffer).toBe(into);
+        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, [], into).buffer).toBe(into);
     });
 
     it('rejects malformed frames with null, never throwing', () => {
@@ -65,13 +74,16 @@ describe('wire codec', () => {
             }
         }
         // A snapshot whose count claims more ships than it carries, and one with a NaN.
-        const snap = new Uint8Array(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, you: ship() }, []));
+        const snap = new Uint8Array(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, []));
         const lying = snap.slice();
-        lying[29] = 5;
+        lying[43] = 5;
         expect(decodeSnapshot(lying)).toBeNull();
         const nan = snap.slice();
-        new DataView(nan.buffer).setFloat32(10, NaN, true);
+        new DataView(nan.buffer).setFloat32(16, NaN, true);
         expect(decodeSnapshot(nan)).toBeNull();
+        const flags = snap.slice();
+        flags[16 + 18] = 16; // an unknown flag bit
+        expect(decodeSnapshot(flags)).toBeNull();
         expect(messageType(new Uint8Array([]))).toBeNull();
     });
 
@@ -94,5 +106,21 @@ describe('wire codec', () => {
         expect(decodeLeave(new Uint8Array([MsgType.Leave, 1]))).toBeNull();
         expect(decodeLeave(encodeEnter(1, 'abc'))).toBeNull();
         expect(decodeEnter(encodeLeave(1))).toBeNull();
+    });
+
+    it('round-trips Died and Leader, and rejects malformed ones', () => {
+        const d = { id: 7, tick: 4_000_000_000, x: Math.fround(1234.5), y: Math.fround(0.1) };
+        expect(decodeDied(encodeDied(d))).toEqual(d);
+        expect(encodeDied(d).byteLength).toBe(15);
+        const died = new Uint8Array(encodeDied(d));
+        expect(decodeDied(died.slice(0, 14))).toBeNull();
+        const nan = died.slice();
+        new DataView(nan.buffer).setFloat32(7, NaN, true);
+        expect(decodeDied(nan)).toBeNull();
+        expect(decodeLeader(encodeLeader(3, 'Ada'))).toEqual({ id: 3, name: 'Ada' });
+        expect(decodeLeader(encodeLeader(0, ''))).toEqual({ id: 0, name: '' });
+        expect(decodeLeader(encodeEnter(3, 'Ada'))).toBeNull();
+        expect(decodeEnter(encodeLeader(3, 'Ada'))).toBeNull();
+        expect(decodeDied(encodeLeave(1))).toBeNull();
     });
 });

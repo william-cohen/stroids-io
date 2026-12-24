@@ -1,5 +1,5 @@
 import type { Pose } from '../predict/Predictor';
-import { makeShipSprite, poseShipSprite } from './shipSprite';
+import { makeShipSprite, poseShipSprite, shieldAlpha } from './shipSprite';
 
 /** The local ship's sprite. Where it is comes from the Predictor; this only draws it. */
 class Player {
@@ -16,6 +16,9 @@ class Player {
         this.x = pose.x;
         this.y = pose.y;
         poseShipSprite(this.sprite, pose.x, pose.y, pose.angle, pose.thrusting);
+        // Dead: hidden, but still where it died, so the camera (which follows it) waits there.
+        this.sprite.visible = pose.alive;
+        this.sprite.alpha = shieldAlpha(pose.shielded, performance.now());
     }
 
     /** Radians, as drawn (for the input latency probe). */

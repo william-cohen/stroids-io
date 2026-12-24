@@ -28,6 +28,7 @@ class UIOverlay {
     private pingText: PIXI.Text;
     private nameText: PIXI.Text;
     private scoreText: PIXI.Text;
+    private deathText: PIXI.Text;
 
     constructor(canvasWidth: number, name: string) {
         this.leaderText = new PIXI.Text(
@@ -58,6 +59,11 @@ class UIOverlay {
         this.scoreText.anchor.set(0);
         this.scoreText.position.set(canvasWidth/16, 50);
 
+        this.deathText = new PIXI.Text('You have died :(', UIOverlay.LeaderTextStyle);
+        this.deathText.anchor.set(0.5);
+        this.deathText.position.set(canvasWidth/2, 70);
+        this.deathText.visible = false;
+
     }
 
     insertInto(view: Viewport) {
@@ -65,6 +71,7 @@ class UIOverlay {
         view.addChild(this.scoreText);
         view.addChild(this.nameText);
         view.addChild(this.pingText);
+        view.addChild(this.deathText);
     }
 
     setLeaderText(text: string) {
@@ -79,8 +86,18 @@ class UIOverlay {
         this.scoreText.text = 'Score: ' + score;
     }
 
+    /** Show the death message (under the leader, which stays up). */
     notifyOfDeath() {
-        this.leaderText.text = 'You have died :(';
+        this.deathText.visible = true;
+    }
+
+    clearDeath() {
+        this.deathText.visible = false;
+    }
+
+    /** What the HUD says, for scripts. */
+    texts() {
+        return { leader: this.leaderText.text, score: this.scoreText.text, died: this.deathText.visible };
     }
 }
 

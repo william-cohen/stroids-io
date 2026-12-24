@@ -38,8 +38,8 @@ export class TestClient {
         });
     }
 
-    static async connect(base: URL): Promise<TestClient> {
-        const ws = new WebSocket(new URL('/ws', base.href.replace(/^http/, 'ws')).href);
+    static async connect(base: URL, path = '/ws'): Promise<TestClient> {
+        const ws = new WebSocket(new URL(path, base.href.replace(/^http/, 'ws')).href);
         await new Promise<void>((resolve, reject) => {
             ws.addEventListener('open', () => resolve(), { once: true });
             ws.addEventListener('error', () => reject(new Error('ws failed')), { once: true });
@@ -47,8 +47,8 @@ export class TestClient {
         return new TestClient(ws);
     }
 
-    static async join(base: URL, name = 'Test'): Promise<TestClient> {
-        const c = await TestClient.connect(base);
+    static async join(base: URL, name = 'Test', path = '/ws'): Promise<TestClient> {
+        const c = await TestClient.connect(base, path);
         c.ws.send(encodeHello(name));
         await c.until(() => c.welcome);
         return c;

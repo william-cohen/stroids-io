@@ -1,4 +1,5 @@
 import {
+    ASTEROID_COUNT,
     GAME_SIZE,
     MAX_CLIENT_MESSAGE_BYTES,
     MsgType,
@@ -17,11 +18,11 @@ import {
     encodeWelcome,
     messageType,
     snapshotBytes,
-    stepShip,
     type InputBits,
     type OtherShip,
     type ShipState,
 } from '@stroids/shared';
+import { Lives, type LivesStats } from './lives';
 import { ShipGrid } from './ShipGrid';
 import { sanitizeName } from './validate';
 
@@ -41,8 +42,11 @@ export const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
 
 /** An input may be stamped at most this many ticks ahead (2 s); further ahead it is dropped. */
 export const MAX_INPUT_LEAD = 60;
-/** After a stall the loop runs at most this many ticks at once, then skips ahead. */
-export const MAX_CATCH_UP = 5;
+/**
+ * After a stall the loop runs at most this many ticks at once (with every rule, collisions
+ * included), then skips ahead; ships alive after a skip get grace (see Lives.skipped).
+ */
+export const MAX_CATCH_UP = 30;
 export const MAX_PLAYERS = 64;
 /** Per-socket message budget: inputs come at 30/s, so this leaves room for jitter bursts. */
 export const MSG_RATE = 60;
@@ -55,6 +59,19 @@ export const MSG_BURST = 120;
  */
 export const FLOOD_STRIKES = 60;
 export const FLOOD_WINDOW_MS = 1000;
+/**
+ * After a stall, for this long, inputs for ticks already run or skipped are dropped as late
+ * without spending the budget: they are the ones every client sent while the world was stuck,
+ * all arriving at once, and would otherwise read as a flood (a 4 s stall queues 120 each).
+ */
+export const STALL_SETTLE_MS = 1000;
+/** The loop this many ticks behind (100 ms) is a stall, not timer jitter. */
+export const STALL_TICKS = 3;
+/**
+ * Per socket and stall, at most the ticks the stall covered plus this many late inputs go
+ * free; past that they spend budget as usual, so the window can't be used to flood.
+ */
+export const STALL_FREE_SPARE = 30;
 export const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
@@ -86,14 +103,16 @@ interface Player {
     /** Over-budget messages since strikesAt. */
     strikes: number;
     strikesAt: number;
+    /** Late inputs that may still go free in the current stall (`freeStall`). */
+    freeLeft: number;
+    freeStall: number;
     /** Smallest lead of the inputs received since the last snapshot. */
     minLead: number;
     tokens: number;
     tokensAt: number;
     /**
      * The other players this client has been told about (sent Enter, not yet Leave).
-     * Only these appear in its snapshots. #38 hangs collisions and the leader off the
-     * same set.
+     * Only these appear in its snapshots, and only they hear of this ship's death (Died).
      */
     visible: Set<Player>;
     /** Marks the players found near this client in the current pass; see sendSnapshots. */
@@ -101,7 +120,7 @@ interface Player {
 }
 
 /** Counters for tests and the debug overlay; not part of the game. */
-export interface WorldStats {
+export interface WorldStats extends LivesStats {
     players: number;
     sockets: number;
     loopRunning: boolean;
@@ -148,6 +167,12 @@ export class World {
     private readonly players = new Map<WebSocket, Player>();
     private nextId = 1;
     private timer: ReturnType<typeof setTimeout> | undefined;
+    /** Until when a stall's queued inputs are let through as late, not counted as a flood. */
+    private settleUntil = 0;
+    /** The current stall: a count, the tick it was noticed at and the ticks it covered. */
+    private stallId = 0;
+    private stallAt = -1;
+    private stallTicks = 0;
     private readonly others: OtherShip[] = [];
     /** Rebuilt on snapshot ticks only; ships move every tick but nobody looks between snapshots. */
     private readonly grid = new ShipGrid<Player>();
@@ -156,7 +181,11 @@ export class World {
     private readonly entering: Player[] = [];
     private pass = 0;
     private snapshotBuf = new ArrayBuffer(snapshotBytes(MAX_PLAYERS));
-    private readonly stats: Omit<WorldStats, 'players' | 'sockets' | 'loopRunning' | 'tick'> = {
+    /** Collisions, score and the leader; made once the seed is known. */
+    private lives!: Lives<Player>;
+    /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
+    private readonly devSpawn = new Map<WebSocket, { x: number; y: number }>();
+    private readonly stats: Omit<WorldStats, 'players' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats> = {
         loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, kicked: 0,
         snapshotsSent: 0, snapshotBytes: 0, othersSent: 0, enters: 0, leaves: 0,
     };
@@ -170,8 +199,10 @@ export class World {
 
     constructor(
         private readonly ctx: DurableObjectState,
-        env: Env,
+        private readonly env: Env,
         private readonly now: () => number = Date.now,
+        /** Tests only: fewer asteroids (0 for an empty sky). Clients must build the same field. */
+        private readonly asteroidCount = ASTEROID_COUNT,
     ) {
         this.helloTimeoutMs = Number(env.HELLO_TIMEOUT_MS ?? DEFAULT_HELLO_TIMEOUT_MS);
         this.idleTimeoutMs = Number(env.IDLE_TIMEOUT_MS ?? DEFAULT_IDLE_TIMEOUT_MS);
@@ -187,6 +218,7 @@ export class World {
             }
             this.epochMs = epochMs;
             this.seed = seed;
+            this.lives = new Lives(seed, this.asteroidCount);
             this.tick = this.tickAt(this.now());
         });
     }
@@ -211,6 +243,8 @@ export class World {
             this.alarmAt = attachment.acceptedAt + this.helloTimeoutMs;
             await this.ctx.storage.setAlarm(this.alarmAt);
         }
+        const spawn = devSpawnFrom(this.env, request.url);
+        if (spawn) this.devSpawn.set(server, spawn);
         return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -245,6 +279,10 @@ export class World {
         // Frames still queued from a socket we closed (a flood) cost nothing more.
         if (ws.readyState !== WebSocket.OPEN) return;
         const player = this.players.get(ws);
+        if (player && this.lateFromStall(player, message)) {
+            this.stats.droppedLate++;
+            return;
+        }
         if (player && !this.spendToken(player)) {
             this.stats.droppedRate++;
             const now = this.now();
@@ -288,6 +326,7 @@ export class World {
     getStats(): WorldStats {
         return {
             ...this.stats,
+            ...this.lives.stats,
             players: this.players.size,
             sockets: this.ctx.getWebSockets().length,
             loopRunning: this.timer !== undefined,
@@ -315,20 +354,19 @@ export class World {
         let id = this.nextId;
         while (used.has(id)) id = (id % 0xffff) + 1;
         this.nextId = (id % 0xffff) + 1;
-        const ship = createShip(
-            GAME_SIZE * (0.4 + 0.2 * Math.random()),
-            GAME_SIZE * (0.4 + 0.2 * Math.random()),
-            Math.floor(Math.random() * 4096),
-        );
+        const ship = createShip(0, 0, Math.floor(Math.random() * 4096));
         const player: Player = {
             id, name: sanitizeName(hello.name), ws, ship,
             inputs: Array.from({ length: RING }, () => ({ tick: -1, seq: 0, bits: 0 })),
-            lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD, lastInputAt: this.now(), strikes: 0, strikesAt: 0,
+            lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD, lastInputAt: this.now(), strikes: 0, strikesAt: 0, freeLeft: 0, freeStall: 0,
             tokens: MSG_BURST, tokensAt: this.now(),
             visible: new Set(), seen: 0,
         };
+        this.lives.spawn(player, this.tick, this.devSpawn.get(ws));
+        this.devSpawn.delete(ws);
         this.players.set(ws, player);
         ws.send(encodeWelcome({ you: id, tick: this.tick, epochMs: this.epochMs, seed: this.seed }));
+        ws.send(this.lives.leaderMessage());
     }
 
     private onInput(player: Player | undefined, message: ArrayBuffer): void {
@@ -367,8 +405,43 @@ export class World {
     }
 
     private leave(ws: WebSocket): void {
+        this.devSpawn.delete(ws);
+        const p = this.players.get(ws);
+        if (p) this.lives.forget(p);
         this.players.delete(ws);
         if (this.players.size === 0) this.stopLoop();
+    }
+
+    /**
+     * True for an input that comes during or just after a stall for a tick already run or
+     * that will be skipped: late whatever it says, so it is dropped without costing budget,
+     * up to the stall's ticks plus STALL_FREE_SPARE per socket (what a real client queued).
+     * Past that, and outside a stall, this is false and the budget applies as usual.
+     */
+    private lateFromStall(p: Player, message: ArrayBuffer | string): boolean {
+        if (typeof message === 'string' || messageType(message) !== MsgType.Input) return false;
+        const now = this.now();
+        const wall = this.tickAt(now);
+        const stalled = wall - this.tick > STALL_TICKS;
+        if (!stalled && now >= this.settleUntil) return false;
+        if (stalled) this.noteStall(wall);
+        const input = decodeInput(message);
+        if (input === null || input.tick > Math.max(this.tick, wall - MAX_CATCH_UP)) return false;
+        if (p.freeStall !== this.stallId) {
+            p.freeStall = this.stallId;
+            p.freeLeft = this.stallTicks + STALL_FREE_SPARE;
+        }
+        if (p.freeLeft <= 0) return false;
+        p.freeLeft--;
+        return true;
+    }
+
+    /** A stall seen (by the tick or by a message, whichever first), `wall` the tick it is now. */
+    private noteStall(wall: number): void {
+        if (this.stallAt === this.tick) return;
+        this.stallAt = this.tick;
+        this.stallId++;
+        this.stallTicks = wall - this.tick;
     }
 
     private spendToken(p: Player): boolean {
@@ -404,8 +477,23 @@ export class World {
     }
 
     private readonly wake = (): void => {
-        const target = this.tickAt(this.now());
-        if (target - this.tick > MAX_CATCH_UP) this.tick = target - MAX_CATCH_UP;
+        const now = this.now();
+        const target = this.tickAt(now);
+        if (target - this.tick > STALL_TICKS) {
+            // A stall (any catch-up, not just a skip). The world was stuck, not the clients:
+            // forgive whatever their queued messages cost, and let the late ones settle.
+            for (const p of this.players.values()) {
+                p.tokens = MSG_BURST;
+                p.tokensAt = now;
+                p.strikes = 0;
+            }
+            this.settleUntil = now + STALL_SETTLE_MS;
+            this.noteStall(target);
+        }
+        if (target - this.tick > MAX_CATCH_UP) {
+            this.tick = target - MAX_CATCH_UP;
+            this.lives.skipped(this.players);
+        }
         while (this.tick < target) {
             // The tick advances even if its step throws, so one bad tick can't wedge the loop.
             const t = ++this.tick;
@@ -428,8 +516,9 @@ export class World {
                 p.ackSeq = slot.seq;
                 this.stats.applied++;
             }
-            stepShip(p.ship, p.lastBits);
+            this.lives.step(p, p.lastBits, t);
         }
+        this.lives.endTick(this.players, t, this.trySendTo);
         if (t % SNAPSHOT_EVERY === 0) this.sendSnapshots(t);
         if (t % TICK_RATE === 0) this.closeIdle();
     }
@@ -482,7 +571,10 @@ export class World {
                 this.stats.enters++;
             }
             const msg = encodeSnapshot(
-                { tick: t, ackSeq: p.ackSeq, inputLead: p.minLead, you: p.ship },
+                {
+                    tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
+                    leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore, you: p.ship,
+                },
                 others,
                 this.snapshotBuf,
             );
@@ -494,6 +586,8 @@ export class World {
         }
     }
 
+    private readonly trySendTo = (p: Player, msg: ArrayBuffer): void => this.trySend(p, msg);
+
     private trySend(p: Player, msg: ArrayBuffer | Uint8Array): void {
         try {
             p.ws.send(msg);
@@ -501,4 +595,21 @@ export class World {
             // The socket is closing; webSocketClose will remove the player.
         }
     }
+}
+
+/**
+ * The spawn point a `/ws?spawn=x,y` upgrade asks for, honoured only when ENV is "development"
+ * (`npm run dev`, and the tests): it lets a script park a ship in a rock's path for a video.
+ */
+export function devSpawnFrom(env: Env, url: string): { x: number; y: number } | undefined {
+    return env.ENV === 'development' ? parseSpawn(new URL(url).searchParams.get('spawn')) : undefined;
+}
+
+/** `x,y` inside the walls, or undefined. */
+function parseSpawn(q: string | null): { x: number; y: number } | undefined {
+    const m = q?.match(/^(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/);
+    if (!m) return undefined;
+    const x = Number(m[1]);
+    const y = Number(m[2]);
+    return x <= GAME_SIZE && y <= GAME_SIZE ? { x, y } : undefined;
 }

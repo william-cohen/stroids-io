@@ -1,6 +1,6 @@
 import * as PIXI from 'pixi.js';
 import type { Track } from '../interp/Interpolator';
-import { makeShipSprite, poseShipSprite } from './shipSprite';
+import { makeShipSprite, poseShipSprite, shieldAlpha } from './shipSprite';
 
 const NAME_STYLE = new PIXI.TextStyle({ fontFamily: 'RetroComputer', fontSize: 14, fill: 'white', align: 'center' });
 /** The name floats this far below the ship's centre. */
@@ -23,9 +23,11 @@ class Enemy {
     /** Pose from the track, or hide until its first snapshot is reached. */
     draw(): void {
         const { drawn, pose } = this.track;
-        this.sprite.visible = this.label.visible = drawn;
-        if (!drawn) return;
+        const shown = drawn && pose.alive;
+        this.sprite.visible = this.label.visible = shown;
+        if (!shown) return;
         poseShipSprite(this.sprite, pose.x, pose.y, pose.angle, pose.thrusting);
+        this.sprite.alpha = shieldAlpha(pose.shielded, performance.now());
         this.label.x = pose.x;
         this.label.y = pose.y + NAME_OFFSET;
     }

@@ -11,6 +11,11 @@ export function makeShipSprite(): PIXI.extras.AnimatedSprite {
     return sprite;
 }
 
+/** A protected (just spawned) ship blinks: half the time faint, half nearly solid. */
+export function shieldAlpha(shielded: boolean, nowMs: number): number {
+    return !shielded ? 1 : Math.floor(nowMs / 150) % 2 ? 0.25 : 0.75;
+}
+
 /** Place a ship sprite. `angle` is in binary units (may be fractional). */
 export function poseShipSprite(sprite: PIXI.extras.AnimatedSprite, x: number, y: number, angle: number, thrusting: boolean): void {
     sprite.x = x;
