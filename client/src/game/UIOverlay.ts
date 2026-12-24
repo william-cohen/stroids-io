@@ -63,8 +63,9 @@ class UIOverlay {
         this.scoreText.position.set(canvasWidth/16, SCORE_Y);
 
         this.deathText = new PIXI.Text('You have died :(', UIOverlay.LeaderTextStyle);
-        this.deathText.anchor.set(0.5);
-        this.deathText.position.set(canvasWidth/2, 70);
+        // Under the leader line, wherever that sits (a second row on phones).
+        this.deathText.anchor.set(0.5, 0);
+        this.deathText.position.set(canvasWidth/2, leaderY(canvasWidth) + leaderSize(canvasWidth) + 8);
         this.deathText.visible = false;
 
     }

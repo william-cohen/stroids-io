@@ -81,6 +81,9 @@ const ARROWS = {
 const arrow = (d: keyof typeof ARROWS) =>
     `<kbd class="arw" aria-label="${d} arrow"><svg viewBox="0 0 10 10" width="0.9em" height="0.9em" shape-rendering="crispEdges"><path fill="currentColor" d="${ARROWS[d]}"/></svg></kbd>`;
 
+/** Below this canvas width (CSS px) the card goes under the ship, as on a phone. */
+const NARROW = 700;
+
 class ShipCard {
     private readonly el = document.createElement('div');
     onClose: () => void = () => {};
@@ -89,7 +92,7 @@ class ShipCard {
         const controls = mobile
             ? `<div class="line"><b>hold ^</b> thrust</div><div class="line"><b>hold &lt; &gt;</b> turn</div>`
             : `<div class="line">${kbd('W')} or ${arrow('up')} thrust</div><div class="line">${kbd('A')}${kbd('D')} or ${arrow('left')}${arrow('right')} turn</div>`;
-        this.el.className = `howto-b ${mobile ? 'below' : 'beside'}`;
+        this.el.className = 'howto-b';
         this.el.setAttribute('role', 'note');
         this.el.style.fontFamily = `"${FONT}", monospace`;
         this.el.style.fontSize = `${SIZE.score}px`;
@@ -103,12 +106,16 @@ class ShipCard {
             this.onClose();
             x.blur();
         });
-        // Beside the ship (the camera keeps it at the canvas's centre); on a phone, under it.
+        // Beside the ship (the camera keeps it at the canvas's centre); under it on a phone, or
+        // in any window too narrow to fit the card to its right.
         place(this.el, canvas, (r) => {
+            const below = mobile || r.width < NARROW;
+            this.el.classList.toggle('below', below);
+            this.el.classList.toggle('beside', !below);
             const w = Math.min(300, r.width - 32);
-            return mobile
+            return below
                 ? { left: r.left + r.width / 2 - w / 2, top: r.top + r.height / 2 + 56, width: w }
-                : { left: r.left + r.width / 2 + 56, top: r.top + r.height / 2 - 62 };
+                : { left: r.left + r.width / 2 + 56, top: r.top + r.height / 2 - 62, width: 270 };
         });
         document.body.appendChild(this.el);
     }
