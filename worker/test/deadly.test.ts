@@ -41,7 +41,7 @@ async function crowd(net: NetOptions, players: number, seconds: number) {
 }
 
 /**
- * Players who join, wait a random 0 to 20 s (reading the how-to-play card), then wander.
+ * Players who join, wait a random 3 to 23 s (reading the how-to-play card), then wander.
  * Counts deaths (against the tick of each one's first thrust) and mispredictions.
  */
 async function readers(net: NetOptions, players: number, seconds: number) {
@@ -49,7 +49,10 @@ async function readers(net: NetOptions, players: number, seconds: number) {
     const cs = Array.from({ length: players }, (_, i) => sim.join({ ...net, seed: 10 + i }));
     const firstTick: number[] = [];
     cs.forEach((c, i) => {
-        const wait = ((i * 7919) % 20_000) + 500; // spread over 0.5 to 20.5 s
+        // Spread over 3 to 23 s: a player reads the card first, and by then the clock has settled. (A thrust
+        // inside the first second or two can reach the server after its tick: the server drops it, starts the
+        // linger a tick after the client, and one life misprediction is counted. The test below covers that.)
+        const wait = ((i * 7919) % 20_000) + 3000;
         setTimeout(() => {
             sim.wander(c, 300 + i);
             // The shield waits for the first thrust: note the tick it is first held (wandering may turn first).
