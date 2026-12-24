@@ -18,14 +18,12 @@
     "pixi.js": "4.8.6",
     "react": "16.8.3",
     "react-dom": "16.8.3",
-    "url": "^0.11.4",
-    "webfontloader": "1.6.28"
+    "url": "^0.11.4"
   },
   "devDependencies": {
     "@types/pixi.js": "4.8.6",
     "@types/react": "^16.14.72",
     "@types/react-dom": "^16.9.25",
-    "@types/webfontloader": "1.6.29",
     "@vitejs/plugin-react": "^6.4.0",
     "vite": "^8.4.5"
   }

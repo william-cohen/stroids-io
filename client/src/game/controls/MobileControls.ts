@@ -1,5 +1,6 @@
 import * as PIXI from 'pixi.js';
 import Controls from './Controls';
+import { FONT } from '../font';
 
 class MobileControls extends Controls {
     private upButton: PIXI.Text;
@@ -11,7 +12,7 @@ class MobileControls extends Controls {
         this.upButton = new PIXI.Text(
             '<',
             new PIXI.TextStyle({
-                fontFamily: 'RetroComputer',
+                fontFamily: FONT,
                 fontSize: 72,
                 fill: 'white',
                 align: 'center'
@@ -33,7 +34,7 @@ class MobileControls extends Controls {
         this.leftButton = new PIXI.Text(
             '<',
             new PIXI.TextStyle({
-                fontFamily: 'RetroComputer',
+                fontFamily: FONT,
                 fontSize: 72,
                 fill: 'white',
                 align: 'center'
@@ -54,7 +55,7 @@ class MobileControls extends Controls {
         this.rightButton = new PIXI.Text(
             '>',
             new PIXI.TextStyle({
-                fontFamily: 'RetroComputer',
+                fontFamily: FONT,
                 fontSize: 72,
                 fill: 'white',
                 align: 'center'
