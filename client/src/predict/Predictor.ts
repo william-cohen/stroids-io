@@ -1,5 +1,5 @@
 import {
-    LifeEvent, angleDelta, copyShip, createShip, sameShip, stepPlayer, stepShip,
+    INPUT_THRUST, LifeEvent, angleDelta, copyShip, createShip, sameShip, stepPlayer, stepShip,
     type InputBits, type NearIndex, type ShipState, type Snapshot,
 } from '@stroids/shared';
 
@@ -18,7 +18,11 @@ interface Frame {
 }
 
 /** Where to draw the local ship this frame. Angle is in binary units, fractional. */
-export interface Pose { x: number; y: number; angle: number; thrusting: boolean; alive: boolean; shielded: boolean }
+export interface Pose {
+    x: number; y: number; angle: number; thrusting: boolean; alive: boolean; shielded: boolean;
+    /** Shielded and the first thrust has come (so the shield is running out): blink faster. */
+    lingering?: boolean;
+}
 
 /** Deaths kept for tests: the ticks the predictor first saw the ship die on. */
 const DEATHS_KEPT = 256;
@@ -140,7 +144,7 @@ export class Predictor {
         const s = snap.you;
         this.lastError = Math.hypot(p.x - s.x, p.y - s.y);
         if (sameShip(p, s)) return;
-        if (p.alive !== s.alive || p.respawnTick !== s.respawnTick || p.score !== s.score || p.grace !== s.grace || p.shielded !== s.shielded) this.lifeMispredictions++;
+        if (p.alive !== s.alive || p.respawnTick !== s.respawnTick || p.score !== s.score || p.grace !== s.grace || p.shielded !== s.shielded || p.shieldLinger !== s.shieldLinger) this.lifeMispredictions++;
 
         this.corrections++;
         const old = copyShip(this.state, this.before);
@@ -194,8 +198,9 @@ export class Predictor {
 
         const s = this.state;
         out.alive = s.alive;
-        // The first key press ends protection on the next tick; show that at once.
-        out.shielded = s.shielded && liveBits === 0;
+        // The first thrust starts the linger on the next tick; show that at once.
+        out.shielded = s.shielded;
+        out.lingering = s.shielded && (s.shieldLinger > 0 || (liveBits & INPUT_THRUST) !== 0);
         if (!s.alive) {
             out.x = s.x;
             out.y = s.y;

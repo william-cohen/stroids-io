@@ -11,15 +11,16 @@
  *   Welcome   [0]=3  [1] u16 you  [3] u32 tick  [7] f64 epochMs  [15] u32 seed    19 bytes
  *   Snapshot  [0]=4  [1] u32 tick  [5] u32 ackSeq  [9] i8 inputLead
  *                    [10] u16 leaderId  [12] u32 leaderScore
- *                    [16] Ship you  [43] u16 count  [45] count x (u16 id, Ship)
+ *                    [16] Ship you  [44] u16 count  [46] count x (u16 id, Ship)
  *   Enter     [0]=5  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship came into view
  *   Leave     [0]=6  [1] u16 id                                      3 bytes, a ship left it
  *   Died      [0]=7  [1] u16 id  [3] u32 tick  [7] f32 x  [11] f32 y  15 bytes
  *   Leader    [0]=8  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    who leads now (id 0: nobody)
  *
- *   Ship (27 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
+ *   Ship (28 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
  *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace, bit 3 = shielded),
- *                    u32 respawnTick, u32 score
+ *                    u32 respawnTick, u32 score,
+ *                    u8 shieldLinger (ticks of shield left once the first thrust has come; 0 until then)
  *
  * Snapshot.leaderId is the ship with the highest score, or 0 while every score is 0;
  * leaderScore is its score at Snapshot.tick. The server sends Leader (with the name) to
@@ -45,6 +46,7 @@
  */
 import type { ShipState } from '../sim/ship';
 import { INPUT_MASK } from '../sim/ship';
+import { SHIELD_LINGER_TICKS } from '../sim/collide';
 
 export const MsgType = {
     Hello: 1,
@@ -68,7 +70,7 @@ export const NO_INPUT_LEAD = 127;
 
 export const INPUT_BYTES = 10;
 export const WELCOME_BYTES = 19;
-export const SHIP_BYTES = 27;
+export const SHIP_BYTES = 28;
 export const DIED_BYTES = 15;
 const YOU_AT = 16;
 const SNAPSHOT_HEADER = YOU_AT + SHIP_BYTES + 2;
@@ -190,6 +192,7 @@ function writeShip(v: DataView, at: number, s: ShipState): void {
     v.setUint8(at + 18, (s.thrusting ? 1 : 0) | (s.alive ? 2 : 0) | (s.grace ? 4 : 0) | (s.shielded ? 8 : 0));
     v.setUint32(at + 19, s.respawnTick, true);
     v.setUint32(at + 23, s.score, true);
+    v.setUint8(at + 27, s.shieldLinger);
 }
 
 function readShip(v: DataView, at: number): ShipState | null {
@@ -199,11 +202,12 @@ function readShip(v: DataView, at: number): ShipState | null {
     const vy = v.getFloat32(at + 12, true);
     const angle = v.getUint16(at + 16, true);
     const flags = v.getUint8(at + 18);
-    if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 15) return null;
+    const shieldLinger = v.getUint8(at + 27);
+    if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 15 || shieldLinger > SHIELD_LINGER_TICKS) return null;
     return {
         x, y, vx, vy, angle,
         thrusting: (flags & 1) !== 0, alive: (flags & 2) !== 0, grace: (flags & 4) !== 0, shielded: (flags & 8) !== 0,
-        respawnTick: v.getUint32(at + 19, true), score: v.getUint32(at + 23, true),
+        respawnTick: v.getUint32(at + 19, true), score: v.getUint32(at + 23, true), shieldLinger,
     };
 }
 

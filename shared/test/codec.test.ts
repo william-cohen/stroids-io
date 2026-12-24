@@ -26,6 +26,7 @@ describe('wire codec', () => {
         scored.respawnTick = 77;
         scored.grace = true;
         scored.shielded = true;
+        scored.shieldLinger = 17;
         const snap = { tick: 7, ackSeq: 6, inputLead: -3, leaderId: 65535, leaderScore: 4_000_000_001, you: scored };
         const others = [{ id: 2, ship: ship() }, { id: 3, ship: createShip(0, 0) }, { id: 4, ship: dead }];
         expect(decodeSnapshot(encodeSnapshot(snap, others))).toEqual({ ...snap, others });
@@ -34,8 +35,8 @@ describe('wire codec', () => {
     it('has the documented sizes', () => {
         expect(encodeInput(1, 1, 1).byteLength).toBe(10);
         expect(encodeWelcome({ you: 1, tick: 1, epochMs: 1, seed: 1 }).byteLength).toBe(19);
-        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, []).byteLength).toBe(45);
-        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, [{ id: 1, ship: ship() }]).byteLength).toBe(74);
+        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, []).byteLength).toBe(46);
+        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, [{ id: 1, ship: ship() }]).byteLength).toBe(76);
     });
 
     it('cuts long names on a code point boundary and stays under the client cap', () => {
@@ -76,7 +77,7 @@ describe('wire codec', () => {
         // A snapshot whose count claims more ships than it carries, and one with a NaN.
         const snap = new Uint8Array(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, []));
         const lying = snap.slice();
-        lying[43] = 5;
+        lying[44] = 5;
         expect(decodeSnapshot(lying)).toBeNull();
         const nan = snap.slice();
         new DataView(nan.buffer).setFloat32(16, NaN, true);
@@ -84,6 +85,9 @@ describe('wire codec', () => {
         const flags = snap.slice();
         flags[16 + 18] = 16; // an unknown flag bit
         expect(decodeSnapshot(flags)).toBeNull();
+        const linger = snap.slice();
+        linger[16 + 27] = 31; // more linger than the rule ever gives
+        expect(decodeSnapshot(linger)).toBeNull();
         expect(messageType(new Uint8Array([]))).toBeNull();
     });
 

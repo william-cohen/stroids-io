@@ -28,7 +28,7 @@ class Enemy {
         this.sprite.visible = this.label.visible = shown;
         if (!shown) return;
         poseShipSprite(this.sprite, pose.x, pose.y, pose.angle, pose.thrusting);
-        this.sprite.alpha = shieldAlpha(pose.shielded, performance.now());
+        this.sprite.alpha = shieldAlpha(pose.shielded, performance.now(), pose.shieldLinger > 0);
         this.label.x = pose.x;
         this.label.y = pose.y + NAME_OFFSET;
     }
