@@ -14,7 +14,11 @@ const MAX_CATCH_UP_TICKS = 30;
  * snapshot shows our inputs reaching the server in time again.
  */
 export const SILENT_MS = 250;
-/** This many snapshots in a row (about 270 ms) saying none of our inputs came: held too. */
+/**
+ * This many snapshots in a row (about 270 ms) saying none of our inputs came, while one we
+ * sent was due there: held too. Inputs go only when the keys change, so a snapshot with
+ * none is normal; it counts only while an input of ours is overdue (see Predictor.overdue).
+ */
 export const NO_LEAD_RUN = 4;
 const SNAPSHOT_MS = SNAPSHOT_EVERY * TICK_MS;
 /** Longest an other ship's death waits for the snapshot that has it dead (1 s). */
@@ -35,7 +39,7 @@ export class Session {
     lateInputs = 0;
     /** When the last snapshot came, by the frame clock. */
     private lastSnapshotAt = 0;
-    /** Snapshots in a row that reported no input from us. */
+    /** Snapshots in a row that reported no input from us while one was overdue. */
     private noLeadRun = 0;
     /**
      * Set by a silence, cleared by a snapshot showing our inputs reach the server in time
@@ -136,7 +140,13 @@ export class Session {
         this.latest = snap;
         this.lastSnapshotAt = nowMs;
         for (const o of snap.others) this.interp.add(o.id, snap.tick, o.ship);
-        this.noLeadRun = snap.inputLead === NO_INPUT_LEAD ? this.noLeadRun + 1 : 0;
+        if (snap.inputLead !== NO_INPUT_LEAD) this.noLeadRun = 0;
+        else {
+            // Nothing awaited: the server runs exactly what we sent, and the run starts over.
+            const overdue = this.predictor.overdue(snap, Math.max(0, this.clock.lead));
+            if (overdue === undefined) this.noLeadRun = 0;
+            else if (overdue) this.noLeadRun++;
+        }
         if (snap.inputLead !== NO_INPUT_LEAD && snap.inputLead > 0) this.silenced = false;
         if (snap.inputLead !== NO_INPUT_LEAD) {
             this.lastLead = snap.inputLead;
@@ -168,6 +178,8 @@ export class Session {
     private holdDeaths(nowMs: number): void {
         if (this.lastSnapshotAt > 0 && nowMs - this.lastSnapshotAt > SILENT_MS) this.silenced = true;
         this.predictor.deathsHeld = this.silenced || this.noLeadRun >= NO_LEAD_RUN || nowMs < this.lateUntil;
+        // Only an input arriving in time ends a silence, so while silenced keep sending one (up to the cap).
+        this.predictor.sendEveryTick = this.silenced;
     }
 
     /**

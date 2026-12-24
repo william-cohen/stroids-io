@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, NO_INPUT_LEAD, asteroidAt, copyShip, createShip, makeField, makeNearIndex, shipHitsAsteroid,
-    type Point, type Snapshot,
+    ASTEROID_SEED, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, NO_INPUT_LEAD, asteroidAt, copyShip, createShip, makeField,
+    makeNearIndex, sameShip, shipHitsAsteroid, stepShip,
+    type InputBits, type Point, type Snapshot,
 } from '@stroids/shared';
-import { Predictor } from './Predictor';
+import { HEARTBEAT_TICKS, Predictor, SEND_BURST } from './Predictor';
 
 const field = makeField(ASTEROID_SEED);
 
@@ -75,5 +76,65 @@ describe('Predictor: life', () => {
         pr.reset(snap(100, ship));
         pr.advanceTo(160, 0);
         expect(pr.state.alive).toBe(true);
+    });
+});
+
+describe('Predictor: sending only on change', () => {
+    interface Sent { seq: number; tick: number; bits: InputBits }
+    function flying() {
+        const sent: Sent[] = [];
+        const pr = new Predictor((seq, tick, bits) => sent.push({ seq, tick, bits }));
+        const start = createShip(5000, 5000);
+        pr.reset(snap(100, start));
+        return { pr, sent, start };
+    }
+    /** The server's rule: each tick applies the input stamped for it, or repeats the last (dropping any in `lost`). */
+    function serverRun(start: ReturnType<typeof createShip>, sent: Sent[], to: number, lost = new Set<number>()) {
+        const s = copyShip(start, createShip(0, 0));
+        let bits: InputBits = 0;
+        let ack = 0;
+        for (let t = 101; t <= to; t++) {
+            for (const m of sent) if (m.tick === t && !lost.has(m.seq)) { bits = m.bits; ack = m.seq; }
+            stepShip(s, bits);
+        }
+        return { ship: s, ack };
+    }
+
+    it('sends on a restart, when the keys change and every 2 s, and nothing else', () => {
+        const { pr, sent } = flying();
+        pr.advanceTo(130, 0);
+        expect(sent.map((m) => m.tick)).toEqual([101]); // the restart's, for the clock
+        pr.advanceTo(131, INPUT_THRUST);
+        pr.advanceTo(131 + HEARTBEAT_TICKS - 1, INPUT_THRUST);
+        expect(sent.map((m) => m.tick)).toEqual([101, 131]);
+        pr.advanceTo(131 + HEARTBEAT_TICKS, INPUT_THRUST);
+        expect(sent.map((m) => m.tick)).toEqual([101, 131, 131 + HEARTBEAT_TICKS]);
+        expect(pr.messagesSent).toBe(3);
+    });
+
+    it('keys changing every tick go out at 15/s at most, and prediction matches the server, which repeats the last input', () => {
+        const { pr, sent, start } = flying();
+        const keys = [INPUT_LEFT, INPUT_THRUST | INPUT_RIGHT, 0, INPUT_THRUST];
+        for (let t = 101; t <= 400; t++) pr.advanceTo(t, keys[t % 4]);
+        // 300 ticks = 10 s: 150 at 15/s, plus the burst it starts with.
+        expect(sent.length).toBeLessThanOrEqual(150 + SEND_BURST);
+        expect(sent.length).toBeGreaterThan(140);
+        expect(sameShip(serverRun(start, sent, 400).ship, pr.state)).toBe(true);
+    });
+
+    it('a change dropped as late is found by the snapshot past its tick: replayed as the server ran it, and sent again', () => {
+        const { pr, sent, start } = flying();
+        pr.advanceTo(110, 0);
+        pr.advanceTo(120, INPUT_THRUST); // sends THRUST for 111...
+        const lost = sent.find((m) => m.tick === 111)!;
+        const server = serverRun(start, sent, 115, new Set([lost.seq])); // ...which the server dropped
+        pr.onSnapshot({ ...snap(115, server.ship), ackSeq: server.ack });
+        // Ticks 116-120 replayed under what the server holds (no thrust), so we match it there...
+        expect(sameShip(pr.state, serverRun(start, sent, 120, new Set([lost.seq])).ship)).toBe(true);
+        // ...and the next tick sends the keys again.
+        pr.advanceTo(121, INPUT_THRUST);
+        expect(sent.at(-1)).toMatchObject({ tick: 121, bits: INPUT_THRUST });
+        pr.advanceTo(150, INPUT_THRUST);
+        expect(sameShip(pr.state, serverRun(start, sent, 150, new Set([lost.seq])).ship)).toBe(true);
     });
 });

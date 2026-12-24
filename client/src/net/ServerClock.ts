@@ -6,6 +6,13 @@ export const TARGET_LEAD = 1.5;
 export const MAX_TARGET_LEAD = 6;
 /** The clock never runs more than this much faster or slower than real time. */
 export const MAX_RATE_NUDGE = 0.05;
+/**
+ * A nudge lasts this long, then the clock runs at real time until the next lead comes. Inputs
+ * go only when the keys change (at least every 2 s), so feedback can be 2 s apart, and a
+ * nudge left on that long would overshoot many times over. Leads come every 67 ms while
+ * the keys change, so then this never bites.
+ */
+export const NUDGE_MS = 4 * 2 * TICK_MS;
 /** One lead further off than this, or the smoothed lead further off than SETTLED_RESYNC_TICKS, and the clock jumps instead of nudging. */
 export const RESYNC_TICKS = 8;
 export const SETTLED_RESYNC_TICKS = 4;
@@ -101,6 +108,8 @@ export class ServerClock {
 
     /** When `tick` was last brought up to date (ms, the caller's clock). */
     private atMs = 0;
+    /** `rate` applies until then; after it, real time (see NUDGE_MS). */
+    private nudgeUntilMs = 0;
 
     /**
      * Start from the Welcome: `serverTick` was the server's tick when it answered,
@@ -191,8 +200,12 @@ export class ServerClock {
      */
     advanceTo(nowMs: number): void {
         const dt = nowMs - this.atMs;
+        if (dt > 0) {
+            const nudged = Math.max(0, Math.min(nowMs, this.nudgeUntilMs) - this.atMs);
+            this.tick += (nudged * this.rate + (dt - nudged)) / TICK_MS;
+            if (nowMs >= this.nudgeUntilMs) this.rate = 1;
+        }
         this.atMs = nowMs;
-        if (dt > 0) this.tick += (dt / TICK_MS) * this.rate;
     }
 
     /** The tick to draw the world at (asteroids, and later collisions). */
@@ -250,6 +263,7 @@ export class ServerClock {
         }
         const err = this.lead - this.target;
         this.rate = 1 - Math.max(-MAX_RATE_NUDGE, Math.min(MAX_RATE_NUDGE, err * 0.04));
+        this.nudgeUntilMs = nowMs + NUDGE_MS;
         return false;
     }
 

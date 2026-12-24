@@ -13,6 +13,8 @@ export interface DebugStats {
     renderOffset: number;
     bytesInPerSec: number;
     bytesOutPerSec: number;
+    /** Messages sent a second: inputs go only when the keys change (at most 15/s, at least every 2 s). */
+    messagesOutPerSec: number;
     lateInputs: number;
     resyncs: number;
     /** Frames from a turn key going down to the ship drawn rotated (0 = drawn rotated by the first frame to see the key). */
@@ -52,6 +54,7 @@ export default class DebugOverlay {
             `draw delay   ${s.interpDelay.toFixed(2)} ticks (${(s.interpDelay * TICK_MS).toFixed(0)} ms)   jitter ${s.jitter.toFixed(2)} ticks   rate ${((s.interpRate - 1) * 100).toFixed(1)}%`,
             `late inputs  ${s.lateInputs}   resyncs ${s.resyncs}`,
             `bytes/s      in ${s.bytesInPerSec.toFixed(0)}  out ${s.bytesOutPerSec.toFixed(0)}`,
+            `msgs/s out   ${s.messagesOutPerSec.toFixed(1)}`,
             `turn lag     ${s.turnLatencyFrames ?? '-'}   fps ${s.fps.toFixed(0)}`,
         ].join('\n');
     }

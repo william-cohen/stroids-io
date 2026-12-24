@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, asteroidAt, copyShip, createShip, makeField, makeNearIndex, shipHitsAsteroid,
+    ASTEROID_SEED, INPUT_LEFT, INPUT_RIGHT, NO_INPUT_LEAD, asteroidAt, copyShip, createShip, makeField, makeNearIndex, shipHitsAsteroid,
     type Point, type ShipState, type Snapshot,
 } from '@stroids/shared';
 import { Session } from './Session';
@@ -46,6 +46,43 @@ describe('Session: holding predicted deaths', () => {
         const s = run(-2);
         expect(s.predictor.predictedDeaths).toEqual([]);
         expect(s.predictor.state.alive).toBe(true); // flying through, until the server says
+    });
+});
+
+/**
+ * Snapshots every 2 ticks reporting no input from us, while the keys (turning only, so the
+ * ship stays parked on the rock's path) change every frame. `applied`: whether the server says
+ * it applied them all (ackSeq) or none.
+ */
+function noLeads(applied: boolean): Session {
+    const { ship, hit } = parked();
+    const s = new Session(() => {});
+    const start = hit - 12;
+    s.onWelcome({ you: 1, tick: start, epochMs: 0, seed: ASTEROID_SEED }, 0, 0);
+    s.onSnapshot({ tick: start, ackSeq: 0, inputLead: 3, leaderId: 0, leaderScore: 0, you: ship, others: [] }, 0);
+    const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false };
+    let frame = 0;
+    for (let k = 1; k <= 8; k++) {
+        const at = (k * 2000) / 30;
+        for (let now = at - 66; now < at; now += 16) s.frame(now, 16, frame++ % 2 ? INPUT_LEFT : INPUT_RIGHT, pose);
+        const you = copyShip(ship, createShip(0, 0));
+        you.score = s.predictor.state.score;
+        s.onSnapshot({ tick: start + 2 * k, ackSeq: applied ? s.predictor.seq : 0, inputLead: NO_INPUT_LEAD, leaderId: 0, leaderScore: 0, you, others: [] }, at);
+    }
+    for (let now = 540; now < 700; now += 16) s.frame(now, 16, 0, pose);
+    expect(s.predictor.tick).toBeGreaterThan(hit);
+    return s;
+}
+
+describe('Session: snapshots with no input from us (inputs go only on change)', () => {
+    it('hold nothing while every input sent has been applied: nothing is awaited', () => {
+        expect(noLeads(true).predictor.predictedDeaths.length).toBe(1);
+    });
+
+    it('hold deaths once four in a row come while inputs we sent are overdue', () => {
+        const s = noLeads(false);
+        expect(s.predictor.predictedDeaths).toEqual([]);
+        expect(s.predictor.heldDeaths.length).toBeGreaterThan(0);
     });
 });
 

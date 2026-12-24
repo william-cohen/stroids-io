@@ -94,7 +94,7 @@ class Game {
         const stats: DebugStats = {
             rttMs: 0, inputLead: 0, lastLead: 0, clockRate: 1, tick: 0,
             reconcileError: 0, maxReconcileError: 0, corrections: 0, renderOffset: 0,
-            bytesInPerSec: 0, bytesOutPerSec: 0, lateInputs: 0, resyncs: 0,
+            bytesInPerSec: 0, bytesOutPerSec: 0, messagesOutPerSec: 0, lateInputs: 0, resyncs: 0,
             turnLatencyFrames: null, fps: 0,
             shipsInView: 0, interpDepth: 0, held: 0, interpDelay: 3, jitter: 0, interpRate: 1,
         };
@@ -105,7 +105,7 @@ class Game {
         let turnFrame: number | null = null;
         let turnFrom = 0;
         let turning = false;
-        let rateWindow = { at: performance.now(), bytesIn: 0, bytesOut: 0, frames: 0 };
+        let rateWindow = { at: performance.now(), bytesIn: 0, bytesOut: 0, messagesOut: 0, frames: 0 };
         let shownAt = 0;
 
         function connect(): void {
@@ -274,8 +274,9 @@ class Game {
             if (span >= 1000 && conn) {
                 stats.bytesInPerSec = ((conn.bytesIn - rateWindow.bytesIn) * 1000) / span;
                 stats.bytesOutPerSec = ((conn.bytesOut - rateWindow.bytesOut) * 1000) / span;
+                stats.messagesOutPerSec = ((conn.messagesOut - rateWindow.messagesOut) * 1000) / span;
                 stats.fps = (rateWindow.frames * 1000) / span;
-                rateWindow = { at: now, bytesIn: conn.bytesIn, bytesOut: conn.bytesOut, frames: 0 };
+                rateWindow = { at: now, bytesIn: conn.bytesIn, bytesOut: conn.bytesOut, messagesOut: conn.messagesOut, frames: 0 };
             }
             const { clock, predictor } = session;
             stats.rttMs = clock.rttMs;
