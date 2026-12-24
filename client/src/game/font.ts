@@ -1,4 +1,4 @@
-/** The HUD font (VT323, declared in index.css) and the HUD layout that depends on its sizes. */
+/** The HUD font (VT323, declared in style.css) and the HUD layout that depends on its sizes. */
 export const FONT = 'VT323';
 
 /** Text sizes in px. VT323 is small for its em, so these run larger than a usual UI font. */
