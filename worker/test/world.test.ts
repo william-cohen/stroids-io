@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { TestHarness } from 'wrangler';
 import {
-    INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType, NO_INPUT_LEAD, TICK_MS,
+    INPUT_RIGHT, INPUT_THRUST, MsgType, NO_INPUT_LEAD, TICK_MS,
     copyShip, createShip, encodeHello, makeField, makeNearIndex, shipHitsAsteroid, stepPlayer, type Snapshot,
 } from '@stroids/shared';
 import { devSpawnFrom, type Env, type WorldStats } from '../src/World';
@@ -77,51 +77,58 @@ describe('the Worker', () => {
 
 describe('World', () => {
     it('hello -> welcome with the world clock, then snapshots at 15 Hz', async () => {
+        const before = Date.now();
         const c = await join('Ada');
+        const after = Date.now();
         const w = c.welcome!;
         expect(w.you).toBeGreaterThan(0);
-        expect(Math.abs(w.tick - (Date.now() - w.epochMs) / TICK_MS)).toBeLessThan(5);
+        // The server read its clock while handling our Hello, between our two readings of ours.
+        expect(w.tick).toBeGreaterThanOrEqual((before - w.epochMs) / TICK_MS - 1);
+        expect(w.tick).toBeLessThanOrEqual((after - w.epochMs) / TICK_MS + 1);
         const first = await c.snapshotAt(0);
         const later = await c.snapshotAt(first.tick + 10);
-        expect(later.tick - first.tick).toBe(10);
-        expect(c.snapshots.every((s) => s.tick % 2 === 0)).toBe(true);
+        // A snapshot every 2nd tick, in order. A server that stalled skips ticks to catch up,
+        // so how many ticks apart two snapshots are is not fixed.
+        expect(later.tick).toBeGreaterThanOrEqual(first.tick + 10);
+        expect(c.snapshots.every((s, i) => s.tick % 2 === 0 && (i === 0 || s.tick > c.snapshots[i - 1].tick))).toBe(true);
         expect(first.inputLead).toBe(NO_INPUT_LEAD);
         expect(first.others).toEqual([]);
         expect((await stats()).loopRunning).toBe(true);
     });
 
-    it('applies each input at exactly the tick it is stamped with', async () => {
+    it('applies the inputs it is sent, and acks them', async () => {
         const c = await join();
         const start = await c.snapshotAt(0);
-        const inputs = new Map<number, number>();
-        let lastSeq = 0;
-        for (let t = start.tick + 4; t <= start.tick + 30; t++) {
-            const bits = t < start.tick + 12 ? INPUT_THRUST | INPUT_RIGHT : t < start.tick + 20 ? INPUT_LEFT : INPUT_THRUST;
-            inputs.set(t, bits);
-            lastSeq = c.input(t, bits);
-        }
-        const end = await c.snapshotAt(start.tick + 40);
-        expect(end.you).toEqual(replay(c, start, end.tick, inputs));
-        expect(end.ackSeq).toBe(lastSeq);
-        const leads = c.snapshots.filter((s) => s.tick > start.tick && s.inputLead !== NO_INPUT_LEAD).map((s) => s.inputLead);
-        expect(leads.length).toBeGreaterThan(0);
-        expect(Math.min(...leads)).toBeGreaterThan(0);
+        const before = await stats();
+        // 41 inputs, each for its own tick and 10 to 50 ticks (the server takes up to 60) ahead of the
+        // server's, so a pause of a third of a second before sending does not make any too late.
+        // A server that stalls skips the ticks it cannot run, and an input stamped for one is lost
+        // with it, so whether a given input lands is up to the server's speed. Some do, the ship
+        // turns (a tick with no input repeats the last, so one landing is enough), and the server
+        // acks. Which tick each input applies at exactly is checked in inputs.test.ts, in virtual time.
+        let seq = 0;
+        for (let t = before.tick + 10; t <= before.tick + 50; t++) seq = c.input(t, INPUT_RIGHT);
+        const end = await c.snapshotAt(before.tick + 52);
+        expect((await stats()).applied).toBeGreaterThan(before.applied);
+        expect(end.ackSeq).toBeGreaterThan(0);
+        expect(end.ackSeq).toBeLessThanOrEqual(seq);
+        expect(end.you.angle).not.toBe(start.you.angle);
     });
 
-    it('drops an input that arrives after its tick, repeats the last one and reports the lateness', async () => {
+    it('does not apply an input stamped for a tick already stepped', async () => {
         const c = await join();
         const s0 = await c.snapshotAt(0);
-        const onTime = s0.tick + 4;
-        c.input(onTime, INPUT_RIGHT);
-        const s1 = await c.snapshotAt(onTime + 2);
-        const before = (await stats()).droppedLate;
-        c.input(s1.tick - 1, INPUT_THRUST); // already stepped
-        const s2 = await c.until(() => c.snapshots.find((s) => s.tick > s1.tick && s.inputLead !== NO_INPUT_LEAD));
-        expect(s2.inputLead).toBeLessThanOrEqual(0);
-        expect((await stats()).droppedLate).toBe(before + 1);
-        // The thrust never happened: the ship kept turning right.
-        expect(s2.you).toEqual(replay(c, s1, s2.tick, new Map(), INPUT_RIGHT));
-        expect(s2.you.thrusting).toBe(false);
+        const before = await stats();
+        expect(before.tick).toBeGreaterThan(1);
+        // The server's tick only moves forward, so a tick it had stepped when it answered
+        // `stats` is late however long the frame takes to arrive, and is never applied.
+        // Whether it is counted (droppedLate) or let go free because a stall made it late
+        // depends on the server's speed, so this checks only what holds either way. The counter
+        // and the lead the next snapshot reports are checked in inputs.test.ts, in virtual time.
+        c.input(before.tick - 1, INPUT_THRUST);
+        const later = await c.snapshotAt(before.tick + 30);
+        expect(later.you).toEqual(replay(c, s0, later.tick, new Map()));
+        expect(later.you.thrusting).toBe(false);
     });
 
     it('spawns clear of rocks and alive', async () => {
@@ -169,30 +176,50 @@ describe('World', () => {
         expect((await c.until(() => c.closed)).code).toBe(1008);
     });
 
-    it('drops a burst over the rate budget but keeps the player', async () => {
+    it('keeps the player after a burst over the rate budget', async () => {
         const c = await join();
-        const s0 = await c.snapshotAt(0);
+        await c.snapshotAt(0);
         const before = await stats();
-        for (let i = 0; i < MSG_BURST + 40; i++) c.input(s0.tick + 2 + (i % 50), 0);
-        await c.snapshotAt(s0.tick + 10);
+        // Stamped ahead of the server's tick, so a stall cannot make them late.
+        for (let i = 0; i < MSG_BURST + 40; i++) c.input(before.tick + 10 + (i % 40), 0);
+        // How many of these the server drops is not fixed here: after a stall it refills every
+        // bucket, since what queued behind the stall is not a flood, and then the whole burst fits.
+        // The exact count and the refill are checked in inputs.test.ts, in virtual time, and that a
+        // sustained flood is dropped and closed by the flood test below. What holds either way is
+        // that 40 over the budget is not a flood: the server still serves this player.
+        const after = await c.snapshotAt(before.tick + 10);
+        expect(after.tick).toBeGreaterThanOrEqual(before.tick + 10);
         const st = await stats();
-        expect(st.droppedRate - before.droppedRate).toBeGreaterThan(0);
         expect(st.players).toBe(1);
+        expect(st.kicked).toBe(before.kicked);
         expect(c.closed).toBeUndefined();
     });
 
     it('closes a flooding socket with 1008 and keeps serving a good player', { timeout: 20_000 }, async () => {
         const good = await join('good');
         const flood = await join('flood');
-        const s0 = await good.snapshotAt(0);
-        const kicked0 = (await stats()).kicked;
-        for (let i = 0; i < 5000; i++) flood.input(s0.tick + 2 + (i % 50), 0);
-        // Promptly: the server drops the flooder within 2 s (in practice by its ~180th frame).
-        await until(async () => (await stats()).kicked > kicked0, 2000);
-        expect((await stats()).players).toBe(1);
-        expect(await closeCode(flood)).toBe(1008);
-        const later = await good.snapshotAt(s0.tick + 30);
-        expect(later.others).toEqual([]);
+        await good.snapshotAt(0);
+        // The good player is idle too, as far as the server can tell, and must not be dropped for it
+        // however long the flood takes to be dealt with: an input for a tick ahead is a sign of life.
+        const alive = setInterval(() => good.input(good.snapshots.at(-1)!.tick + 30, 0), 200);
+        try {
+            const start = await stats();
+            const kicked0 = start.kicked;
+            for (let i = 0; i < 5000; i++) flood.input(start.tick + 10 + (i % 40), 0);
+            // How soon is a matter of the server's speed, so this waits for it. That it is by the
+            // flooder's ~180th frame, within 2 s of a flood at 200 messages a second, is checked
+            // under virtual time in netsim.test.ts.
+            await until(async () => (await stats()).kicked > kicked0, 10_000);
+            const st = await stats();
+            expect(st.players).toBe(1);
+            // The flooder left the world the moment it was kicked, so a snapshot from any later tick shows nobody.
+            const later = await good.snapshotAt(st.tick + 2);
+            expect(later.others).toEqual([]);
+            expect(await closeCode(flood)).toBe(1008);
+            expect(good.closed).toBeUndefined();
+        } finally {
+            clearInterval(alive);
+        }
     });
 
     it('closes a socket that sends a truncated Hello', async () => {
@@ -267,9 +294,12 @@ describe('World', () => {
         expect(later.ticksRun).toBe(stopped.ticksRun);
         expect(later.players).toBe(0);
 
+        const before = Date.now();
         const c = await join();
+        const after = Date.now();
         expect(c.welcome!.epochMs).toBe(epoch);
-        expect(Math.abs(c.welcome!.tick - (Date.now() - epoch) / TICK_MS)).toBeLessThan(5);
+        expect(c.welcome!.tick).toBeGreaterThanOrEqual((before - epoch) / TICK_MS - 1);
+        expect(c.welcome!.tick).toBeLessThanOrEqual((after - epoch) / TICK_MS + 1);
         expect((await stats()).loopStarts).toBe(later.loopStarts + 1);
     });
 
