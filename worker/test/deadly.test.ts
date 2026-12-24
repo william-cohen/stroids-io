@@ -271,7 +271,11 @@ describe('the stall rule', () => {
         // clear of it when the stall begins and on the first stepped tick, touching it later.
         const sim = await startSim({ asteroids: 1 });
         const c = sim.join({ lagMs: 0, jitterMs: 0 });
-        await sim.run(4000); // past the spawn shield
+        // Past the spawn shield: it ends SHIELD_LINGER_TICKS after the first thrust.
+        c.bits = INPUT_THRUST;
+        await sim.run(500);
+        c.bits = 0;
+        await sim.run(SHIELD_LINGER_TICKS * TICK_MS + 1000);
         const t0 = sim.stats().tick;
         const stepFrom = t0 + 60 - MAX_CATCH_UP + 1;
         const field = makeField(DEFAULT_WORLD_SEED, 1);
