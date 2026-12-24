@@ -53,6 +53,22 @@ describe('Predictor: life', () => {
         expect(pr.offsetSize()).toBe(0); // no smoothing across a life change
     });
 
+    it('while deaths are held it flies through the rock, and dies only when the server says so', () => {
+        const ship = parkedInPath(100);
+        const pr = new Predictor(() => {});
+        pr.setLife(makeNearIndex(field), 1);
+        pr.reset(snap(100, ship));
+        pr.deathsHeld = true;
+        pr.advanceTo(160, 0);
+        expect(pr.predictedDeaths).toEqual([]);
+        expect(pr.state.alive).toBe(true);
+        // Unheld, a snapshot from before the hit replays it by the server's rules: dead.
+        pr.deathsHeld = false;
+        pr.onSnapshot(snap(110, copyShip(ship, createShip(0, 0))));
+        expect(pr.state.alive).toBe(false);
+        expect(pr.predictedDeaths).toEqual([]); // the server's death, not a prediction
+    });
+
     it('without a field (before Welcome) it only flies', () => {
         const ship = parkedInPath(100);
         const pr = new Predictor(() => {});

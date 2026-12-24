@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MsgType, RESPAWN_TICKS, TICK_MS, decodeLeader, encodeHello, messageType } from '@stroids/shared';
 import { startSim, type NetOptions } from './netsim';
+import { SILENT_MS } from '../../client/src/net/Session';
 import { MAX_CATCH_UP } from '../src/World';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
@@ -16,22 +17,25 @@ async function crowd(net: NetOptions, players: number, seconds: number) {
     let predicted = 0;
     let missed = 0;
     let phantom = 0;
+    let held = 0;
     let lifeMispredictions = 0;
     for (const c of cs) {
         // Only deaths the server has had time to report.
         const last = c.session.latest!.tick;
         const s = new Set(c.session.serverDeaths.filter((t) => t <= last));
         const p = new Set(c.session.predictor.predictedDeaths.filter((t) => t <= last));
+        const h = new Set(c.session.predictor.heldDeaths);
         server += s.size;
         predicted += p.size;
-        for (const t of s) if (!p.has(t)) missed++;
+        // Held back (inputs late or the server silent) and shown when the server said: late, not missed.
+        for (const t of s) if (!p.has(t)) h.has(t) ? held++ : missed++;
         for (const t of p) if (!s.has(t)) phantom++;
         lifeMispredictions += c.session.predictor.lifeMispredictions;
     }
     const st = sim.stats();
     return {
         net: `lag ${net.lagMs} jitter ${net.jitterMs}`, players, seconds,
-        serverDeaths: server, predictedDeaths: predicted, missed, phantom, lifeMispredictions,
+        serverDeaths: server, predictedDeaths: predicted, held, missed, phantom, lifeMispredictions,
         respawns: st.respawns, droppedLate: st.droppedLate, cs, sim,
     };
 }
@@ -53,8 +57,10 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
     it('you die on the tick of contact, before the server can say so, and respawn 3 s later', async () => {
         const { cs } = await crowd({ lagMs: 200, jitterMs: 30 }, 1, 60);
         const c = cs[0];
-        const first = c.session.serverDeaths[0];
-        expect(c.session.predictor.predictedDeaths[0]).toBe(first);
+        // The first death not held back (one in the first second, while the clock settles, may be).
+        const held = new Set(c.session.predictor.heldDeaths);
+        const first = c.session.serverDeaths.find((t) => !held.has(t))!;
+        expect(c.session.predictor.predictedDeaths).toContain(first);
         // The local clock runs ahead of the server by half the round trip plus the buffer,
         // so the predicted death is drawn at least ~100 ms before Died could arrive.
         expect(c.session.clock.tick - c.session.latest!.tick).toBeGreaterThan(100 / TICK_MS);
@@ -162,6 +168,57 @@ describe('the stall rule', () => {
         expect(after.graceGiven - before.graceGiven).toBe(after.deaths > before.deaths ? 0 : 1);
         expect(after.tick).toBe(Math.floor((Date.now() - (sim.world as unknown as { epochMs: number }).epochMs) / TICK_MS));
     });
+});
+
+describe('a stalled world, with real clients over the network', () => {
+    /**
+     * Run 8 wandering players for 10 s, stall the World `stallMs`, then run 10 s more.
+     * Each predicted death is timed (sampled every frame) so a phantom can be told apart:
+     * `unknowable` ones were predicted before the client could have noticed the silence
+     * (the last snapshot's trip plus SILENT_MS); `held` ones after, which the hold must stop.
+     */
+    async function stalled(stallMs: number, net: NetOptions, wakeLast = false) {
+        const sim = await startSim();
+        const cs = Array.from({ length: 8 }, (_, i) => sim.join({ ...net, seed: 30 + i }));
+        cs.forEach((c, i) => sim.wander(c, 300 + i));
+        const madeAt = cs.map(() => new Map<number, number>());
+        setInterval(() => cs.forEach((c, i) => {
+            for (const t of c.session.predictor.predictedDeaths) if (!madeAt[i].has(t)) madeAt[i].set(t, Date.now());
+        }), 1000 / 60);
+        await sim.run(10_000);
+        const before = sim.stats();
+        const stallAt = Date.now();
+        sim.stall(stallMs, { wakeLast });
+        await sim.run(stallMs + 10_000);
+        const noticeAt = stallAt + (net.lagMs + net.jitterMs) / 2 + SILENT_MS + 1000 / 60;
+        let unknowable = 0;
+        let held = 0;
+        cs.forEach((c, i) => {
+            const last = c.session.latest!.tick;
+            const server = new Set(c.session.serverDeaths);
+            for (const t of c.session.predictor.predictedDeaths) {
+                if (t > last || server.has(t)) continue;
+                if (madeAt[i].get(t)! < noticeAt) unknowable++;
+                else held++;
+            }
+        });
+        return { sim, before, after: sim.stats(), unknowable, held };
+    }
+
+    it.each([false, true])('a 10 s stall kicks nobody: the inputs queued meanwhile are late, not a flood (tick run after them: %s)', async (wakeLast) => {
+        const { sim, before, after } = await stalled(10_000, { lagMs: 260, jitterMs: 40 }, wakeLast);
+        const players = (sim.world as unknown as { players: Map<unknown, unknown> }).players;
+        expect(after.kicked).toBe(0);
+        expect(players.size).toBe(8);
+        expect(after.droppedRate - before.droppedRate).toBe(0);
+        expect(after.droppedLate - before.droppedLate).toBeGreaterThan(8 * 200); // ~300 each
+    }, 60_000);
+
+    it.each([1000, 3000, 10_000])('a %i ms stall: no phantom death once the client can tell the server is silent', async (ms) => {
+        const { unknowable, held, after, before } = await stalled(ms, { lagMs: 260, jitterMs: 40 });
+        console.log(JSON.stringify({ stallMs: ms, held, unknowable, deaths: after.deaths - before.deaths, graceGiven: after.graceGiven - before.graceGiven }));
+        expect(held).toBe(0);
+    }, 60_000);
 });
 
 describe('the leader leaving', () => {

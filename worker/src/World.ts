@@ -59,6 +59,14 @@ export const MSG_BURST = 120;
  */
 export const FLOOD_STRIKES = 60;
 export const FLOOD_WINDOW_MS = 1000;
+/**
+ * After a stall, for this long, inputs for ticks already run or skipped are dropped as late
+ * without spending the budget: they are the ones every client sent while the world was stuck,
+ * all arriving at once, and would otherwise read as a flood (a 4 s stall queues 120 each).
+ */
+export const STALL_SETTLE_MS = 1000;
+/** The loop this many ticks behind (100 ms) is a stall, not timer jitter. */
+export const STALL_TICKS = 3;
 export const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
@@ -151,6 +159,8 @@ export class World {
     private readonly players = new Map<WebSocket, Player>();
     private nextId = 1;
     private timer: ReturnType<typeof setTimeout> | undefined;
+    /** Until when a stall's queued inputs are let through as late, not counted as a flood. */
+    private settleUntil = 0;
     private readonly others: OtherShip[] = [];
     /** Rebuilt on snapshot ticks only; ships move every tick but nobody looks between snapshots. */
     private readonly grid = new ShipGrid<Player>();
@@ -257,6 +267,10 @@ export class World {
         // Frames still queued from a socket we closed (a flood) cost nothing more.
         if (ws.readyState !== WebSocket.OPEN) return;
         const player = this.players.get(ws);
+        if (player && this.lateFromStall(message)) {
+            this.stats.droppedLate++;
+            return;
+        }
         if (player && !this.spendToken(player)) {
             this.stats.droppedRate++;
             const now = this.now();
@@ -386,6 +400,21 @@ export class World {
         if (this.players.size === 0) this.stopLoop();
     }
 
+    /**
+     * True for an input that comes during or just after a stall for a tick already run or
+     * that will be skipped: late whatever it says, so it is dropped without costing budget.
+     * Outside a stall this is always false and the budget applies as usual.
+     */
+    private lateFromStall(message: ArrayBuffer | string): boolean {
+        if (typeof message === 'string' || messageType(message) !== MsgType.Input) return false;
+        const now = this.now();
+        const wall = this.tickAt(now);
+        const stalled = wall - this.tick > STALL_TICKS;
+        if (!stalled && now >= this.settleUntil) return false;
+        const input = decodeInput(message);
+        return input !== null && input.tick <= Math.max(this.tick, wall - MAX_CATCH_UP);
+    }
+
     private spendToken(p: Player): boolean {
         const t = this.now();
         p.tokens = Math.min(MSG_BURST, p.tokens + ((t - p.tokensAt) * MSG_RATE) / 1000);
@@ -419,7 +448,18 @@ export class World {
     }
 
     private readonly wake = (): void => {
-        const target = this.tickAt(this.now());
+        const now = this.now();
+        const target = this.tickAt(now);
+        if (target - this.tick > STALL_TICKS) {
+            // A stall (any catch-up, not just a skip). The world was stuck, not the clients:
+            // forgive whatever their queued messages cost, and let the late ones settle.
+            for (const p of this.players.values()) {
+                p.tokens = MSG_BURST;
+                p.tokensAt = now;
+                p.strikes = 0;
+            }
+            this.settleUntil = now + STALL_SETTLE_MS;
+        }
         if (target - this.tick > MAX_CATCH_UP) {
             this.tick = target - MAX_CATCH_UP;
             this.lives.skipped(this.players);

@@ -91,7 +91,9 @@ export function killShip(s: ShipState, tick: number): void {
  * and respawns on its `respawnTick`. A live one flies (`stepShip`), then meets the asteroids
  * as they are at `tick`: touching one kills it, unless it has `grace`, which lasts until the
  * first tick it touches none, or is `shielded`: a fresh spawn, until its first input (this
- * tick's counts) or SPAWN_SHIELD_TICKS after spawning. Surviving a tick scores.
+ * tick's counts) or SPAWN_SHIELD_TICKS after spawning. The shield hands over to grace, so a
+ * rock that drifted onto the ship while it was shielded doesn't kill it the tick the shield
+ * drops. Surviving a tick scores.
  */
 export function stepPlayer(s: ShipState, bits: InputBits, tick: number, index: NearIndex, id: number): LifeEvent {
     if (!s.alive) {
@@ -99,7 +101,10 @@ export function stepPlayer(s: ShipState, bits: InputBits, tick: number, index: N
         spawnShip(s, index, id, tick);
         return LifeEvent.Respawned;
     }
-    if (s.shielded && ((bits & INPUT_MASK) !== 0 || tick >= s.respawnTick + SPAWN_SHIELD_TICKS)) s.shielded = false;
+    if (s.shielded && ((bits & INPUT_MASK) !== 0 || tick >= s.respawnTick + SPAWN_SHIELD_TICKS)) {
+        s.shielded = false;
+        s.grace = true;
+    }
     stepShip(s, bits);
     if (shipHitsAsteroid(s, index, tick)) {
         if (!s.grace && !s.shielded) {

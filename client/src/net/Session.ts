@@ -1,5 +1,5 @@
 import {
-    NO_INPUT_LEAD, makeField, makeNearIndex,
+    NO_INPUT_LEAD, SNAPSHOT_EVERY, TICK_MS, makeField, makeNearIndex,
     type AsteroidField, type Died, type Enter, type InputBits, type Leader, type Leave, type Snapshot, type Welcome,
 } from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
@@ -8,6 +8,15 @@ import { Predictor, type Pose } from '../predict/Predictor';
 
 /** Further behind than this (a background tab) and prediction restarts from the server. */
 const MAX_CATCH_UP_TICKS = 30;
+/**
+ * No snapshot for this long (they come every 67 ms, so 3 or 4 missing) and the server
+ * or the line is stalled: predicted deaths are held (see Predictor.deathsHeld) until a
+ * snapshot shows our inputs reaching the server in time again.
+ */
+export const SILENT_MS = 250;
+/** This many snapshots in a row (about 270 ms) saying none of our inputs came: held too. */
+export const NO_LEAD_RUN = 4;
+const SNAPSHOT_MS = SNAPSHOT_EVERY * TICK_MS;
 
 /**
  * One connection's netcode, without the socket or the screen: the server clock, the
@@ -22,6 +31,20 @@ export class Session {
     welcome: Welcome | undefined;
     latest: Snapshot | undefined;
     lateInputs = 0;
+    /** When the last snapshot came, by the frame clock. */
+    private lastSnapshotAt = 0;
+    /** Snapshots in a row that reported no input from us. */
+    private noLeadRun = 0;
+    /**
+     * Set by a silence, cleared by a snapshot showing our inputs reach the server in time
+     * again: just after a stall it is still running ticks without them (or has skipped them).
+     */
+    private silenced = false;
+    /**
+     * Until when inputs we have sent may still reach the server late: one round trip after
+     * a snapshot said one did (they are sent in order, so the rest are on their way).
+     */
+    private lateUntil = 0;
     lastLead = 0;
     maxError = 0;
     /** The world's asteroid field, from Welcome's seed (the same one every client builds). */
@@ -98,11 +121,18 @@ export class Session {
     onSnapshot(snap: Snapshot, nowMs: number): void {
         if (!this.welcome) return;
         this.latest = snap;
+        this.lastSnapshotAt = nowMs;
         for (const o of snap.others) this.interp.add(o.id, snap.tick, o.ship);
+        this.noLeadRun = snap.inputLead === NO_INPUT_LEAD ? this.noLeadRun + 1 : 0;
+        if (snap.inputLead !== NO_INPUT_LEAD && snap.inputLead > 0) this.silenced = false;
         if (snap.inputLead !== NO_INPUT_LEAD) {
             this.lastLead = snap.inputLead;
-            if (snap.inputLead <= 0) this.lateInputs++;
+            if (snap.inputLead <= 0) {
+                this.lateInputs++;
+                this.lateUntil = nowMs + this.clock.rttMs + 2 * SNAPSHOT_MS;
+            }
         }
+        this.holdDeaths(nowMs);
         const before = this.clock.tick;
         if (this.clock.onSnapshot(snap, this.predictor.seq, nowMs)) {
             // Jumped back: inputs sent for ticks past the new clock were most likely
@@ -116,6 +146,18 @@ export class Session {
     }
 
     /**
+     * Hold predicted deaths from a silence until our inputs reach the server in time again,
+     * while snapshot after snapshot says none of them reached it, and for a round trip after
+     * one arrived late (mostly just after joining, while the clock settles): the server is
+     * running ticks without them (or skipping them, after a stall), so a death we predict
+     * may not happen there.
+     */
+    private holdDeaths(nowMs: number): void {
+        if (this.lastSnapshotAt > 0 && nowMs - this.lastSnapshotAt > SILENT_MS) this.silenced = true;
+        this.predictor.deathsHeld = this.silenced || this.noLeadRun >= NO_LEAD_RUN || nowMs < this.lateUntil;
+    }
+
+    /**
      * One animation frame at `nowMs` (`dtMs` since the last one) under `bits`. Fills
      * `pose`; returns false until the first snapshot.
      */
@@ -123,6 +165,7 @@ export class Session {
         if (!this.latest) return false;
         const { clock, predictor } = this;
         clock.advanceTo(nowMs);
+        this.holdDeaths(nowMs);
         this.interp.update(clock.interpTick(nowMs));
         const target = Math.floor(clock.tick);
         if (!predictor.started || target - predictor.tick > MAX_CATCH_UP_TICKS) predictor.reset(this.latest);

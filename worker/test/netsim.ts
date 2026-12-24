@@ -83,6 +83,26 @@ export async function startSim(simOpts: { asteroids?: number } = {}) {
     const world = new World(ctx, {} as never, Date.now, simOpts.asteroids);
     await vi.advanceTimersByTimeAsync(0);
 
+    // A stall: until `stalledUntil` the World runs nothing. Its tick timer and every message
+    // that reaches it wait in `held`, in the order they came, and all run when it ends,
+    // as a Durable Object's queued events would.
+    // `wakeLast` runs the held tick after the messages instead, the other order a runtime might pick.
+    let stalledUntil = 0;
+    const held: (() => void)[] = [];
+    const toWorld = (f: () => void) => (Date.now() < stalledUntil ? held.push(f) : f());
+    const w = world as unknown as { wake: () => void };
+    const wake = w.wake;
+    w.wake = () => (Date.now() < stalledUntil ? held.push(wake) : wake());
+    function stall(ms: number, { wakeLast = false } = {}): void {
+        stalledUntil = Date.now() + ms;
+        setTimeout(() => {
+            const all = held.splice(0);
+            const last = wakeLast ? all.find((f) => f === wake) : undefined;
+            for (const f of all) if (f !== last) f();
+            last?.();
+        }, ms);
+    }
+
     const clients: SimClient[] = [];
 
     function join(opts: NetOptions): SimClient {
@@ -114,12 +134,12 @@ export async function startSim(simOpts: { asteroids?: number } = {}) {
         sockets.push(ws);
         c.session = new Session((seq, tick, bits) => {
             const msg = encodeInput(seq, tick, bits);
-            up(() => world.webSocketMessage(ws, msg));
+            up(() => toWorld(() => world.webSocketMessage(ws, msg)));
         }, simOpts.asteroids);
         c.ws = ws;
         const helloAt = Date.now();
         const hello = encodeHello('sim');
-        up(() => world.webSocketMessage(ws, hello));
+        up(() => toWorld(() => world.webSocketMessage(ws, hello)));
 
         let last = Date.now();
         setInterval(() => {
@@ -170,7 +190,7 @@ export async function startSim(simOpts: { asteroids?: number } = {}) {
     }
 
     return {
-        world, join, wander, rawSocket, place,
+        world, join, wander, rawSocket, place, stall,
         stats: (): WorldStats => world.getStats(),
         run: (ms: number) => vi.advanceTimersByTimeAsync(ms),
     };

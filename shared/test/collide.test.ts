@@ -204,6 +204,23 @@ describe('stepPlayer', () => {
         expect(died).toBe(true);
     });
 
+    it('a shield that runs out while a rock overlaps the ship hands over to grace, not death', () => {
+        const { index, s } = inPath(60);
+        // The first tick the rock touches the still ship, and the shield running out the tick after.
+        let h = 200;
+        while (!shipHitsAsteroid(s, index, h)) h++;
+        expect(shipHitsAsteroid(s, index, h + 1)).toBe(true);
+        Object.assign(s, { shielded: true, respawnTick: h + 1 - SPAWN_SHIELD_TICKS });
+        let died = false;
+        for (let t = 200; t <= h + 1; t++) died ||= stepPlayer(s, 0, t, index, 7) === LifeEvent.Died;
+        expect(died).toBe(false);
+        expect(s).toMatchObject({ shielded: false, grace: true, alive: true });
+        // Grace lasts until the rock has passed, then the next rock is deadly as ever.
+        for (let t = h + 2; shipHitsAsteroid(s, index, t - 1); t++) died ||= stepPlayer(s, 0, t, index, 7) === LifeEvent.Died;
+        expect(died).toBe(false);
+        expect(s.grace).toBe(false);
+    });
+
     it('every spawn and respawn starts shielded; death clears it', () => {
         const index = makeNearIndex(field);
         const s = createShip(0, 0);

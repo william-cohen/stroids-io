@@ -23,6 +23,11 @@ export interface Pose { x: number; y: number; angle: number; thrusting: boolean;
 /** Deaths kept for tests: the ticks the predictor first saw the ship die on. */
 const DEATHS_KEPT = 256;
 
+function keep(list: number[], tick: number): void {
+    list.push(tick);
+    if (list.length > DEATHS_KEPT) list.shift();
+}
+
 /**
  * Client-side prediction for the local ship.
  *
@@ -53,6 +58,17 @@ export class Predictor {
      * could correct it): the predicted deaths, newest last, for tests and counters.
      */
     readonly predictedDeaths: number[] = [];
+    /**
+     * While set, a rock our ship meets doesn't kill it here: it flies on as if under grace,
+     * and only the server's word (a snapshot that has it dead) shows the death. Session sets
+     * this while the server is silent or our inputs aren't reaching it, when what we predict
+     * is likely not what it will run.
+     */
+    deathsHeld = false;
+    /** Ticks a first-time step would have killed our ship, had deaths not been held; for tests. */
+    readonly heldDeaths: number[] = [];
+    /** Set by `step` when it held a death back. */
+    private held = false;
     /** Snapshots whose life (alive, respawn tick, score or grace) differed from our prediction at that tick. */
     lifeMispredictions = 0;
     /** The asteroid field and our id, from Welcome; until then the ship only flies. */
@@ -67,6 +83,7 @@ export class Predictor {
     private readonly scratch: ShipState = createShip(0, 0);
     private readonly ahead: ShipState = createShip(0, 0);
     private readonly before: ShipState = createShip(0, 0);
+    private readonly unheld: ShipState = createShip(0, 0);
     private readonly offset = { x: 0, y: 0, angle: 0 };
 
     constructor(private readonly send: (seq: number, tick: number, bits: InputBits) => void) {}
@@ -100,10 +117,9 @@ export class Predictor {
                 this.record(t, sent.seq, sent.bits);
                 continue;
             }
-            if (this.step(this.state, bits, t) === LifeEvent.Died) {
-                this.predictedDeaths.push(t);
-                if (this.predictedDeaths.length > DEATHS_KEPT) this.predictedDeaths.shift();
-            }
+            this.held = false;
+            if (this.step(this.state, bits, t) === LifeEvent.Died) keep(this.predictedDeaths, t);
+            else if (this.held) keep(this.heldDeaths, t);
             this.sentTick = Math.max(this.sentTick, t);
             this.send(++this.seq, t, bits);
             this.record(t, this.seq, bits);
@@ -146,13 +162,24 @@ export class Predictor {
         this.offset.angle += angleDelta(old.angle, this.state.angle);
     }
 
-    /** One tick, by the server's rules: with life once we know the field, else flight alone. */
+    /**
+     * One tick, by the server's rules: with life once we know the field, else flight alone.
+     * While deaths are held, a tick that would kill is stepped again with grace instead.
+     */
     private step(s: ShipState, bits: InputBits, t: number): LifeEvent {
         if (!this.life) {
             stepShip(s, bits);
             return LifeEvent.None;
         }
-        return stepPlayer(s, bits, t, this.life.index, this.life.id);
+        const { index, id } = this.life;
+        if (!this.deathsHeld) return stepPlayer(s, bits, t, index, id);
+        copyShip(s, this.unheld);
+        const e = stepPlayer(s, bits, t, index, id);
+        if (e !== LifeEvent.Died) return e;
+        copyShip(this.unheld, s);
+        this.held = true;
+        s.grace = true;
+        return stepPlayer(s, bits, t, index, id);
     }
 
     /**
