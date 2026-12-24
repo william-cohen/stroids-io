@@ -1,5 +1,5 @@
 import {
-    INPUT_MASK, LifeEvent, angleDelta, copyShip, createShip, sameShip, stepPlayer, stepShip,
+    INPUT_THRUST, LifeEvent, angleDelta, copyShip, createShip, sameShip, stepPlayer, stepShip,
     type InputBits, type NearIndex, type ShipState, type Snapshot,
 } from '@stroids/shared';
 
@@ -20,7 +20,7 @@ interface Frame {
 /** Where to draw the local ship this frame. Angle is in binary units, fractional. */
 export interface Pose {
     x: number; y: number; angle: number; thrusting: boolean; alive: boolean; shielded: boolean;
-    /** Shielded and the first input has come (so the shield is running out): blink faster. */
+    /** Shielded and the first thrust has come (so the shield is running out): blink faster. */
     lingering?: boolean;
 }
 
@@ -198,9 +198,9 @@ export class Predictor {
 
         const s = this.state;
         out.alive = s.alive;
-        // The first key press starts the linger on the next tick; show that at once.
+        // The first thrust starts the linger on the next tick; show that at once.
         out.shielded = s.shielded;
-        out.lingering = s.shielded && (s.shieldLinger > 0 || (liveBits & INPUT_MASK) !== 0);
+        out.lingering = s.shielded && (s.shieldLinger > 0 || (liveBits & INPUT_THRUST) !== 0);
         if (!s.alive) {
             out.x = s.x;
             out.y = s.y;

@@ -13,7 +13,7 @@ export function makeShipSprite(): PIXI.extras.AnimatedSprite {
 
 /**
  * A protected (just spawned) ship blinks: half the time faint, half nearly solid. Once the
- * first input has come (`lingering`) it blinks more than twice as fast, so you can see the
+ * first thrust has come (`lingering`) it blinks more than twice as fast, so you can see the
  * shield is about to end.
  */
 export function shieldAlpha(shielded: boolean, nowMs: number, lingering = false): number {

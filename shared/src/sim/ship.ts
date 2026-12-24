@@ -31,11 +31,11 @@ export interface ShipState {
     grace: boolean;
     /**
      * Spawn protection: rocks can't kill a ship that has just (re)spawned until its player
-     * first presses something, and then not for SHIELD_LINGER_TICKS after that (see collide.ts).
+     * first thrusts, and then not for SHIELD_LINGER_TICKS after that (see collide.ts).
      * No score accrues while it lasts.
      */
     shielded: boolean;
-    /** While shielded: 0 until the first input, then the ticks of shield left (counting down). */
+    /** While shielded: 0 until the first thrust, then the ticks of shield left (counting down). */
     shieldLinger: number;
 }
 

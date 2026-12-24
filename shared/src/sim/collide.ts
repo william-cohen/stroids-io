@@ -10,7 +10,7 @@
 import { GAME_SIZE, TICK_RATE } from '../constants';
 import { asteroidsNear, type NearIndex } from './asteroids';
 import { mix32, mulberry32 } from './rng';
-import { INPUT_MASK, stepShip, type InputBits, type ShipState } from './ship';
+import { INPUT_THRUST, stepShip, type InputBits, type ShipState } from './ship';
 
 /** The ship's collision circle (2019: `Player.SIZE` 20). */
 export const SHIP_RADIUS = 20;
@@ -19,8 +19,9 @@ export const RESPAWN_TICKS = 3 * TICK_RATE;
 /** +1 point every this many ticks alive: 10 points a second, as in 2019. */
 export const SCORE_EVERY_TICKS = 3;
 /**
- * Spawn protection lasts until the player's first input (however long that takes), then this
- * many more ticks (1 s), so the first thrust can't be the fatal one.
+ * Spawn protection lasts until the player's first thrust (however long that takes), then this
+ * many more ticks (1 s), so the first thrust can't be the fatal one. Thrust, not any key: the
+ * how-to-play card closes on the first thrust too, so the card and the shield end together.
  */
 export const SHIELD_LINGER_TICKS = TICK_RATE;
 /** A spawn point has no asteroid within this distance on the tick it is used. */
@@ -96,8 +97,8 @@ export function killShip(s: ShipState, tick: number): void {
  * and respawns on its `respawnTick`. A live one flies (`stepShip`), then meets the asteroids
  * as they are at `tick`: touching one kills it, unless it has `grace`, which lasts until the
  * first tick it touches none, or is `shielded`: a fresh spawn, with no time limit until its
- * first input (this tick's counts), then SHIELD_LINGER_TICKS more (the input's tick is the
- * first of them, so the shield ends on tick first + SHIELD_LINGER_TICKS). The shield hands
+ * first thrust (this tick's counts; turning alone changes nothing), then SHIELD_LINGER_TICKS
+ * more (the thrust's tick is the first of them, so the shield ends on tick first + SHIELD_LINGER_TICKS). The shield hands
  * over to grace, so a rock that drifted onto the ship while it was shielded doesn't kill it
  * the tick the shield drops. Surviving a tick scores, unless the ship is shielded: a ship
  * can't collect points by sitting still.
@@ -114,7 +115,7 @@ export function stepPlayer(s: ShipState, bits: InputBits, tick: number, index: N
                 s.shielded = false;
                 s.grace = true;
             }
-        } else if ((bits & INPUT_MASK) !== 0) {
+        } else if ((bits & INPUT_THRUST) !== 0) {
             s.shieldLinger = SHIELD_LINGER_TICKS;
         }
     }

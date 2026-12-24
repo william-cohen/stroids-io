@@ -20,7 +20,7 @@
  *   Ship (28 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
  *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace, bit 3 = shielded),
  *                    u32 respawnTick, u32 score,
- *                    u8 shieldLinger (ticks of shield left once the first input has come; 0 until then)
+ *                    u8 shieldLinger (ticks of shield left once the first thrust has come; 0 until then)
  *
  * Snapshot.leaderId is the ship with the highest score, or 0 while every score is 0;
  * leaderScore is its score at Snapshot.tick. The server sends Leader (with the name) to

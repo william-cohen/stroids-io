@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INPUT_LEFT, MsgType, RESPAWN_TICKS, SHIELD_LINGER_TICKS, TICK_MS, decodeLeader, encodeHello, encodeInput, messageType } from '@stroids/shared';
+import { INPUT_THRUST, MsgType, RESPAWN_TICKS, SHIELD_LINGER_TICKS, TICK_MS, decodeLeader, encodeHello, encodeInput, messageType } from '@stroids/shared';
 import { startSim, type NetOptions } from './netsim';
 import { SILENT_MS } from '../../client/src/net/Session';
 import { CLOSE_POLICY, FLOOD_STRIKES, MAX_CATCH_UP, MSG_BURST, STALL_FREE_SPARE } from '../src/World';
@@ -42,7 +42,7 @@ async function crowd(net: NetOptions, players: number, seconds: number) {
 
 /**
  * Players who join, wait a random 0 to 20 s (reading the how-to-play card), then wander.
- * Returns each one's tick of first input, and counts deaths and mispredictions.
+ * Counts deaths (against the tick of each one's first thrust) and mispredictions.
  */
 async function readers(net: NetOptions, players: number, seconds: number) {
     const sim = await startSim();
@@ -51,8 +51,13 @@ async function readers(net: NetOptions, players: number, seconds: number) {
     cs.forEach((c, i) => {
         const wait = ((i * 7919) % 20_000) + 500; // spread over 0.5 to 20.5 s
         setTimeout(() => {
-            firstTick[i] = Math.floor(c.session.clock.currentTick());
             sim.wander(c, 300 + i);
+            // The shield waits for the first thrust: note the tick it is first held (wandering may turn first).
+            const watch = setInterval(() => {
+                if (!(c.bits & INPUT_THRUST)) return;
+                firstTick[i] = Math.floor(c.session.clock.currentTick());
+                clearInterval(watch);
+            }, 10);
         }, wait);
     });
     await sim.run(seconds * 1000);
@@ -67,8 +72,8 @@ async function readers(net: NetOptions, players: number, seconds: number) {
         const p = new Set(c.session.predictor.predictedDeaths.filter((t) => t <= last));
         const h = new Set(c.session.predictor.heldDeaths);
         deaths += s.size;
-        // A death within the 1 s linger of the first input (with a tick of slack for the rounding above).
-        for (const t of s) if (t < firstTick[i] + SHIELD_LINGER_TICKS - 2) early++;
+        // A death before the first thrust, or within the 1 s linger after it (a tick of slack for the rounding above).
+        for (const t of s) if (firstTick[i] === undefined || t < firstTick[i] + SHIELD_LINGER_TICKS - 2) early++;
         for (const t of s) if (!p.has(t)) h.has(t) ? 0 : missed++;
         for (const t of p) if (!s.has(t)) phantom++;
         lifeMispredictions += c.session.predictor.lifeMispredictions;
@@ -325,7 +330,7 @@ describe('the leader leaving', () => {
     it('a tab joining after the leader left is not told the departed player leads', async () => {
         const sim = await startSim({ asteroids: 0 });
         const a = sim.join({ lagMs: 0, jitterMs: 0 });
-        a.bits = INPUT_LEFT; // a shielded ship scores nothing: turn on the spot, and the shield ends 1 s later
+        a.bits = INPUT_THRUST; // a shielded ship scores nothing: thrust, and the shield ends 1 s later
         await sim.run(3000); // a scores and leads
         const aId = a.session.welcome!.you;
         expect(a.session.latest!.leaderId).toBe(aId);

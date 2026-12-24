@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, GAME_SIZE, INPUT_RIGHT, INPUT_THRUST, LifeEvent, RESPAWN_TICKS, SHIP_RADIUS, SHIELD_LINGER_TICKS, SPAWN_CLEAR, TICK_RATE, TORUS_SIZE,
+    ASTEROID_SEED, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, LifeEvent, RESPAWN_TICKS, SHIP_RADIUS, SHIELD_LINGER_TICKS, SPAWN_CLEAR, TICK_RATE, TORUS_SIZE,
     asteroidAt, copyShip, createShip, killShip, makeField, makeNearIndex, mulberry32, shipHitsAsteroid,
     spawnShip, stepPlayer, type Point,
 } from '../src';
@@ -189,12 +189,23 @@ describe('stepPlayer', () => {
         expect(s).toMatchObject({ shielded: true, shieldLinger: 0, grace: false });
     });
 
-    it('the first input starts a 1 s linger: shielded on the input tick and the 29 after, gone on the 30th', () => {
+    it('turning alone changes nothing: the shield waits for the first thrust (the how-to-play card does too)', () => {
         const { index, s } = inPath(60);
         Object.assign(s, { shielded: true, shieldLinger: 0, respawnTick: 190 });
-        for (let t = 200; t < 210; t++) stepPlayer(s, 0, t, index, 7);
+        for (let t = 200; t < 200 + 10 * TICK_RATE; t++) {
+            expect(stepPlayer(s, t % 2 ? INPUT_LEFT : INPUT_RIGHT, t, index, 7)).toBe(LifeEvent.None);
+        }
+        expect(s).toMatchObject({ alive: true, shielded: true, shieldLinger: 0, score: 0 });
+        stepPlayer(s, INPUT_THRUST | INPUT_LEFT, 200 + 10 * TICK_RATE, index, 7);
+        expect(s).toMatchObject({ shielded: true, shieldLinger: SHIELD_LINGER_TICKS });
+    });
+
+    it('the first thrust starts a 1 s linger: shielded on the thrust tick and the 29 after, gone on the 30th', () => {
+        const { index, s } = inPath(60);
+        Object.assign(s, { shielded: true, shieldLinger: 0, respawnTick: 190 });
+        for (let t = 200; t < 210; t++) stepPlayer(s, t % 2 ? INPUT_LEFT : 0, t, index, 7);
         expect(s.shielded).toBe(true);
-        stepPlayer(s, INPUT_RIGHT, 210, index, 7);
+        stepPlayer(s, INPUT_THRUST | INPUT_RIGHT, 210, index, 7);
         expect(s).toMatchObject({ shielded: true, shieldLinger: SHIELD_LINGER_TICKS });
         // More input doesn't extend it; idle doesn't shorten it.
         for (let t = 211; t < 210 + SHIELD_LINGER_TICKS; t++) {
@@ -209,7 +220,7 @@ describe('stepPlayer', () => {
         const { index, s } = inPath(60);
         let h = 200;
         while (!shipHitsAsteroid(s, index, h)) h++;
-        // The first input comes so that the shield drops one tick into the rock.
+        // The first thrust comes so that the shield drops one tick into the rock.
         const first = h + 1 - SHIELD_LINGER_TICKS;
         Object.assign(s, { shielded: true, shieldLinger: 0, respawnTick: 190 });
         let died = false;

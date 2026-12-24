@@ -32,7 +32,7 @@ export function scriptedReplay(ticks: number, onStep?: (s: ShipState) => void): 
 }
 
 /** Golden hash of lifeReplay(10_000). Change it only on purpose, with a note in the PR. */
-export const GOLDEN_LIFE_10K = 0x9d97db5d;
+export const GOLDEN_LIFE_10K = 0x309b6364;
 
 /**
  * The same scripted inputs, flown by `stepPlayer` through the asteroid field of
