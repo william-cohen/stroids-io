@@ -100,7 +100,7 @@ export function killShip(s: ShipState, tick: number): void {
  * first of them, so the shield ends on tick first + SHIELD_LINGER_TICKS). The shield hands
  * over to grace, so a rock that drifted onto the ship while it was shielded doesn't kill it
  * the tick the shield drops. Surviving a tick scores, unless the ship is shielded: a ship
- * can't collect points by sitting still (the server closes idle sockets after 60 s too).
+ * can't collect points by sitting still.
  */
 export function stepPlayer(s: ShipState, bits: InputBits, tick: number, index: NearIndex, id: number): LifeEvent {
     if (!s.alive) {
