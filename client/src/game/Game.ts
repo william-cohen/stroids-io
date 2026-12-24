@@ -265,9 +265,11 @@ class Game {
 
             for (const star of stars) star.update();
             graphics.clear();
-            graphics.rect(0, 0, GAME_SIZE, GAME_SIZE).stroke({ width: 2, color: 0xffffff });
             for (const star of stars) star.draw(graphics);
             graphics.fill(0xffffff);
+            // The border after the stars: in Pixi 8 a fill() with nothing new drawn since the last
+            // stroke() would fill the stroke's shape, here the whole world, white.
+            graphics.rect(0, 0, GAME_SIZE, GAME_SIZE).stroke({ width: 2, color: 0xffffff });
 
             updateStats(now);
         }

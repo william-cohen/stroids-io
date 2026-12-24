@@ -6,13 +6,13 @@ export const FONT = 'VT323';
 /** Text sizes in px. VT323 is small for its em, so these run larger than a usual UI font. */
 export const SIZE = { name: 22, score: 22, ping: 22, leader: 27, leaderPhone: 22, enemy: 19 } as const;
 
-/** Resolves once the font can be drawn, so Pixi text made after this never falls back. */
 /**
  * Measure fonts as Pixi 4 did, so the HUD draws where this layout was made for, pixel for pixel.
  * Pixi 8 takes a text's ascent from the tallest glyph in "|ÉqÅM", a fraction of a pixel, and
  * VT323's accented capitals stand far above its other letters: every line sat ~6 px lower and
  * blurred. Pixi 4 scanned pixels on a canvas whose baseline was 1.4 × the width of "M", so its
- * ascent was a whole pixel count, cut at that baseline.
+ * ascent was a whole pixel count, cut at that baseline. (This cache replaces Pixi's, so
+ * `CanvasTextMetrics.clearMetrics()` no longer re-measures.)
  */
 const fontMetrics = new Map<string, ReturnType<typeof CanvasTextMetrics.measureFont>>();
 CanvasTextMetrics.measureFont = (font) => {
@@ -30,6 +30,7 @@ CanvasTextMetrics.measureFont = (font) => {
     return m;
 };
 
+/** Resolves once the font can be drawn, so Pixi text made after this never falls back. */
 export const fontReady = (): Promise<unknown> => document.fonts.load(`16px "${FONT}"`).catch(() => undefined);
 
 const ROW = SIZE.name + 8;
