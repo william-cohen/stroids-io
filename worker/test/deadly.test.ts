@@ -273,8 +273,8 @@ describe('a stalled world, with real clients over the network', () => {
      * `unknowable` ones were predicted before the client could have noticed the silence
      * (the last snapshot's trip plus SILENT_MS); `held` ones after, which the hold must stop.
      */
-    async function stalled(stallMs: number, net: NetOptions, wakeLast = false) {
-        const sim = await startSim();
+    async function stalled(stallMs: number, net: NetOptions, wakeLast = false, seed?: number) {
+        const sim = await startSim({ seed });
         const cs = Array.from({ length: 8 }, (_, i) => sim.join({ ...net, seed: 30 + i }));
         cs.forEach((c, i) => sim.wander(c, 300 + i));
         const madeAt = cs.map(() => new Map<number, number>());
@@ -344,6 +344,22 @@ describe('a stalled world, with real clients over the network', () => {
     it.each([1000, 3000, 10_000])('a %i ms stall: no phantom death once the client can tell the server is silent', async (ms) => {
         const { unknowable, held, after, before } = await stalled(ms, { lagMs: 260, jitterMs: 40 });
         console.log(JSON.stringify({ stallMs: ms, held, unknowable, deaths: after.deaths - before.deaths, graceGiven: after.graceGiven - before.graceGiven }));
+        expect(held).toBe(0);
+    }, 60_000);
+
+    /**
+     * Asteroid fields (World seeds) on which a client predicted a death after a stall that the
+     * server never ran (#58). The snapshot at the stall's end showed one input in time (lead 1),
+     * which cleared the hold; the server then dropped the next inputs as late without saying so
+     * (no lead, and the ack stuck), and until four such snapshots in a row held deaths again
+     * the client predicted a death from inputs the server wasn't applying.
+     */
+    it.each([
+        [1000, 1444344041], [1000, 1957966034], [1000, 3711502885], [1000, 3872769170],
+        [3000, 2232237635],
+        [10_000, 3857938078], [10_000, 757901426], [10_000, 1267761086], [10_000, 2728929671], [10_000, 320675268],
+    ])('a %i ms stall on world seed %i: no phantom death', async (ms, seed) => {
+        const { held } = await stalled(ms, { lagMs: 260, jitterMs: 40 }, false, seed);
         expect(held).toBe(0);
     }, 60_000);
 });

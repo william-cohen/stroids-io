@@ -70,11 +70,19 @@ export interface SimClient {
     ws: WebSocket;
 }
 
-/** `asteroids: 0` gives an empty sky, for tests of flight alone (a ship flying circles for 30 s would hit a rock). */
-export async function startSim(simOpts: { asteroids?: number } = {}) {
+/** The asteroid field's seed when a test does not pick one: every run is the same world. */
+export const DEFAULT_WORLD_SEED = 0x5eed;
+
+/**
+ * `asteroids: 0` gives an empty sky, for tests of flight alone (a ship flying circles for 30 s would hit a rock).
+ * `seed` is the asteroid field's seed (the World picks a random one when it has none stored, which
+ * made a test that holds for most fields fail for a few: pass the seed that failed to replay it).
+ */
+export async function startSim(simOpts: { asteroids?: number; seed?: number } = {}) {
     // The World spawns ships at a random heading: seed it, so a run is the same every time.
     vi.spyOn(Math, 'random').mockImplementation(rng(0x5eed));
-    const storage = new Map<string, unknown>();
+    // A World that finds its epoch and seed in storage keeps them, so storing ours is how to choose the field.
+    const storage = new Map<string, unknown>([['epochMs', Date.now()], ['seed', simOpts.seed ?? DEFAULT_WORLD_SEED]]);
     const sockets: unknown[] = [];
     const ctx = {
         storage: {
