@@ -67,6 +67,11 @@ export const FLOOD_WINDOW_MS = 1000;
 export const STALL_SETTLE_MS = 1000;
 /** The loop this many ticks behind (100 ms) is a stall, not timer jitter. */
 export const STALL_TICKS = 3;
+/**
+ * Per socket and stall, at most the ticks the stall covered plus this many late inputs go
+ * free; past that they spend budget as usual, so the window can't be used to flood.
+ */
+export const STALL_FREE_SPARE = 30;
 export const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
@@ -98,6 +103,9 @@ interface Player {
     /** Over-budget messages since strikesAt. */
     strikes: number;
     strikesAt: number;
+    /** Late inputs that may still go free in the current stall (`freeStall`). */
+    freeLeft: number;
+    freeStall: number;
     /** Smallest lead of the inputs received since the last snapshot. */
     minLead: number;
     tokens: number;
@@ -161,6 +169,10 @@ export class World {
     private timer: ReturnType<typeof setTimeout> | undefined;
     /** Until when a stall's queued inputs are let through as late, not counted as a flood. */
     private settleUntil = 0;
+    /** The current stall: a count, the tick it was noticed at and the ticks it covered. */
+    private stallId = 0;
+    private stallAt = -1;
+    private stallTicks = 0;
     private readonly others: OtherShip[] = [];
     /** Rebuilt on snapshot ticks only; ships move every tick but nobody looks between snapshots. */
     private readonly grid = new ShipGrid<Player>();
@@ -267,7 +279,7 @@ export class World {
         // Frames still queued from a socket we closed (a flood) cost nothing more.
         if (ws.readyState !== WebSocket.OPEN) return;
         const player = this.players.get(ws);
-        if (player && this.lateFromStall(message)) {
+        if (player && this.lateFromStall(player, message)) {
             this.stats.droppedLate++;
             return;
         }
@@ -346,7 +358,7 @@ export class World {
         const player: Player = {
             id, name: sanitizeName(hello.name), ws, ship,
             inputs: Array.from({ length: RING }, () => ({ tick: -1, seq: 0, bits: 0 })),
-            lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD, lastInputAt: this.now(), strikes: 0, strikesAt: 0,
+            lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD, lastInputAt: this.now(), strikes: 0, strikesAt: 0, freeLeft: 0, freeStall: 0,
             tokens: MSG_BURST, tokensAt: this.now(),
             visible: new Set(), seen: 0,
         };
@@ -402,17 +414,34 @@ export class World {
 
     /**
      * True for an input that comes during or just after a stall for a tick already run or
-     * that will be skipped: late whatever it says, so it is dropped without costing budget.
-     * Outside a stall this is always false and the budget applies as usual.
+     * that will be skipped: late whatever it says, so it is dropped without costing budget,
+     * up to the stall's ticks plus STALL_FREE_SPARE per socket (what a real client queued).
+     * Past that, and outside a stall, this is false and the budget applies as usual.
      */
-    private lateFromStall(message: ArrayBuffer | string): boolean {
+    private lateFromStall(p: Player, message: ArrayBuffer | string): boolean {
         if (typeof message === 'string' || messageType(message) !== MsgType.Input) return false;
         const now = this.now();
         const wall = this.tickAt(now);
         const stalled = wall - this.tick > STALL_TICKS;
         if (!stalled && now >= this.settleUntil) return false;
+        if (stalled) this.noteStall(wall);
         const input = decodeInput(message);
-        return input !== null && input.tick <= Math.max(this.tick, wall - MAX_CATCH_UP);
+        if (input === null || input.tick > Math.max(this.tick, wall - MAX_CATCH_UP)) return false;
+        if (p.freeStall !== this.stallId) {
+            p.freeStall = this.stallId;
+            p.freeLeft = this.stallTicks + STALL_FREE_SPARE;
+        }
+        if (p.freeLeft <= 0) return false;
+        p.freeLeft--;
+        return true;
+    }
+
+    /** A stall seen (by the tick or by a message, whichever first), `wall` the tick it is now. */
+    private noteStall(wall: number): void {
+        if (this.stallAt === this.tick) return;
+        this.stallAt = this.tick;
+        this.stallId++;
+        this.stallTicks = wall - this.tick;
     }
 
     private spendToken(p: Player): boolean {
@@ -459,6 +488,7 @@ export class World {
                 p.strikes = 0;
             }
             this.settleUntil = now + STALL_SETTLE_MS;
+            this.noteStall(target);
         }
         if (target - this.tick > MAX_CATCH_UP) {
             this.tick = target - MAX_CATCH_UP;

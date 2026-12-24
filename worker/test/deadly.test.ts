@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MsgType, RESPAWN_TICKS, TICK_MS, decodeLeader, encodeHello, messageType } from '@stroids/shared';
+import { MsgType, RESPAWN_TICKS, TICK_MS, decodeLeader, encodeHello, encodeInput, messageType } from '@stroids/shared';
 import { startSim, type NetOptions } from './netsim';
 import { SILENT_MS } from '../../client/src/net/Session';
-import { MAX_CATCH_UP } from '../src/World';
+import { CLOSE_POLICY, FLOOD_STRIKES, MAX_CATCH_UP, MSG_BURST, STALL_FREE_SPARE } from '../src/World';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
 afterEach(() => { vi.useRealTimers(); });
@@ -221,6 +221,36 @@ describe('a stalled world, with real clients over the network', () => {
         });
         return { sim, before, after: sim.stats(), unknowable, held };
     }
+
+    /** Join a bare socket, stall the World 2 s (60 ticks), wait `afterMs` past its end, then flood stale-tick inputs. */
+    async function staleFlood(afterMs: number) {
+        const sim = await startSim();
+        const sock = sim.rawSocket();
+        sock.send(encodeHello('flood'));
+        await sim.run(1000);
+        sim.stall(2000);
+        await sim.run(2000 + afterMs);
+        const before = sim.stats();
+        let sent = 0;
+        while (!sock.closed && sent < 5000) sock.send(encodeInput(++sent, before.tick - 5, 0));
+        return { sent, closed: sock.closed, before, after: sim.stats() };
+    }
+
+    it('a stale-tick flood inside the 1 s after a stall goes free only up to the stall\'s ticks + 30, then is closed as usual', async () => {
+        const { sent, closed, before, after } = await staleFlood(50);
+        const free = 60 + STALL_FREE_SPARE;
+        expect(closed?.code).toBe(CLOSE_POLICY);
+        // The free ones, then the whole budget, then the strikes: no more.
+        expect(sent).toBeGreaterThan(free);
+        expect(sent).toBeLessThanOrEqual(free + 2 + MSG_BURST + FLOOD_STRIKES);
+        expect(after.droppedRate - before.droppedRate).toBe(FLOOD_STRIKES);
+    });
+
+    it('the same flood 2 s after the stall gets the normal 1008 close, nothing free', async () => {
+        const { sent, closed } = await staleFlood(2000);
+        expect(closed?.code).toBe(CLOSE_POLICY);
+        expect(sent).toBeLessThanOrEqual(MSG_BURST + FLOOD_STRIKES + 2);
+    });
 
     it.each([false, true])('a 10 s stall kicks nobody: the inputs queued meanwhile are late, not a flood (tick run after them: %s)', async (wakeLast) => {
         const { sim, before, after } = await stalled(10_000, { lagMs: 260, jitterMs: 40 }, wakeLast);
