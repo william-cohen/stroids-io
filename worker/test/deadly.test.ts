@@ -165,7 +165,9 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
 
 describe('the stall rule', () => {
     it(`steps up to ${MAX_CATCH_UP} missed ticks in full; past that skips and gives live ships grace`, async () => {
-        const sim = await startSim();
+        // An empty sky: with rocks, a ship that dies in the stepped ticks is given no grace (it is
+        // not alive to be given it), and the world's random seed made that happen in about 1 run in 12.
+        const sim = await startSim({ asteroids: 0 });
         sim.join({ lagMs: 0, jitterMs: 0 });
         await sim.run(1000);
         // A 0.5 s stall (15 ticks): all stepped, no grace.
@@ -182,7 +184,8 @@ describe('the stall rule', () => {
         after = sim.stats();
         expect(after.ticksRun - before.ticksRun).toBeGreaterThanOrEqual(MAX_CATCH_UP);
         expect(after.ticksRun - before.ticksRun).toBeLessThanOrEqual(MAX_CATCH_UP + 2);
-        expect(after.graceGiven - before.graceGiven).toBe(after.deaths > before.deaths ? 0 : 1);
+        expect(after.deaths).toBe(before.deaths);
+        expect(after.graceGiven - before.graceGiven).toBe(1);
         expect(after.tick).toBe(Math.floor((Date.now() - (sim.world as unknown as { epochMs: number }).epochMs) / TICK_MS));
     });
 });

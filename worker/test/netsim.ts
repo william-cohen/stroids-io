@@ -168,15 +168,21 @@ export async function startSim(simOpts: { asteroids?: number } = {}) {
         next();
     }
 
-    /** A bare socket the test drives itself; `closed` records the World closing it. */
+    /**
+     * A bare socket the test drives itself; `closed` records the World closing it and
+     * `received` the frames the World sent it, each a copy, oldest first.
+     */
     function rawSocket() {
         const sock = {
             closed: undefined as { code: number; reason: string } | undefined,
+            received: [] as ArrayBuffer[],
             ws: undefined as unknown as WebSocket,
             send: (msg: ArrayBuffer) => world.webSocketMessage(sock.ws, msg),
         };
         sock.ws = {
-            send() {},
+            send(data: ArrayBuffer | Uint8Array) {
+                sock.received.push((data instanceof Uint8Array ? data.slice() : new Uint8Array(data.slice(0))).buffer);
+            },
             close(code: number, reason: string) {
                 sock.closed = { code, reason };
                 (sock.ws as { readyState: number }).readyState = 2;
