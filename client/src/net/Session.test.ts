@@ -79,7 +79,7 @@ describe('Session: snapshots with no input from us (inputs go only on change)', 
         expect(noLeads(true).predictor.predictedDeaths.length).toBe(1);
     });
 
-    it('hold deaths once four in a row come while inputs we sent are overdue', () => {
+    it('hold deaths as soon as a snapshot passes the tick of an input we sent without applying it', () => {
         const s = noLeads(false);
         expect(s.predictor.predictedDeaths).toEqual([]);
         expect(s.predictor.heldDeaths.length).toBeGreaterThan(0);

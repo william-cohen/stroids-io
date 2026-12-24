@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, NO_INPUT_LEAD, asteroidAt, copyShip, createShip, makeField,
+    ASTEROID_SEED, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, NO_INPUT_LEAD, TICK_MS, asteroidAt, copyShip, createShip, makeField,
     makeNearIndex, sameShip, shipHitsAsteroid, stepShip,
     type InputBits, type Point, type Snapshot,
 } from '@stroids/shared';
@@ -115,11 +115,28 @@ describe('Predictor: sending only on change', () => {
     it('keys changing every tick go out at 15/s at most, and prediction matches the server, which repeats the last input', () => {
         const { pr, sent, start } = flying();
         const keys = [INPUT_LEFT, INPUT_THRUST | INPUT_RIGHT, 0, INPUT_THRUST];
-        for (let t = 101; t <= 400; t++) pr.advanceTo(t, keys[t % 4]);
+        for (let t = 101; t <= 400; t++) {
+            pr.nowMs = (t - 100) * TICK_MS;
+            pr.advanceTo(t, keys[t % 4]);
+        }
         // 300 ticks = 10 s: 150 at 15/s, plus the burst it starts with.
         expect(sent.length).toBeLessThanOrEqual(150 + SEND_BURST);
         expect(sent.length).toBeGreaterThan(140);
         expect(sameShip(serverRun(start, sent, 400).ship, pr.state)).toBe(true);
+    });
+
+    it('the cap counts time, not ticks stepped: a clock jumping back and stepping ticks again earns no extra sends', () => {
+        const { pr, sent } = flying();
+        const keys = [INPUT_LEFT, INPUT_RIGHT];
+        // For 10 s, every 100 ms the clock jumps back 30 ticks and steps them again, keys changing each tick.
+        for (let i = 0; i < 100; i++) {
+            pr.nowMs = i * 100;
+            const to = 101 + i * 3 + 30;
+            for (let t = pr.tick + 1; t <= to; t++) pr.advanceTo(t, keys[t % 2]);
+            pr.unsendAfter(to - 30);
+            pr.reset(snap(to - 30));
+        }
+        expect(sent.length).toBeLessThanOrEqual(150 + SEND_BURST);
     });
 
     it('a change dropped as late is found by the snapshot past its tick: replayed as the server ran it, and sent again', () => {

@@ -33,6 +33,10 @@ export interface Pose {
 export const SEND_RATE = 15;
 export const SEND_BURST = 4;
 export const HEARTBEAT_TICKS = 2 * TICK_RATE;
+/** While the clock is unsettled (Session.unsettled), the heartbeat comes this often, for feedback. */
+export const FAST_HEARTBEAT_TICKS = 4;
+/** Sends remembered by seq (a power of two), to know the bits of whatever input the server says it applied. */
+const SENT_LOG = 256;
 /** Unconfirmed inputs remembered at most (a long silence at 15/s); the oldest go first. */
 const IN_FLIGHT_CAP = 256;
 
@@ -72,6 +76,8 @@ export class Predictor {
     readonly state: ShipState = createShip(0, 0);
     /** World-unit distance between our prediction and the server for the last snapshot. */
     lastError = 0;
+    /** And the angle between them, in binary units (4096 a turn): a turn mispredicted shows here, not in lastError. */
+    lastAngleError = 0;
     corrections = 0;
     /** Seq of the last input sent. */
     seq = 0;
@@ -79,9 +85,18 @@ export class Predictor {
     messagesSent = 0;
     /** Set by Session while the server is silent: send every tick (up to the cap) to find out when it is back. */
     sendEveryTick = false;
+    /** Set by Session while the clock is unsettled: heartbeat every FAST_HEARTBEAT_TICKS. */
+    fastHeartbeat = false;
     /** Send on the next new tick even if nothing changed (after a restart: the clock wants feedback). */
     private sendNow = false;
     private sendTokens = SEND_BURST;
+    /**
+     * The time now (ms, the caller's clock), set by Session before each advance: the send budget
+     * refills by time, not by ticks stepped, so a clock that jumps back and steps the same
+     * ticks again can't earn more sends.
+     */
+    nowMs = 0;
+    private tokensAt = 0;
     private lastSendTick = -Infinity;
     /** What the server will hold once the inputs sent so far arrive: what a tick sending nothing steps with. */
     private heldBits: InputBits = 0;
@@ -89,6 +104,13 @@ export class Predictor {
     private ackedBits: InputBits = 0;
     /** Inputs sent for ticks after the latest snapshot's, in the order sent. */
     private readonly inFlight: Sent[] = [];
+    /**
+     * Inputs sent and not yet applied by the server (seq past the latest ackSeq), whatever was
+     * sent since. One whose tick a snapshot has passed was dropped or is stuck on the way.
+     */
+    private readonly awaited: Sent[] = [];
+    private readonly sentSeq = new Int32Array(SENT_LOG).fill(-1);
+    private readonly sentBits = new Int32Array(SENT_LOG);
     /**
      * Ticks on which our ship died the first time we stepped them (before any snapshot
      * could correct it): the predicted deaths, newest last, for tests and counters.
@@ -166,33 +188,45 @@ export class Predictor {
 
     /** Send `bits` for new tick `t` if they are due and the cap allows; return the bits the server will step `t` with. */
     private decide(t: number, bits: InputBits): InputBits {
-        this.sendTokens = Math.min(SEND_BURST, this.sendTokens + SEND_RATE / TICK_RATE);
-        const due = bits !== this.heldBits || this.sendNow || this.sendEveryTick || t - this.lastSendTick >= HEARTBEAT_TICKS;
+        if (this.nowMs > this.tokensAt) {
+            this.sendTokens = Math.min(SEND_BURST, this.sendTokens + ((this.nowMs - this.tokensAt) * SEND_RATE) / 1000);
+            this.tokensAt = this.nowMs;
+        }
+        const beat = this.fastHeartbeat ? FAST_HEARTBEAT_TICKS : HEARTBEAT_TICKS;
+        const due = bits !== this.heldBits || this.sendNow || this.sendEveryTick || t - this.lastSendTick >= beat;
         if (!due || this.sendTokens < 1) return this.heldBits;
         this.sendTokens--;
         this.sendNow = false;
         this.lastSendTick = t;
         this.heldBits = bits;
         if (this.inFlight.length >= IN_FLIGHT_CAP) this.inFlight.shift();
-        this.inFlight.push({ seq: ++this.seq, tick: t, bits });
+        if (this.awaited.length >= IN_FLIGHT_CAP) this.awaited.shift();
+        const sent = { seq: ++this.seq, tick: t, bits };
+        this.inFlight.push(sent);
+        this.awaited.push(sent);
+        this.sentSeq[sent.seq & (SENT_LOG - 1)] = sent.seq;
+        this.sentBits[sent.seq & (SENT_LOG - 1)] = bits;
         this.messagesSent++;
         this.send(this.seq, t, bits);
         return bits;
     }
 
     /**
-     * Whether, as of snapshot `snap`, an input we sent is overdue: not yet applied (seq past
-     * `snap.ackSeq`) though it was due to reach the server by now, `lead` ticks before its own
-     * tick. `undefined` when no input of ours is awaited at all. Ask before `onSnapshot`.
+     * Whether, as of snapshot `snap`, an input we sent is overdue: its tick has been stepped
+     * (it is at or before `snap.tick`) but the server hasn't applied it or anything sent
+     * after it (`snap.ackSeq` is older). An input that arrives in time is always applied on its
+     * tick, so this is never true on a working link: the input was late, or is stuck on the way.
      */
-    overdue(snap: Snapshot, lead: number): boolean | undefined {
-        let waiting = false;
-        for (const m of this.inFlight) {
+    overdue(snap: Snapshot): boolean {
+        let w = 0;
+        let late = false;
+        for (const m of this.awaited) {
             if (m.seq <= snap.ackSeq) continue;
-            if (m.tick - lead <= snap.tick) return true;
-            waiting = true;
+            this.awaited[w++] = m;
+            if (m.tick <= snap.tick) late = true;
         }
-        return waiting ? false : undefined;
+        this.awaited.length = w;
+        return late;
     }
 
     /**
@@ -203,13 +237,20 @@ export class Predictor {
      * the keys again. Returns true if any tick's bits changed (it must be stepped again).
      */
     private settle(snap: Snapshot): boolean {
-        let w = 0;
-        for (const m of this.inFlight) {
-            if (m.seq === snap.ackSeq) this.ackedBits = m.bits;
-            if (m.tick > snap.tick) this.inFlight[w++] = m;
+        // Gone: ticks the snapshot has passed, and (World.onInput) any input a later-sent one
+        // for an earlier tick has cleared from the server's queue.
+        let earliestAfter = Infinity;
+        let w = this.inFlight.length;
+        for (let i = this.inFlight.length - 1; i >= 0; i--) {
+            const m = this.inFlight[i];
+            if (m.tick > earliestAfter || m.tick <= snap.tick) continue;
+            earliestAfter = m.tick;
+            this.inFlight[--w] = m;
         }
-        this.inFlight.length = w;
+        this.inFlight.splice(0, w);
+        const slot = snap.ackSeq & (SENT_LOG - 1);
         if (snap.ackSeq === 0) this.ackedBits = 0;
+        else if (this.sentSeq[slot] === snap.ackSeq) this.ackedBits = this.sentBits[slot];
         let bits = this.ackedBits;
         let changed = false;
         const last = Math.max(this.tick, this.sentTick);
@@ -228,7 +269,11 @@ export class Predictor {
         return changed;
     }
 
-    /** Treat inputs sent for ticks after `tick` as never sent (dropped as too early), so the keys go again. */
+    /**
+     * Treat inputs sent for ticks after `tick` as never sent, so the keys go again. The next
+     * input (sent at once) makes the server drop them too, if it has them: a newer input
+     * clears the older ones queued for later ticks (World.onInput).
+     */
     unsendAfter(tick: number): void {
         this.sentTick = Math.min(this.sentTick, tick);
         let w = 0;
@@ -247,6 +292,7 @@ export class Predictor {
         const p = at.state;
         const s = snap.you;
         this.lastError = Math.hypot(p.x - s.x, p.y - s.y);
+        this.lastAngleError = Math.abs(angleDelta(p.angle, s.angle));
         const same = sameShip(p, s);
         if (same && !rebitted) return;
         if (!same) {

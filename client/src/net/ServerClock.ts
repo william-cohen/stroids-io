@@ -19,6 +19,12 @@ export const SETTLED_RESYNC_TICKS = 4;
 /** Further ahead of the server than RTT + buffer + this, inputs are dropped as too early (the World allows 60). */
 export const MAX_AHEAD_TICKS = 30;
 
+/**
+ * A snapshot arriving this many ticks behind the stream is stale: one of the burst a server
+ * sends catching up after a stall, describing ticks long gone. It can't show the clock is too
+ * far ahead (that it is behind, yes).
+ */
+const STALE_SNAPSHOT_TICKS = 4;
 /** How fast the mean stream offset follows each snapshot's arrival: about the last 20 snapshots. */
 const STREAM_GAIN = 0.05;
 /** One arrival moves it by at most this many ticks' worth of error, so the burst after a stall (every snapshot very late) doesn't drag the average down. */
@@ -229,13 +235,14 @@ export class ServerClock {
         // independent of the prediction clock's jumps.
         const seen = snap.tick - nowMs / TICK_MS;
         const first = Number.isNaN(this.streamOffset);
+        const stale = !first && seen < this.streamOffset - STALE_SNAPSHOT_TICKS;
         const off = Math.max(-STREAM_MAX_STEP_TICKS, Math.min(STREAM_MAX_STEP_TICKS, seen - this.streamOffset));
         this.streamOffset = first ? seen : this.streamOffset + off * STREAM_GAIN;
         this.measureJitter(seen, nowMs);
         this.steerInterp(nowMs, first);
         const { tick: snapshotTick, inputLead } = snap;
         const ideal = snapshotTick + this.rttMs / TICK_MS + this.target;
-        if (this.tick < snapshotTick || this.tick > ideal + MAX_AHEAD_TICKS) {
+        if (this.tick < snapshotTick || (!stale && this.tick > ideal + MAX_AHEAD_TICKS)) {
             // Behind the server itself (every input we'd send is already late) or so far
             // ahead that the server drops them as too early: either way no lead would come
             // back to steer by. Jump to where we should be.
@@ -250,7 +257,7 @@ export class ServerClock {
         if (rttTicks > 0) this.rttMs += (rttTicks * TICK_MS - this.rttMs) * 0.1;
 
         this.leadDev += (Math.abs(inputLead - this.lead) - this.leadDev) * 0.05;
-        this.target = Math.min(MAX_TARGET_LEAD, Math.max(TARGET_LEAD, 1 + 2 * this.leadDev));
+        this.target = Math.min(MAX_TARGET_LEAD, Math.max(TARGET_LEAD, 1.5 + 2 * this.leadDev));
         this.lead += (inputLead - this.lead) * 0.15;
         if (Math.abs(inputLead - this.target) > RESYNC_TICKS) {
             this.tick += this.target - inputLead;

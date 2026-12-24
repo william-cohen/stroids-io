@@ -378,6 +378,14 @@ export class World {
         }
         player.lastSeq = input.seq;
         player.lastInputAt = this.now();
+        // A newer input for an earlier tick means the client's clock jumped back: the inputs it
+        // queued for later ticks are from the time it abandoned, so they go (even if this one is
+        // late). It sends only on change, so nothing else would replace them.
+        // (Only ticks not yet stepped: at most MAX_INPUT_LEAD of them, whatever tick it names.)
+        for (let t = Math.max(input.tick, this.tick) + 1; t <= this.tick + MAX_INPUT_LEAD; t++) {
+            const queued = player.inputs[t & RING_MASK];
+            if (queued.tick === t && queued.seq < input.seq) queued.tick = -1;
+        }
         const lead = input.tick - this.tick;
         player.minLead = Math.min(player.minLead, lead);
         if (lead <= 0) {

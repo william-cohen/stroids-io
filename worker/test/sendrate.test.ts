@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST } from '@stroids/shared';
+import { INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, TICK_MS, encodeHello, encodeInput } from '@stroids/shared';
 import { startSim, type SimClient } from './netsim';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
@@ -41,6 +41,8 @@ async function measure(name: string, seconds = 60, net = { lagMs: 200, jitterMs:
     const r0 = received;
     const late0 = c.session.lateInputs;
     const resync0 = c.session.clock.resyncs;
+    const corr0 = c.session.predictor.corrections;
+    c.session.maxAngleError = 0;
     c.errors.length = 0;
     const leads: number[] = [];
     const targets: number[] = [];
@@ -53,6 +55,9 @@ async function measure(name: string, seconds = 60, net = { lagMs: 200, jitterMs:
         pattern: name,
         msgsPerSec: +((received - r0) / seconds).toFixed(2),
         maxError: +Math.max(0, ...c.errors).toFixed(3),
+        // Degrees: a mispredicted turn shows here, not in the distance.
+        maxAngleError: +((c.session.maxAngleError * 360) / 4096).toFixed(2),
+        corrections: c.session.predictor.corrections - corr0,
         lateInputs: c.session.lateInputs - late0,
         resyncs: c.session.clock.resyncs - resync0,
         leadMean: +mean.toFixed(2),
@@ -70,6 +75,8 @@ describe('messages a client sends, by way of playing (lag 200 jitter 30)', () =>
         const r = await measure(name);
         console.log(`SENDRATE ${JSON.stringify(r)}`);
         expect(r.maxError).toBe(0);
+        expect(r.maxAngleError).toBe(0);
+        expect(r.corrections).toBe(0);
         expect(r.resyncs).toBe(0);
         expect(r.idleKicked).toBe(0);
     });
@@ -108,4 +115,36 @@ describe.runIf(process.env.BIG_CROWD)('deaths in a big crowd', () => {
         console.log(`BIGCROWD ${JSON.stringify(r)}`);
         expect(missed + phantom).toBe(0);
     }, 600_000);
+});
+
+describe('World: a newer input for an earlier tick (the client clock jumped back)', () => {
+    it('clears the older inputs queued for later ticks, so they never apply', async () => {
+        const sim = await startSim({ asteroids: 0 });
+        const sock = sim.rawSocket();
+        sock.send(encodeHello('jump'));
+        await sim.run(500);
+        const t = sim.stats().tick;
+        // Sent before the jump: RIGHT for t+20 and t+25. After it: nothing held, for t+5.
+        sock.send(encodeInput(1, t + 20, INPUT_RIGHT));
+        sock.send(encodeInput(2, t + 25, INPUT_RIGHT | INPUT_THRUST));
+        sock.send(encodeInput(3, t + 5, 0));
+        await sim.run(40 * TICK_MS);
+        const players = (sim.world as unknown as { players: Map<unknown, { lastBits: number; ackSeq: number }> }).players;
+        const p = [...players.values()][0];
+        expect(p.lastBits).toBe(0);
+        expect(p.ackSeq).toBe(3);
+    });
+
+    it('leaves later inputs from newer seqs alone (the normal case)', async () => {
+        const sim = await startSim({ asteroids: 0 });
+        const sock = sim.rawSocket();
+        sock.send(encodeHello('normal'));
+        await sim.run(500);
+        const t = sim.stats().tick;
+        sock.send(encodeInput(1, t + 5, INPUT_RIGHT));
+        sock.send(encodeInput(2, t + 20, INPUT_THRUST));
+        await sim.run(40 * TICK_MS);
+        const players = (sim.world as unknown as { players: Map<unknown, { lastBits: number; ackSeq: number }> }).players;
+        expect([...players.values()][0]).toMatchObject({ lastBits: INPUT_THRUST, ackSeq: 2 });
+    });
 });

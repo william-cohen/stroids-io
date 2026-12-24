@@ -9,6 +9,9 @@ export interface DebugStats {
     tick: number;
     reconcileError: number;
     maxReconcileError: number;
+    /** The same for the angle, in degrees: a mispredicted turn shows here, not in the distance. */
+    reconcileAngle: number;
+    maxReconcileAngle: number;
     corrections: number;
     renderOffset: number;
     bytesInPerSec: number;
@@ -48,7 +51,7 @@ export default class DebugOverlay {
             `rtt          ${s.rttMs.toFixed(0)} ms`,
             `input lead   ${s.inputLead.toFixed(2)} ticks (last ${s.lastLead})`,
             `clock rate   ${((s.clockRate - 1) * 100).toFixed(1)}%   tick ${s.tick.toFixed(1)}`,
-            `reconcile    ${s.reconcileError.toFixed(3)} u (max ${s.maxReconcileError.toFixed(3)}, ${s.corrections} fixes)`,
+            `reconcile    ${s.reconcileError.toFixed(3)} u (max ${s.maxReconcileError.toFixed(3)}, ${s.corrections} fixes)   angle ${s.reconcileAngle.toFixed(1)}° (max ${s.maxReconcileAngle.toFixed(1)}°)`,
             `smoothing    ${s.renderOffset.toFixed(2)} u left`,
             `ships       ${s.shipsInView} in view   buffer ${s.interpDepth} snapshots   extrapolated ${s.held}`,
             `draw delay   ${s.interpDelay.toFixed(2)} ticks (${(s.interpDelay * TICK_MS).toFixed(0)} ms)   jitter ${s.jitter.toFixed(2)} ticks   rate ${((s.interpRate - 1) * 100).toFixed(1)}%`,

@@ -3,7 +3,7 @@ import { Application, Graphics, loader } from 'pixi.js';
 import Viewport from 'pixi-viewport';
 import { isMobile } from 'is-mobile';
 import {
-    GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
+    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
     decodeDied, decodeEnter, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
@@ -93,7 +93,7 @@ class Game {
         // Numbers for the overlay and for scripts (window.__stroids).
         const stats: DebugStats = {
             rttMs: 0, inputLead: 0, lastLead: 0, clockRate: 1, tick: 0,
-            reconcileError: 0, maxReconcileError: 0, corrections: 0, renderOffset: 0,
+            reconcileError: 0, maxReconcileError: 0, reconcileAngle: 0, maxReconcileAngle: 0, corrections: 0, renderOffset: 0,
             bytesInPerSec: 0, bytesOutPerSec: 0, messagesOutPerSec: 0, lateInputs: 0, resyncs: 0,
             turnLatencyFrames: null, fps: 0,
             shipsInView: 0, interpDepth: 0, held: 0, interpDelay: 3, jitter: 0, interpRate: 1,
@@ -285,6 +285,8 @@ class Game {
             stats.tick = clock.tick;
             stats.reconcileError = predictor.lastError;
             stats.maxReconcileError = session.maxError;
+            stats.reconcileAngle = (predictor.lastAngleError * 360) / ANGLE_UNITS;
+            stats.maxReconcileAngle = (session.maxAngleError * 360) / ANGLE_UNITS;
             stats.corrections = predictor.corrections;
             stats.renderOffset = predictor.offsetSize();
             stats.lastLead = session.lastLead;
