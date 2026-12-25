@@ -99,7 +99,7 @@ function worldSeed(): number {
  * `seed` is the asteroid field's seed (the World picks a random one when it has none stored, which
  * made a test that holds for most fields fail for a few: pass the seed that failed to replay it).
  */
-export async function startSim(simOpts: { asteroids?: number; seed?: number } = {}) {
+export async function startSim(simOpts: { asteroids?: number; seed?: number; bots?: number } = {}) {
     const worldSeedNow = simOpts.seed ?? worldSeed();
     if (process.env.WORLD_SEED === 'random') console.log('world seed', worldSeedNow);
     // The World spawns ships at a random heading: seed it, so a run is the same every time.
@@ -116,7 +116,7 @@ export async function startSim(simOpts: { asteroids?: number; seed?: number } = 
         getWebSockets: () => sockets,
         acceptWebSocket: (ws: unknown) => sockets.push(ws),
     } as unknown as DurableObjectState;
-    const world = new World(ctx, {} as never, Date.now, simOpts.asteroids);
+    const world = new World(ctx, { BOTS: simOpts.bots ?? 0 } as never, Date.now, simOpts.asteroids);
     await vi.advanceTimersByTimeAsync(0);
 
     // A stall: until `stalledUntil` the World runs nothing. Its tick timer and every message

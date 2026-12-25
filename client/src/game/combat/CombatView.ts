@@ -31,7 +31,7 @@ export class CombatView {
     private readonly warn: Text;
     private readonly p: Point = { x: 0, y: 0 };
     /** What the last frame showed, for scripts (window.__stroids). */
-    shown: { lock: ReturnType<typeof shownLock>; threats: ShownThreat[]; warning: string } = { lock: undefined, threats: [], warning: '' };
+    shown: { lock: ReturnType<typeof shownLock>; at: Point | undefined; threats: ShownThreat[]; warning: string } = { lock: undefined, at: undefined, threats: [], warning: '' };
 
     constructor(camera: Container, gui: Container, canvasWidth: number) {
         camera.addChild(this.world);
@@ -46,7 +46,7 @@ export class CombatView {
     clear(): void {
         this.world.clear();
         this.warn.text = '';
-        this.shown = { lock: undefined, threats: [], warning: '' };
+        this.shown = { lock: undefined, at: undefined, threats: [], warning: '' };
     }
 
     /**
@@ -60,8 +60,9 @@ export class CombatView {
         const g = this.world;
         g.clear();
         const shown = own.alive ? shownLock(lock, tick) : undefined;
+        let at: Point | undefined;
         if (shown) {
-            const at = this.targetAt(shown.kind, shown.id, interp, field, tick);
+            at = this.targetAt(shown.kind, shown.id, interp, field, tick);
             if (at) reticle(g, at.x, at.y, shown.kind === LockKind.Ship ? SHIP_R : ROCK_R, shown.progress, shown.locked, nowMs);
         }
 
@@ -90,11 +91,11 @@ export class CombatView {
         this.warn.text = warning;
         this.warn.style.fill = list[0]?.locked ? LOCKED : LOCKING;
         this.warn.alpha = list[0]?.locked && Math.floor(nowMs / 150) % 2 === 0 ? 0.5 : 1;
-        this.shown = { lock: shown, threats: list, warning };
+        this.shown = { lock: shown, at: at && { x: at.x, y: at.y }, threats: list, warning };
     }
 
     /** Where our target is drawn: a ship at its interp pose, a rock at the predicted tick. */
-    private targetAt(kind: LockKind, id: number, interp: Interpolator, field: AsteroidField | undefined, tick: number): Point | undefined {
+    targetAt(kind: LockKind, id: number, interp: Interpolator, field: AsteroidField | undefined, tick: number): Point | undefined {
         if (kind === LockKind.Ship) {
             const track = interp.get(id);
             return track?.drawn && track.pose.alive ? track.pose : undefined;
