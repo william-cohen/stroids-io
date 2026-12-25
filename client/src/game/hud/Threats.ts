@@ -1,7 +1,7 @@
 import type { Container } from 'pixi.js';
 import type { HudThreat } from './HudState';
 import { Label, Line, Shape, TAU, arc, boxS, clamp, inward, ln, measureText, namePieces, poly, polyF, pulse, ring, xf } from './draw';
-import { edgePoint, isPhone, PHONE_BOTTOM, PHONE_TOP, warnY } from './layout';
+import { edgePoint, isPhone, PHONE_BOTTOM, PHONE_TOP, warnRect, warnY } from './layout';
 import { PALETTE } from './palette';
 
 const { red: RED, amber: AMBER } = PALETTE;
@@ -134,14 +134,13 @@ export class Threats {
             // Clear of the corner block and the top 3.
             if (e.x < 360 && e.y > h - 200) e.y = h - 210;
             if (e.x > w - 330 && e.y < 130) e.y = 140;
-            // And below the warning: there always is one while someone locks you (MISSILE INBOUND's
-            // frame and the LOCKED BY under it reach further down).
-            if (Math.abs(e.x - w / 2) < 360) e.y = Math.max(e.y, warnY(w, h, this.slot) + (this.inbound ? 92 : 76));
-        } else if (Math.abs(e.y - (warnY(w, h, this.slot) + 12)) < (this.inbound ? 64 : 52)) {
-            // A phone's warning is nearly the screen's width: a pointer at its height goes under it.
-            e.y = warnY(w, h, this.slot) + (this.inbound ? 76 : 60);
         }
         const sz = k.locked ? 24 : 18;
+        // Clear of the warning (there always is one while someone locks you), where it is now: a
+        // pointer on it, with its name, goes just under it. MISSILE INBOUND's frame and the LOCKED BY
+        // under it reach further down. One the warning has made room for (it took the lower slot) stays.
+        const wb = warnRect(w, warnY(w, h, this.slot)), wBottom = wb[3] + (this.inbound ? (phone ? 14 : 20) : 0);
+        if (e.x + 70 > wb[0] && e.x - 70 < wb[2] && e.y + sz + 30 > wb[1] && e.y - sz - 4 < wBottom) e.y = wBottom + sz + 6;
         this.pointers.set(k.id, { x: e.x, y: e.y, a: e.a, sz });
         // Your own lock's arc goes round this pointer: the name moves out past it.
         const room = this.back === k.id ? 10 : 0;

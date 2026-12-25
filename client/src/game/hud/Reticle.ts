@@ -72,7 +72,9 @@ export class Reticle {
         if (!lock.locked) this.lockedAtMs = -1;
 
         const bottom = isPhone(w) ? PHONE_BOTTOM : 24;
-        const on = at.x > 24 && at.x < w - 24 && at.y > 24 && at.y < h - bottom;
+        // A target that is locking you and has a pointer at the edge (its centre near it, on screen or not)
+        // is the pointer: one mark for one ship, not a pointer and a ring with its words.
+        const on = !ptr && at.x > 24 && at.x < w - 24 && at.y > 24 && at.y < h - bottom;
         if (!on) {
             this.hideOnTarget();
             // A target that is also locking you has its red pointer at the edge: ours sits inside it.
@@ -121,8 +123,9 @@ export class Reticle {
             ty = hy - 30;
             ny = ty - 28;
         }
-        // No room above a target at the top edge: its name goes under the words instead.
-        if (ny < 14) ny = hy + 26;
+        // No room above a target at the top edge (on a phone, under the score and the top row): its
+        // name goes under the words instead.
+        if (ny < (isPhone(w) ? 70 : 14)) ny = hy + 26;
         if (lock.name) this.name.set(namePieces(lock.name, A), { size: 13, ax: 0.5, ls: 0.5, a: 0.9 }, tx, ny);
         else this.name.hide();
         if (lock.locked && armed) {

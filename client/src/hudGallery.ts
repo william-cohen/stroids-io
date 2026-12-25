@@ -176,6 +176,16 @@ const PRESETS: Record<string, Scene> = {
         ships: [{ ...orion, x: 60, y: -880, angle: Math.PI / 2 }], rocks: ROCKS,
         state: (s) => { s.me.angle = 0.4; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -880, progress: 1, locked: true, since: 100 }]; },
     },
+    /** The live busy fight's case: a missile from a ship just inside the top edge, which you lock back. */
+    edgetop: {
+        far: true,
+        ships: [{ ...orion, x: 50, y: -330, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = -Math.PI / 2 + 0.15; s.candidate = true; s.missileInbound = true; s.bubble = true;
+            s.lock = { kind: 'ship', id: orion.id, x: 50, y: -330, name: orion.name, progress: 1, locked: true, inCone: true, hit: 80 };
+            s.threats = [{ id: orion.id, name: orion.name, x: 50, y: -330, progress: 1, locked: true, since: 100 }];
+        },
+    },
     /** Locked by a ship whose centre is just past the left edge (#90's shots: its name twice, pointer and tag). */
     offleft: {
         ships: [{ ...orion, x: -655, y: 40, angle: 0 }], rocks: ROCKS,
