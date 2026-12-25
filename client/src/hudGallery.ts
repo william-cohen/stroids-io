@@ -16,7 +16,7 @@ import { Hud } from './game/hud/Hud';
 import { addNote, emptyHud, type HudShip, type HudState } from './game/hud/HudState';
 import { PALETTE } from './game/hud/palette';
 import { isPhone } from './game/hud/layout';
-import { specialRock } from './game/AsteroidField';
+import { SPECIAL_LIT, specialRock } from './game/AsteroidField';
 import MobileControls from './game/controls/MobileControls';
 
 const Q = new URLSearchParams(location.search);
@@ -87,6 +87,20 @@ const PRESETS: Record<string, Scene> = {
             s.threats = [{ id: 6, name: 'Captain_Hammerfl', x: 820, y: 30, progress: 1, locked: true, since: 100 }, { id: 7, name: '[bot] Quill', x: -200, y: -900, progress: 0.4, locked: false, since: 160 }];
         },
     },
+    /** Your lock off screen, its pointer reading HIT 80% (#80's cold start read a bare "80%" as a far ship's), and another off the top. */
+    edgehit: {
+        far: true,
+        ships: [{ ...orion, x: 760, y: 120, angle: Math.PI }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = 0.15; s.candidate = true;
+            s.lock = { kind: 'ship', id: orion.id, x: 760, y: 120, name: orion.name, progress: 1, locked: true, inCone: true, hit: 80 };
+        },
+    },
+    /** The same lock just dropped, the ship still there out of the cone: LOST in the feedback slot. */
+    lost: {
+        ships: [{ ...orion, x: 230, y: 150, angle: Math.PI }], rocks: ROCKS,
+        state: (s, t) => { s.me.angle = -0.9; if (t >= 0 && !s.notes.length) addNote(s, 'LOST', PALETTE.grey, s.nowMs); },
+    },
     /** A missile on its way to you (#79). */
     missile: {
         ships: [orion], rocks: ROCKS,
@@ -117,6 +131,126 @@ const PRESETS: Record<string, Scene> = {
     lowleft: {
         ships: [{ ...vega, x: -470, y: 230 }], rocks: ROCKS,
         state: (s) => { s.me.angle = toward(-470, 230); lock(s, { ...vega, x: -470, y: 230 }, 0.7, 80); s.laser.left = 2; },
+    },
+    /** Your target armed, down in the corner block itself (seen live, #72). */
+    corner: {
+        far: true,
+        ships: [{ ...vega, x: -500, y: 280 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = toward(-500, 280); s.candidate = true; lock(s, { ...vega, x: -500, y: 280 }, 1.5, 80); },
+    },
+    /** Your target up behind the top 3, at the top edge (seen live). */
+    topright: {
+        far: true,
+        ships: [{ ...vega, x: 520, y: -320 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = toward(520, -320); s.candidate = true; lock(s, { ...vega, x: 520, y: -320 }, 0.6, 80); s.laser.left = 3; },
+    },
+    /** Your lock on a violet rock up where the warning goes, while someone locks you (the cold start, #80). */
+    warnrock: {
+        far: true,
+        ships: [{ ...orion, x: -420, y: 200, angle: -0.4 }], rocks: [...ROCKS, { x: 40, y: -275, k: 1, special: true }],
+        state: (s) => {
+            s.me.angle = toward(40, -275); s.candidate = true;
+            s.lock = { kind: 'rock', id: 99, x: 40, y: -275, name: '', progress: 1, locked: true, inCone: true, hit: 80 };
+            s.threats = [{ id: orion.id, name: orion.name, x: -420, y: 200, progress: 0.6, locked: false, since: 100 }];
+        },
+    },
+    /** Someone locking you from near the top centre, where the warning sits (seen live, #72). */
+    topship: {
+        far: true,
+        ships: [{ ...orion, x: 40, y: -270, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s, t) => { s.me.angle = 0.4; const p = Math.min(1, (t % (LOCK_S + 1)) / LOCK_S); s.threats = [{ id: orion.id, name: orion.name, x: 40, y: -270, progress: p, locked: p >= 1, since: 100 }]; },
+    },
+    /** An attacker off the left edge that you lock back, and another ship beside it (the phone's pile-up, #72). */
+    pile: {
+        far: true,
+        ships: [{ ...orion, x: -620, y: 60, angle: 0 }, { ...lyra, x: -260, y: 90 }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = Math.PI; s.candidate = true;
+            s.lock = { kind: 'ship', id: orion.id, x: -620, y: 60, name: orion.name, progress: 0.7, locked: false, inCone: true, hit: 80 };
+            s.threats = [{ id: orion.id, name: orion.name, x: -620, y: 60, progress: 0.6, locked: false, since: 100 }];
+        },
+    },
+    /** Locked by a ship just off the top edge (#90's shots: its pointer under LOCKED BY). */
+    offtop: {
+        ships: [{ ...orion, x: 60, y: -390, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 0.4; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -390, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** The same with its missile on the way: MISSILE INBOUND's taller block. */
+    offtopm: {
+        ships: [{ ...orion, x: 60, y: -390, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 0.4; s.missileInbound = true; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -390, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** Locked by a ship just off the top of a phone, with its missile on the way. */
+    offtopp: {
+        ships: [{ ...orion, x: 60, y: -880, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 0.4; s.missileInbound = true; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -880, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** The same, no missile. */
+    offtopp2: {
+        ships: [{ ...orion, x: 60, y: -880, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 0.4; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -880, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** The live busy fight's case: a missile from a ship just inside the top edge, which you lock back. */
+    edgetop: {
+        far: true,
+        ships: [{ ...orion, x: 50, y: -330, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = -Math.PI / 2 + 0.15; s.candidate = true; s.missileInbound = true; s.bubble = true;
+            s.lock = { kind: 'ship', id: orion.id, x: 50, y: -330, name: orion.name, progress: 1, locked: true, inCone: true, hit: 80 };
+            s.threats = [{ id: orion.id, name: orion.name, x: 50, y: -330, progress: 1, locked: true, since: 100 }];
+        },
+    },
+    /** The busy fight on a phone: the ship locking you (and locked back) at the top, a passer-by at the lower slot. */
+    crowdtop: {
+        far: true,
+        ships: [{ ...orion, x: 40, y: -300, angle: Math.PI / 2 }, { ...lyra, x: 110, y: -150 }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = -Math.PI / 2 + 0.1; s.candidate = true; s.missileInbound = true; s.bubble = true;
+            s.lock = { kind: 'ship', id: orion.id, x: 40, y: -300, name: orion.name, progress: 1, locked: true, inCone: true, hit: 80 };
+            s.threats = [{ id: orion.id, name: orion.name, x: 40, y: -300, progress: 1, locked: true, since: 100 }];
+        },
+    },
+    /** The live phone fight: the ship you lock back is under the top slot and a passer-by under the lower one, so the name steps aside. */
+    sharedp: {
+        far: true,
+        ships: [{ ...orion, x: 70, y: -190, angle: Math.PI / 2 }, { ...lyra, x: 10, y: 110 }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = -1.2; s.candidate = true; s.missileInbound = true; s.bubble = true;
+            s.lock = { kind: 'ship', id: orion.id, x: 70, y: -190, name: orion.name, progress: 1, locked: true, inCone: true, hit: 80 };
+            s.threats = [{ id: orion.id, name: orion.name, x: 70, y: -190, progress: 1, locked: true, since: 100 }];
+        },
+    },
+    /** Locked by a ship whose centre is just past the left edge (#90's shots: its name twice, pointer and tag). */
+    offleft: {
+        ships: [{ ...orion, x: -655, y: 40, angle: 0 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 2.6; s.threats = [{ id: orion.id, name: orion.name, x: -655, y: 40, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** The same on a phone's width. */
+    offleftp: {
+        ships: [{ ...orion, x: -410, y: 40, angle: 0 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 2.6; s.threats = [{ id: orion.id, name: orion.name, x: -410, y: 40, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** Violet rocks among plain ones of the same size, near and far (#80: a phone in a bright room). */
+    violet: {
+        ships: [], rocks: [
+            { x: -120, y: -60, k: 1, special: true }, { x: -60, y: -60, k: 1 }, { x: 0, y: -90, k: 1, special: true }, { x: 60, y: -60, k: 1 }, { x: 120, y: -60, k: 1, special: true },
+            { x: -140, y: 90, k: 2 }, { x: -60, y: 100, k: 1, special: true }, { x: 40, y: 110, k: 3 }, { x: 140, y: 90, k: 1, special: true },
+        ],
+        state: (s) => { s.me.angle = -Math.PI / 2; },
+    },
+    /** On a phone: your target low on the screen, and an attacker off the bottom-left, both by the buttons (seen live). */
+    low: {
+        far: true,
+        ships: [{ ...vega, x: 60, y: 300 }, { ...orion, x: -330, y: 520 }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = toward(60, 300); s.candidate = true; lock(s, { ...vega, x: 60, y: 300 }, 1.5, 52);
+            s.threats = [{ id: orion.id, name: orion.name, x: -330, y: 520, progress: 0.5, locked: false, since: 100 }];
+        },
+    },
+    /** Hit a rock that is still on your ship's spot, a big one, with a violet one by it. */
+    rockdeath: {
+        ships: [], rocks: [...ROCKS, { x: 20, y: 70, k: 3 }, { x: -40, y: 110, k: 1, special: true }],
+        state: (s) => { s.me.alive = false; s.me.respawnLeft = 2.2; s.me.death = { cause: 'rock', killer: '' }; },
     },
     /** Shot down by a ship we have no name for (it left, or we never saw it). */
     nameless: { ships: [], rocks: ROCKS, state: (s) => { s.me.alive = false; s.me.respawnLeft = 2.2; s.me.death = { cause: 'bolt', killer: '' }; } },
@@ -164,16 +298,18 @@ async function main(): Promise<void> {
     app.stage.addChild(world, gui);
     const hud = new Hud(world, world.getChildIndex(glows), gui);
     const fade = (x: number, y: number, r: number) => hud.rockAlpha(x + W / 2, y + H / 2, r, W, H);
+    const placed: Array<{ sp: Sprite; r: number; lit?: Sprite[] }> = [];
     for (const r of scene.rocks) {
         const sp = new Sprite(sheet.textures[`rock${r.k}.png`]);
         sp.anchor.set(0.5);
         sp.position.set(r.x * K, r.y * K);
-        sp.alpha = fade(r.x * K, r.y * K, [0, 10, 15, 25][r.k]);
+        placed.push({ sp, r: [0, 10, 15, 25][r.k] });
         rocks.addChild(sp);
         if (r.special) {
             const { glow, lit } = specialRock(sp, 10, glows, rocks);
             glow.position.copyFrom(sp.position);
             lit.position.copyFrom(sp.position);
+            placed[placed.length - 1].lit = [glow, lit];
         }
     }
     const ship = (x: number, y: number, a: number) => {
@@ -193,13 +329,13 @@ async function main(): Promise<void> {
         gui.setChildIndex(gui.children[gui.children.length - 1], 0);
     }
 
-    const s = emptyHud(W, H, touch, 'TestDev_1');
+    const s = emptyHud(W, H, touch, 'Nova');
     const start = performance.now();
     app.ticker.add(() => {
         const now = AT !== undefined ? start + AT : performance.now();
         const t = (now - start) / 1000;
         const keep = s.notes;
-        Object.assign(s, emptyHud(W, H, touch, 'TestDev_1'), { notes: keep });
+        Object.assign(s, emptyHud(W, H, touch, 'Nova'), { notes: keep });
         s.nowMs = now;
         s.me.alive = true;
         s.me.score = 1240;
@@ -211,6 +347,11 @@ async function main(): Promise<void> {
         me.visible = s.me.alive;
         buttons?.setVisible(s.me.alive);
         hud.draw(s);
+        for (const { sp, r, lit } of placed) {
+            sp.alpha = fade(sp.x, sp.y, r);
+            // As the game does (AsteroidField): the glow and the bright overlay fade with the rock.
+            if (lit) lit[0].alpha = sp.alpha, lit[1].alpha = SPECIAL_LIT * sp.alpha;
+        }
     });
     (window as unknown as { __hud: unknown }).__hud = { state: s, shown: () => hud.shown(), presets: Object.keys(PRESETS) };
 }

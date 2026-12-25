@@ -1,5 +1,5 @@
 import { Graphics, Text, TextStyle, type Container } from 'pixi.js';
-import { DROP_BLINK_TICKS, DropKind, KILL_POINTS, TELEGRAPH_TICKS, type Drop, type ShipState } from '@stroids/shared';
+import { DROP_BLINK_TICKS, DROP_POINTS, DropKind, KILL_POINTS, TELEGRAPH_TICKS, type Drop, type ShipState } from '@stroids/shared';
 import type { Interpolator } from '../../interp/Interpolator';
 import type { Session } from '../../net/Session';
 import { FONT } from '../font';
@@ -42,6 +42,17 @@ function gearOf(s: ShipState): Gear {
  * The note is read off our predicted ship, not off the flight: it appears on the frame the loadout
  * (or the score, by a drop's worth) changes, which is the tick the effect lands on.
  */
+/**
+ * The note for a jump in our score between two frames, if it is a drop's points: a Points drop and a
+ * spare upgrade are both DROP_POINTS. The jump also holds the point or two alive time scored in the
+ * same frames (one every three ticks), so the note names the drop's worth, not the jump (#80: it read
+ * +101). A kill's 250 is the HUD's own note.
+ */
+export function pointsNote(gain: number): string | undefined {
+    if (gain < DROP_POINTS || gain >= KILL_POINTS) return undefined;
+    return `+${Math.floor(gain / DROP_POINTS) * DROP_POINTS}`;
+}
+
 export class DropsView {
     private readonly g = new Graphics();
     private readonly flights: Flight[] = [];
@@ -135,7 +146,10 @@ export class DropsView {
             this.camera.addChild(t);
             this.labels.set(id, t);
         }
-        t.position.set(x, y + LABEL_DY - 6);
+        // Its words kept on screen for a drop at the edge (by up to half their width: a drop off screen has none).
+        const k = this.camera.worldTransform.a, at = this.camera.toGlobal({ x, y }), half = (t.width * k) / 2, W = globalThis.innerWidth ?? Infinity;
+        const dx = Math.max(-half, Math.min(half, Math.max(half + 4, Math.min(W - half - 4, at.x)) - at.x));
+        t.position.set(x + dx / k, y + LABEL_DY - 6);
     }
 
     /** A note for what just landed on our own ship: an upgrade (read off the loadout) or a drop's worth of points. */
@@ -148,9 +162,9 @@ export class DropsView {
         else if (now.thrusters > was.thrusters) this.note(`THRUSTERS x${now.thrusters}`, PALETTE.green, nowMs);
         else if (now.bubble && !was.bubble) this.note('SHIELD', PALETTE.blue, nowMs);
         else if (now.missile && !was.missile) this.note('MISSILE', PALETTE.green, nowMs);
-        else if (now.score - was.score >= 50 && now.score - was.score < KILL_POINTS) {
-            // Alive time scores a point every three ticks, so a jump this size is a drop's points. (A kill's 250 is the HUD's.)
-            this.note(`+${now.score - was.score}`, PALETTE.green, nowMs);
+        else {
+            const text = pointsNote(now.score - was.score);
+            if (text) this.note(text, PALETTE.green, nowMs);
         }
     }
 

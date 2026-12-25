@@ -51,11 +51,6 @@ export interface LockView {
 
 export const NO_LOCK: Readonly<LockView> = Object.freeze({ kind: LockKind.None, id: 0, since: 0 });
 
-/** Whether a lock that began on `since` is complete at `tick`. */
-export function isLocked(since: number, tick: number): boolean {
-    return tick - since >= LOCK_TICKS;
-}
-
 /**
  * Special rocks glow and leave a drop when broken. A pure function of the index, like the rest
  * of the field: every sixth, so all are the smallest size (`i % 3 === 0`), 84 of 500.

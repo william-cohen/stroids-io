@@ -4,9 +4,9 @@ import { Viewport } from 'pixi-viewport';
 import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
-    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD, asteroidsNear, makeNearIndex,
+    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, asteroidsNear, makeNearIndex,
     decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeMissileGone, decodeRockBroken, decodeShot, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
-    type Snapshot, type Welcome,
+    type Snapshot,
 } from '@stroids/shared';
 
 import KeyboardControls from './controls/KeyboardControls';
@@ -312,6 +312,7 @@ class Game {
 
             const bits = controls.bits();
             howto?.frame(bits);
+            feed.pressed(bits, now);
             const turnHeld = (bits & (INPUT_LEFT | INPUT_RIGHT)) !== 0;
             if (turnHeld && !turning) {
                 turnFrame = frameNo;
@@ -412,7 +413,7 @@ class Game {
             dropsView = new DropsView(camera, (text, color, nowMs) => addNote(feed.state, text, color, nowMs));
             bolts = new BoltView(camera);
             missileView = new MissileView(camera);
-            bolts.onLanded = (shot, absorbed) => feed.onLanded(shot, absorbed, performance.now());
+            bolts.onLanded = (shot, absorbed, past) => feed.onLanded(shot, absorbed, performance.now(), past);
 
             if (IS_MOBILE) {
                 mobile = new MobileControls(CANVAS_WIDTH, CANVAS_HEIGHT);

@@ -1,7 +1,8 @@
 import {
+    INPUT_FIRE_LASER, INPUT_FIRE_MISSILE,
     DeathCause, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_RANGE, LockKind, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
     hitChance, inArc, inLockRange, insideWalls, isSpecial, makeNearIndex, rockTaken, rocksInTheWay,
-    type AsteroidField, type Died, type NearIndex, type Point, type Shot,
+    type AsteroidField, type Died, type NearIndex, type Point, type Shot, type Snapshot,
 } from '@stroids/shared';
 import type { Session } from '../net/Session';
 import type { Pose } from '../predict/Predictor';
@@ -52,6 +53,7 @@ export class HudFeed {
         s.me.death = undefined;
         this.lastHit = undefined;
         this.died = undefined;
+        this.held = undefined;
         this.judged.lockAt = this.judged.candidateAt = this.noseAt = NaN;
     }
 
@@ -63,10 +65,34 @@ export class HudFeed {
         }
     }
 
+    /**
+     * What the player holds this frame. A trigger that fires nothing says why, once per press:
+     * Q with the laser ready but nothing locked in the cone (the server waits for a lock) says
+     * NO LOCK; E without the launcher says NO MISSILE, and with it ready but no ship locked
+     * (a missile needs one; a rock won't do) NO LOCK. A weapon still charging says nothing: its
+     * bar shows why.
+     */
+    pressed(bits: number, nowMs: number): void {
+        const q = (bits & INPUT_FIRE_LASER) !== 0, e = (bits & INPUT_FIRE_MISSILE) !== 0, s = this.state;
+        if (q && !this.firing && s.me.alive && s.laser.owned && s.laser.left <= 0 && !(s.lock?.locked && s.lock.inCone)) {
+            addNote(s, 'NO LOCK', PALETTE.grey, nowMs);
+        }
+        if (e && !this.launching && s.me.alive) {
+            if (!s.missile.owned) addNote(s, 'NO MISSILE', PALETTE.grey, nowMs);
+            else if (s.missile.left <= 0 && !(s.lock?.locked && s.lock.kind === 'ship')) addNote(s, 'NO LOCK', PALETTE.grey, nowMs);
+        }
+        this.firing = q;
+        this.launching = e;
+    }
+
+    private firing = false;
+    private launching = false;
+
     /** One of our own bolts landed: its word goes in the feedback slot. */
-    onLanded(shot: Shot, absorbed: boolean, nowMs: number): void {
+    /** `past`: a rock behind the target took the bolt, which reads as a miss. */
+    onLanded(shot: Shot, absorbed: boolean, nowMs: number, past = false): void {
         if (absorbed) addNote(this.state, 'SHIELDED', PALETTE.blue, nowMs);
-        else if (shot.result === ShotResult.Wide) addNote(this.state, 'MISS', PALETTE.grey, nowMs);
+        else if (shot.result === ShotResult.Wide || past) addNote(this.state, 'MISS', PALETTE.grey, nowMs);
         else if (shot.result === ShotResult.Rock) addNote(this.state, 'BLOCKED', PALETTE.grey, nowMs);
         // The score itself rises when the Points effect lands.
         else addNote(this.state, `KILL +${KILL_POINTS}`, PALETTE.green, nowMs);
@@ -102,7 +128,7 @@ export class HudFeed {
         me.score = state.score;
         me.respawnTotal = RESPAWN_TICKS / TICK_RATE;
         me.respawnLeft = pose.alive ? 0 : Math.max(0, (state.respawnTick - tick) / TICK_RATE);
-        me.death = pose.alive ? undefined : this.deathAt(state.respawnTick - RESPAWN_TICKS);
+        me.death = pose.alive ? undefined : this.deathAt(state.respawnTick - RESPAWN_TICKS, session);
 
         // The loadout: what our ship has, as predicted.
         s.laser.owned = true;
@@ -135,11 +161,13 @@ export class HudFeed {
         s.candidate = false;
         if (!snap || !field || you === undefined || !pose.alive) {
             this.noseAt = NaN; // dead: the nose kept is from before
+            this.held = undefined; // and a lock that ends with us is no LOST
             return s;
         }
         if (this.index?.field !== field) this.index = makeNearIndex(field);
 
         const lock = shownLock(snap.lock, tick);
+        if (this.lost(lock, snap, field)) addNote(s, 'LOST', PALETTE.grey, nowMs);
         if (lock) {
             const at = this.targetAt(lock.kind, lock.id, session, field, tick);
             if (at) {
@@ -163,6 +191,23 @@ export class HudFeed {
         }
         s.candidate = this.judged.candidate;
         return s;
+    }
+
+    /** Our complete lock as last shown, to tell when it drops. */
+    private held: { kind: LockKind; id: number } | undefined;
+
+    /**
+     * Whether a complete lock dropped with its target still there to lock (it left the cone or
+     * the range, past the grace): LOST. Not when we killed it or it died (it is dead in the same
+     * snapshot that drops the lock, or its rock is taken), it left or went out of view, we died
+     * (handled before: `held` goes), or the lock went straight on to something else.
+     */
+    private lost(lock: ReturnType<typeof shownLock>, snap: Snapshot, field: AsteroidField): boolean {
+        const held = this.held;
+        this.held = lock?.locked ? { kind: lock.kind, id: lock.id } : undefined;
+        if (!held || lock || !snap.you.alive) return false;
+        if (held.kind === LockKind.Ship) return snap.others.some((o) => o.id === held.id && o.ship.alive);
+        return held.id < field.count && !rockTaken(field, held.id, snap.tick);
     }
 
     /** Where our target is drawn: a ship at its interp pose, a rock at the predicted tick. */
@@ -262,10 +307,16 @@ export class HudFeed {
     };
     private tickNow = 0;
 
-    /** What killed us on `tick`: the server's word if it has come, else a bolt landing then, else a rock. */
-    private deathAt(tick: number): HudDeath {
+    /**
+     * What killed us on `tick`: the server's word if it has come, else a bolt landing then, else a
+     * missile prediction ran into us the tick before (its Pierce lands on this one), else a rock. A
+     * predicted missile death once read YOU HIT A ROCK until the server's Died came (#80).
+     */
+    private deathAt(tick: number, session: Session): HudDeath {
         if (this.died && Math.abs(this.died.tick - tick) <= 2) return this.died.death;
         if (this.lastHit && Math.abs(this.lastHit.landTick - tick) <= 1) return { cause: 'bolt', killer: this.lastHit.shooter };
+        const shooter = session.predictor.pierceAt(tick - 1);
+        if (shooter) return { cause: 'missile', killer: this.nameOf(shooter, session) };
         return { cause: 'rock', killer: '' };
     }
 }

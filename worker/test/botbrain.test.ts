@@ -3,7 +3,7 @@ import {
     ANGLE_UNITS, ASTEROID_SEED, INPUT_FIRE_LASER, SHIP_RADIUS, angleDelta, asteroidAt, createShip, makeField, makeNearIndex, stepShip, wrapAngle,
     type InputBits, type Point,
 } from '@stroids/shared';
-import { Bots, type BotHost, type BotShip } from '../src/bots';
+import { BOT_FIRE_PAUSE, Bots, type BotHost, type BotShip } from '../src/bots';
 
 interface H extends BotShip { name: string; drive: (t: number) => InputBits }
 
@@ -42,7 +42,7 @@ function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; 
 }
 
 describe('a bot brain on its own', () => {
-    it('fires once it can, after a wait of its own: not on the lock\'s first tick, and not before its reaction time (#76)', () => {
+    it('fires once it can, after a wait of its own: not on the lock\'s first tick, and not before the pause and its reaction time (#76, #80)', () => {
         // Each bot "gets a lock" at tick 100 and "fires" (the laser goes to cooldown) when it presses: then
         // it can't again until 100 ticks later.
         const readyAt = new Map<H, number>();
@@ -61,8 +61,8 @@ describe('a bot brain on its own', () => {
                 if (b.drive(t) & INPUT_FIRE_LASER) {
                     const wait = t - from.get(b)!;
                     const tp = bots.temperOf(b)!;
-                    expect(wait).toBeGreaterThanOrEqual(tp.react);
-                    expect(wait).toBeLessThanOrEqual(tp.react + tp.react * 2 * (1.2 - tp.aggression));
+                    expect(wait).toBeGreaterThanOrEqual(BOT_FIRE_PAUSE + tp.react);
+                    expect(wait).toBeLessThanOrEqual(BOT_FIRE_PAUSE + tp.react + tp.react * 2 * (1.2 - tp.aggression));
                     waits.push(wait);
                     readyAt.set(b, t + 100);
                     from.delete(b);
@@ -71,8 +71,8 @@ describe('a bot brain on its own', () => {
         });
         expect(waits.length).toBeGreaterThan(32 * 5);
         waits.sort((a, b) => a - b);
-        // About 0.2 s at the quickest, and a spread: they don't all fire on the same beat.
-        expect(waits[0]).toBeGreaterThanOrEqual(6);
+        // About 0.7 s at the quickest, and a spread: they don't all fire on the same beat.
+        expect(waits[0]).toBeGreaterThanOrEqual(BOT_FIRE_PAUSE + 6);
         expect(new Set(waits).size).toBeGreaterThan(10);
     });
 

@@ -152,6 +152,11 @@ export class Label {
         this.t.visible = false;
     }
 
+    /** Gone for good: out of its container, with its texture. */
+    destroy(): void {
+        this.t.destroy(true);
+    }
+
     get width(): number {
         return this.t.visible ? this.t.width : 0;
     }
@@ -199,6 +204,12 @@ export class Line {
 
     hide(): void {
         for (const p of this.parts) p.hide();
+    }
+
+    /** Gone for good (a tag whose ship went): its texts leave the container with their textures. */
+    destroy(): void {
+        for (const p of this.parts) p.destroy();
+        this.parts.length = 0;
     }
 
     private widthOf(pieces: ReadonlyArray<readonly [string, number, number?]>, size: number, ls: number): number {

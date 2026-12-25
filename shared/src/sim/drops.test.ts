@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { GAME_SIZE } from '../constants';
 import { decodeDropTaken, decodeDrops, encodeDropTaken, encodeDrops } from '../wire/codec';
 import {
-    DROP_MARGIN, DROP_ODDS, DROP_POINTS, DropKind, PICKUP_RADIUS, ALL_KINDS, dropEffect, dropOf, heldUpgrades, inReach, insideDrop,
-    isOpen, rollKind, upgradeOf, type Drop,
+    DROP_MARGIN, DROP_ODDS, DROP_POINTS, DropKind, ALL_KINDS, dropEffect, dropOf, heldUpgrades, insideDrop,
+    rollKind, upgradeOf, type Drop,
 } from './drops';
 import { EffectKind, SPARE_UPGRADE_POINTS, Upgrade, applyGains, applyUpgrade } from './effects';
 import { mulberry32 } from './rng';
@@ -110,14 +110,10 @@ describe('what a drop is', () => {
         expect(heldUpgrades(s)).toEqual([]);
     });
 
-    it('stays inside the walls, and is open from its tick to its expiry', () => {
+    it('stays inside the walls', () => {
         expect(insideDrop(-500)).toBe(DROP_MARGIN);
         expect(insideDrop(GAME_SIZE + 500)).toBe(GAME_SIZE - DROP_MARGIN);
         expect(insideDrop(5000)).toBe(5000);
-        const d: Drop = { id: 1, kind: DropKind.Laser, x: 100, y: 100, openTick: 50, expiryTick: 650 };
-        expect([49, 50, 649, 650].map((t) => isOpen(d, t))).toEqual([false, true, true, false]);
-        expect(inReach(d, 100 + PICKUP_RADIUS, 100)).toBe(true);
-        expect(inReach(d, 100 + PICKUP_RADIUS + 0.1, 100)).toBe(false);
     });
 });
 

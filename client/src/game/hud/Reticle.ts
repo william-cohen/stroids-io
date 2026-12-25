@@ -1,7 +1,7 @@
 import type { Container } from 'pixi.js';
 import type { HudLock } from './HudState';
-import { Label, Line, Shape, TAU, arc, boxS, clamp, dashRing, disc, easeOut, lerp, ln, namePieces, poly, polyF, pulse, ring, sat, xf } from './draw';
-import { KEY, M, PHONE_TOP, edgePoint, isPhone, warnY } from './layout';
+import { Label, Line, Shape, TAU, arc, boxS, clamp, dashRing, disc, easeOut, lerp, ln, measureText, namePieces, poly, polyF, pulse, ring, sat, xf } from './draw';
+import { KEY, M, PHONE_BOTTOM, PHONE_TOP, edgePoint, isPhone, warnY, type Rect } from './layout';
 import { PALETTE } from './palette';
 
 const A = PALETTE.green;
@@ -48,9 +48,12 @@ export class Reticle {
 
     /**
      * `at` is the target's screen position (undefined: no lock), `armed` the laser ready and the
-     * target in the cone (only then does a shot go), `shared` the target also locking you (its own ring sits outside ours).
+     * target in the cone (only then does a shot go), `shared` the target also locking you (its own ring sits outside ours),
+     * `ptr` that attacker's pointer at the edge, if it has one (ours then goes round it: one pointer, not two side by side),
+     * `slot` the warning's, `warn` its words' box while one shows (the name keeps off it).
      */
-    draw(lock: HudLock | undefined, at: { x: number; y: number } | undefined, armed: boolean, shared: boolean, nowMs: number, w: number, h: number): void {
+    draw(lock: HudLock | undefined, at: { x: number; y: number } | undefined, armed: boolean, shared: boolean, nowMs: number, w: number, h: number,
+        ptr?: { x: number; y: number; a: number; sz: number }, slot = 0, warn?: Rect): void {
         const t = nowMs / 1000;
         if (!lock || !at) {
             if (this.last) {
@@ -68,12 +71,14 @@ export class Reticle {
         if (lock.locked && this.lockedAtMs < 0) this.lockedAtMs = nowMs;
         if (!lock.locked) this.lockedAtMs = -1;
 
-        const bottom = isPhone(w) ? 150 : 24;
-        const on = at.x > 24 && at.x < w - 24 && at.y > 24 && at.y < h - bottom;
+        const bottom = isPhone(w) ? PHONE_BOTTOM : 24;
+        // A target that is locking you and has a pointer at the edge (its centre near it, on screen or not)
+        // is the pointer: one mark for one ship, not a pointer and a ring with its words.
+        const on = !ptr && at.x > 24 && at.x < w - 24 && at.y > 24 && at.y < h - bottom;
         if (!on) {
             this.hideOnTarget();
             // A target that is also locking you has its red pointer at the edge: ours sits inside it.
-            this.drawEdge(lock, at, w, h, isPhone(w) ? 150 : 34, shared ? 80 : 34);
+            this.drawEdge(lock, at, w, h, isPhone(w) ? PHONE_BOTTOM : 34, shared ? 80 : 34, ptr, slot);
             return;
         }
         this.edgeArrow.hide();
@@ -110,12 +115,27 @@ export class Reticle {
         const tx = clamp(x, 64, w - 64), top = y - (shared ? 70 : r + 16);
         // Kept on screen: a target near the bottom still shows its chance. On a desktop, when the
         // words below would land on the corner block's rows, they and the name stack above instead.
-        let ty = Math.min(y + (shared ? 50 : r) + 22, isPhone(w) ? h - 190 : h - 46), ny = top;
-        if (!isPhone(w) && tx < 440 + 60 && ty + 44 > h - M - KEY - 104) {
-            ty = top - 36;
-            ny = ty - 30;
+        let ty = Math.min(y + (shared ? 50 : r) + 22, isPhone(w) ? h - 190 : h - 46), ny = top, hy = ty + 34;
+        // On a phone, words that would reach the buttons do the same.
+        if (isPhone(w) ? y + r + 22 + 44 > h - 150 : tx < 440 + 60 && ty + 44 > h - M - KEY - 104) {
+            // All three above the ring, the chance nearest it (the corner block fades under the ring).
+            hy = top - 4;
+            ty = hy - 30;
+            ny = ty - 28;
         }
-        if (lock.name) this.name.set(namePieces(lock.name, A), { size: 13, ax: 0.5, ls: 0.5, a: 0.9 }, tx, ny);
+        // No room above a target at the top edge: its name goes under the words instead. On a phone,
+        // under the score and the top row, beside the ring, so the stack stays short (the warning is under it).
+        // A name on the warning's words (both slots had something of yours on them) does the same.
+        let nx = tx, nax = 0.5;
+        const onWarn = !!warn && tx + 60 > warn[0] && tx - 60 < warn[2] && ny + 6 > warn[1] && ny - 10 < warn[3];
+        if (isPhone(w) && (ny < 70 || onWarn)) {
+            ny = y;
+            nax = x > w / 2 ? 1 : 0;
+            // Clear of the attacker's red ring (50) too, when the target is locking us.
+            const gap = shared ? 64 : r + 16;
+            nx = x > w / 2 ? x - gap : x + gap;
+        } else if (ny < 14 || onWarn) ny = hy + 26;
+        if (lock.name) this.name.set(namePieces(lock.name, A), { size: 13, ax: nax, ls: 0.5, a: 0.9 }, nx, ny);
         else this.name.hide();
         if (lock.locked && armed) {
             const al = 0.7 + 0.3 * pulse(t, 1.5);
@@ -127,15 +147,34 @@ export class Reticle {
             this.fire.hide();
             this.status.set(lock.locked ? 'LOCKED' : 'LOCKING', { size: 15, fill: A, ls: 2 }, tx, ty, lock.locked ? 1 : 0.85);
         }
-        this.hit.set(`HIT ${lock.hit}%`, { size: 16, fill: A, ls: 1 }, tx, ty + 34, lock.locked ? 1 : 0.75);
+        this.hit.set(`HIT ${lock.hit}%`, { size: 16, fill: A, ls: 1 }, tx, hy, lock.locked ? 1 : 0.75);
     }
 
     /** The arrow at the screen's edge for a target off screen, with its fill and the hit chance. */
-    private drawEdge(lock: HudLock, at: { x: number; y: number }, w: number, h: number, bottom: number, inset: number): void {
+    private drawEdge(lock: HudLock, at: { x: number; y: number }, w: number, h: number, bottom: number, inset: number, ptr: { x: number; y: number; a: number; sz: number } | undefined, slot: number): void {
+        const col = lock.locked ? A : PALETTE.white;
+        // HIT and the chance, as under a ring on screen: a bare "80%" read as a far ship's (#80's cold start).
+        const txt = `HIT ${lock.hit}%`, style = { size: 15, fill: col, ls: 1, st: 3 }, half = measureText(txt, 15, 1) / 2;
+        const put = (x: number, y: number) => this.edgeText.set(txt, style, clamp(x, half + 6, w - half - 6), clamp(y, 40, h - bottom - 6));
+        if (ptr) {
+            // The target is locking you and has its own pointer: our fill goes round it, our chance beside it.
+            this.edgeArrow.hide();
+            const R = ptr.sz + 12, p = Math.round(lock.progress * 60) / 60;
+            this.edgeArc.draw(`r${R}|${p}|${col}`, (gg) => {
+                ring(gg, 0, 0, R, 1.5, col, 0.35);
+                arc(gg, 0, 0, R, -Math.PI / 2, -Math.PI / 2 + TAU * p, 3, col, 1);
+            }).position.set(ptr.x, ptr.y);
+            // Inward of a side pointer; beside one at the top or bottom (its name is under or over it).
+            const side = Math.abs(Math.cos(ptr.a)) > 0.5, right = ptr.x < w / 2;
+            // On a phone's side edge, over it (its name is under it): inward it would reach your own ring.
+            if (side && isPhone(w)) put(ptr.x, ptr.y - R - 14);
+            else put(side ? ptr.x - Math.cos(ptr.a) * (R + 10 + half) : ptr.x + (right ? 1 : -1) * (R + 10 + half), ptr.y);
+            return;
+        }
         const e = edgePoint(w, h, at.x, at.y, inset, bottom + inset - 34, isPhone(w) ? PHONE_TOP + inset - 34 : inset);
         // Below the warning on a desktop, as the attackers' pointers are.
-        if (!isPhone(w) && Math.abs(e.x - w / 2) < 360) e.y = Math.max(e.y, warnY(w, h) + 76 + inset - 34);
-        const col = lock.locked ? A : PALETTE.white, sz = 11;
+        if (!isPhone(w) && Math.abs(e.x - w / 2) < 360) e.y = Math.max(e.y, warnY(w, h, slot) + 76 + inset - 34);
+        const sz = 11;
         const tri = xf([sz, 0, -sz * 0.7, -sz * 0.85, -sz * 0.7, sz * 0.85], 0, 0);
         const g = this.edgeArrow.draw(lock.locked ? 1 : 0, (gg) => {
             poly(gg, tri, true, 2, col, 1);
@@ -147,8 +186,8 @@ export class Reticle {
         this.edgeArc.draw(`${p}|${col}`, (gg) => arc(gg, 0, 0, sz + 8, -Math.PI / 2, -Math.PI / 2 + TAU * p, 3, col, 1)).position.set(e.x, e.y);
         // The hit chance inward of the arrow; on a phone's side edge above it, clear of your own ring.
         const phoneSide = isPhone(w) && Math.abs(Math.cos(e.a)) > 0.5;
-        const tx = phoneSide ? e.x : e.x - Math.cos(e.a) * 34, ty = phoneSide ? e.y - 30 : e.y - Math.sin(e.a) * 34;
-        this.edgeText.set(`${lock.hit}%`, { size: 17, fill: col, ls: 1, st: 3 }, clamp(tx, 28, w - 28), clamp(ty, 40, h - bottom - 6));
+        const d = 30 + (half - 8) * Math.abs(Math.cos(e.a));
+        put(phoneSide ? e.x : e.x - Math.cos(e.a) * d, phoneSide ? e.y - 30 : e.y - Math.sin(e.a) * d);
     }
 
     private drawLost(nowMs: number): void {

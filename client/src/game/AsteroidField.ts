@@ -11,8 +11,10 @@ import { PALETTE } from './hud/palette';
  */
 const SPECIAL_TINT = PALETTE.violet;
 /** The glow reaches this far past the rock's edge, and is this opaque at the edge. */
-const GLOW_REACH = 22;
-const GLOW_EDGE_ALPHA = 0.7;
+const GLOW_REACH = 28;
+const GLOW_EDGE_ALPHA = 1;
+/** How strongly the violet copy of the art is added over the tinted rock. */
+export const SPECIAL_LIT = 0.9;
 
 /**
  * One glow for every special rock: a smooth radial falloff from the rock's edge to GLOW_REACH
@@ -52,7 +54,7 @@ export function specialRock(rock: Sprite, r: number, glows: Container, over: Con
     lit.anchor.set(0.5);
     lit.tint = PALETTE.violetGlow;
     lit.blendMode = 'add';
-    lit.alpha = 0.55;
+    lit.alpha = SPECIAL_LIT;
     over.addChild(lit);
     return { glow, lit };
 }
@@ -151,7 +153,7 @@ class AsteroidField {
             g.glow.alpha = this.breathe * a;
             g.lit.position.set(x, y);
             g.lit.rotation = sprite.rotation;
-            g.lit.alpha = 0.55 * a;
+            g.lit.alpha = SPECIAL_LIT * a;
         }
         this.seen[i] = 1;
     };

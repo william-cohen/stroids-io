@@ -94,18 +94,19 @@ class ShipCard {
     constructor({ canvas, mobile }: HowtoContext) {
         const line = (keys: string, what: string) => `<div class="line"><span class="keys">${keys}</span>${what}</div>`;
         const controls = mobile
-            ? line(kbd('^'), 'hold to thrust') + line(kbd('&lt;') + kbd('&gt;'), 'hold to turn') + line(kbd('LASER'), 'once locked')
+            ? line(kbd('^'), 'hold to thrust') + line(kbd('&lt;') + kbd('&gt;'), 'hold to turn') + line(kbd('LASER'), 'fire, once locked')
                 + line(kbd('MISSILE'), 'if you have one: it homes')
-            : line(kbd('W') + arrow('up'), 'thrust') + line(kbd('A') + kbd('D'), 'turn') + line(kbd('Q'), 'fire once locked')
-                + line(kbd('E'), 'missile, if you have one: it homes');
+            : line(kbd('W') + arrow('up'), 'thrust') + line(kbd('A') + kbd('D'), 'turn') + line(kbd('Q'), 'fire the laser, once locked')
+                + line(kbd('E'), 'a missile, if you have one: it homes');
         this.el.className = 'howto-b';
         this.el.setAttribute('role', 'note');
         this.el.style.fontFamily = `"${FONT}", monospace`;
         this.el.innerHTML = `
             <div class="title">HOW TO PLAY</div>
             ${controls}
-            <div class="rule">Hold a ship in the green cone for ${LOCK_TICKS / TICK_RATE} s to lock on. One hit kills, rocks too.</div>
-            <div class="rule">Shoot a violet rock, then fly into its drop to take it.</div>
+            <div class="rule">Point your nose at a ship: in the green cone for ${LOCK_TICKS / TICK_RATE} s, it locks on.</div>
+            <div class="rule">One hit kills, rocks too. Dying loses your upgrades.</div>
+            <div class="rule">Shoot a <span class="violet">violet rock</span> and fly into its drop: more bolts, a shield, speed, missiles.</div>
             <div class="go">thrust and you're off <span class="arrow">&gt;</span></div>
             <button class="x" aria-label="Close">x</button>`;
         const x = this.el.querySelector('.x') as HTMLButtonElement;

@@ -1,7 +1,7 @@
-import type { Container } from 'pixi.js';
+import { Container } from 'pixi.js';
 import type { HudDeath, HudNote, HudShip, HudState, HudTopRow } from './HudState';
 import { Label, Line, Shape, TAU, arc, clamp, easeOut, fmt, measureText, namePieces, ring, sat } from './draw';
-import { M, isPhone } from './layout';
+import { M, circleInRect, cornerRect, isPhone, top3Rect } from './layout';
 import { PALETTE as P } from './palette';
 
 /**
@@ -9,18 +9,22 @@ import { PALETTE as P } from './palette';
  * green, and your own row under them if you are outside. On a phone, one line: the leader.
  */
 export class Top3 {
+    private readonly parent = new Container();
     private readonly title: Label;
     private readonly rows: Array<{ rank: Label; name: Line; score: Label }> = [];
     private readonly lead: Line;
     /** One digit's width at the row size, measured once the font is in. */
     private digit = 0;
 
-    constructor(private readonly parent: Container) {
-        this.title = new Label(parent, 1, 0);
-        this.lead = new Line(parent, 0);
+    constructor(parent: Container) {
+        parent.addChild(this.parent);
+        this.title = new Label(this.parent, 1, 0);
+        this.lead = new Line(this.parent, 0);
     }
 
-    draw(top: readonly HudTopRow[], w: number): void {
+    /** `fade` dims the desktop rows (something you are fighting is behind them). */
+    draw(top: readonly HudTopRow[], w: number, fade = 1): void {
+        this.parent.alpha = isPhone(w) ? 1 : fade;
         if (isPhone(w)) {
             this.title.hide();
             for (const r of this.rows) this.hideRow(r);
@@ -69,10 +73,11 @@ export class Tags {
 
     constructor(private readonly parent: Container) {}
 
-    draw(ships: readonly HudShip[], me: { x: number; y: number; alive: boolean }, lockId: number | undefined, attackers: ReadonlySet<number>, toScreen: (x: number, y: number) => { x: number; y: number }, w: number, h: number): void {
+    /** `pointed`: the ships an edge pointer stands for this frame, which carries their name already. */
+    draw(ships: readonly HudShip[], me: { x: number; y: number; alive: boolean }, lockId: number | undefined, attackers: ReadonlySet<number>, toScreen: (x: number, y: number) => { x: number; y: number }, w: number, h: number, pointed: ReadonlyMap<number, unknown> = new Map()): void {
         for (const t of this.tags.values()) t.seen = false;
         for (const sh of ships) {
-            if (sh.id === lockId) continue;
+            if (sh.id === lockId || pointed.has(sh.id)) continue;
             const at = toScreen(sh.x, sh.y);
             if (at.x < -30 || at.x > w + 30 || at.y < -30 || at.y > h + 30) continue;
             if (!me.alive && underDeath(at.x, at.y + 34, w, h)) continue;
@@ -83,12 +88,14 @@ export class Tags {
             }
             t.seen = true;
             const d = Math.hypot(sh.x - me.x, sh.y - me.y), a = 1 - 0.55 * sat((d - 450) / 250);
-            const dy = attackers.has(sh.id) ? 64 : sh.bubble ? 46 : 34;
-            t.line.set(namePieces(sh.name, P.dim), { size: 13, ax: 0.5, ls: 0.5, a }, clamp(at.x, 72, w - 72), at.y + dy);
+            const dy = attackers.has(sh.id) ? 64 : sh.bubble ? 46 : 34, tx = clamp(at.x, 72, w - 72);
+            // Under the top 3 or the corner block, a tag would read as one of their rows: it steps back.
+            const under = !isPhone(w) && (circleInRect(top3Rect(w), tx, at.y + dy, 8) || circleInRect(cornerRect(h), tx, at.y + dy, 8));
+            t.line.set(namePieces(sh.name, P.dim), { size: 13, ax: 0.5, ls: 0.5, a: under ? a * 0.3 : a }, tx, at.y + dy);
         }
         for (const [id, t] of this.tags) {
             if (t.seen) continue;
-            t.line.hide();
+            t.line.destroy();
             this.tags.delete(id);
         }
     }
