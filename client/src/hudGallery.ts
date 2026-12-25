@@ -1,0 +1,206 @@
+/**
+ * Dev only (`/hud.html`, not in the build): the real HUD drawn from preset HudStates, one per
+ * state in the design (#73), for side-by-side checks and screenshots. No server.
+ *
+ *   /hud.html?preset=armed&w=1216&h=684&at=1200
+ *
+ * `preset` picks the state, `w`/`h` the canvas (CSS px; below 700 wide is the phone layout),
+ * `at` freezes the clock that many ms into the preset (else it runs), `touch=1` the phone buttons.
+ * `?list` prints the preset names.
+ */
+import './style.css';
+import { Application, Assets, Container, Graphics, Sprite, type Spritesheet } from 'pixi.js';
+import { LASER_COOLDOWN_TICKS, LOCK_TICKS, TICK_RATE } from '@stroids/shared';
+import { fontReady } from './game/font';
+import { Hud } from './game/hud/Hud';
+import { addNote, emptyHud, type HudShip, type HudState } from './game/hud/HudState';
+import { PALETTE } from './game/hud/palette';
+import { isPhone } from './game/hud/layout';
+import { specialRock } from './game/AsteroidField';
+import MobileControls from './game/controls/MobileControls';
+
+const Q = new URLSearchParams(location.search);
+const W = +(Q.get('w') ?? 1216), H = +(Q.get('h') ?? 684);
+const AT = Q.has('at') ? +Q.get('at')! : undefined;
+const LOCK_S = LOCK_TICKS / TICK_RATE, LASER_S = LASER_COOLDOWN_TICKS / TICK_RATE;
+
+interface Scene {
+    /** Other ships: world position (your ship is at 0, 0) and heading in radians. */
+    ships: Array<HudShip & { angle: number }>;
+    /** Rocks: world position, size 1 to 3, special. */
+    rocks: Array<{ x: number; y: number; k: 1 | 2 | 3; special?: boolean }>;
+    state: (s: HudState, t: number) => void;
+    /** Keep the world distances on a phone too (else a phone sees the scene at half the distance, as the design does). */
+    far?: boolean;
+}
+
+const ROCKS: Scene['rocks'] = [{ x: -380, y: -230, k: 3 }, { x: 260, y: 40, k: 2 }, { x: -470, y: 160, k: 1 }, { x: -230, y: 250, k: 1, special: true }, { x: 120, y: 260, k: 2 }, { x: -150, y: -300, k: 1 }];
+const vega = { id: 2, name: '[bot] Vega', x: 330, y: -110, bubble: false, angle: 2.6 };
+const orion = { id: 3, name: '[bot] Orion', x: -310, y: 150, bubble: false, angle: -0.4 };
+const atlas = { id: 4, name: '[bot] Atlas', x: 300, y: -60, bubble: false, angle: 2.8 };
+const lyra = { id: 5, name: '[bot] Lyra', x: -330, y: 170, bubble: false, angle: 0.2 };
+const top = (you: number) => [{ rank: 1, name: '[bot] Vega', score: 2310, you: false }, { rank: 2, name: 'YOU', score: you, you: true }, { rank: 3, name: '[bot] Lyra', score: 960, you: false }];
+/** The angle from your ship to (x, y). */
+const toward = (x: number, y: number) => Math.atan2(y, x);
+
+const lock = (s: HudState, sh: HudShip, p: number, hit: number) => {
+    s.lock = { kind: 'ship', id: sh.id, x: sh.x, y: sh.y, name: sh.name, progress: Math.min(1, p), locked: p >= 1, hit };
+};
+
+const PRESETS: Record<string, Scene> = {
+    /** Flying, nothing near: the cone at rest. */
+    idle: { ships: [lyra], rocks: ROCKS, state: (s) => { s.me.angle = -0.5; } },
+    /** Something lockable in the cone. */
+    candidate: { ships: [vega, lyra], rocks: ROCKS, state: (s) => { s.me.angle = toward(vega.x, vega.y) + 0.2; s.candidate = true; } },
+    /** Your lock filling: loops over the 2 s, then holds locked. */
+    locking: {
+        ships: [vega, lyra], rocks: ROCKS,
+        state: (s, t) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.left = 3.2; lock(s, vega, (t % (LOCK_S + 1)) / LOCK_S, 80); },
+    },
+    /** Locked with the laser ready: Q FIRE. */
+    armed: {
+        ships: [{ ...vega, bubble: true }, lyra], rocks: ROCKS,
+        state: (s) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.thrusters = 2; s.missile.owned = true; s.missile.left = 6; lock(s, vega, 1.5, 52); s.bubble = true; },
+    },
+    /** Locked on you by Orion while Atlas is still locking, and you are locking Atlas. */
+    victim: {
+        ships: [atlas, orion], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = toward(atlas.x, atlas.y); s.candidate = true; s.laser.shots = 2; s.laser.left = 3.2; s.missile.owned = true; s.missile.left = 8; s.thrusters = 2;
+            lock(s, atlas, 0.6, 80);
+            s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 1, locked: true, since: 100 }, { id: atlas.id, name: atlas.name, x: atlas.x, y: atlas.y, progress: 0.65, locked: false, since: 140 }];
+            s.top = [{ rank: 1, name: '[bot] Orion', score: 1480, you: false }, { rank: 2, name: 'YOU', score: 1240, you: true }, { rank: 3, name: '[bot] Atlas', score: 620, you: false }];
+        },
+    },
+    /** Someone is locking you (amber), filling over the 2 s. */
+    warning: {
+        ships: [orion], rocks: ROCKS,
+        state: (s, t) => { s.me.angle = 0.4; const p = Math.min(1, (t % (LOCK_S + 1)) / LOCK_S); s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: p, locked: p >= 1, since: 100 }]; },
+    },
+    /** Locked by a ship that is off screen, and locking you back (the phone's usual case). */
+    offscreen: {
+        far: true,
+        ships: [{ id: 6, name: 'Captain_Hammerfl', x: 820, y: 30, bubble: false, angle: Math.PI }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = 0.02; s.candidate = true;
+            s.lock = { kind: 'ship', id: 6, x: 820, y: 30, name: 'Captain_Hammerfl', progress: 1, locked: true, hit: 52 };
+            s.threats = [{ id: 6, name: 'Captain_Hammerfl', x: 820, y: 30, progress: 1, locked: true, since: 100 }, { id: 7, name: '[bot] Quill', x: -200, y: -900, progress: 0.4, locked: false, since: 160 }];
+        },
+    },
+    /** A missile on its way to you (#79). */
+    missile: {
+        ships: [orion], rocks: ROCKS,
+        state: (s) => { s.missileInbound = true; s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** The laser charging, coming ready (the pop at t = 2 s), then a bolt's word in the slot. */
+    weapons: {
+        ships: [lyra], rocks: ROCKS,
+        state: (s, t) => {
+            s.me.angle = -0.6; s.laser.shots = 3; s.missile.owned = true; s.thrusters = 3;
+            s.laser.left = Math.max(0, 2 - t); s.missile.left = Math.max(0, 6.5 - t);
+            if (t > 2.6 && !s.notes.length) addNote(s, 'MISS', PALETTE.grey, s.nowMs);
+        },
+    },
+    /** Your bolt landed: KILL +250 in the slot. */
+    kill: { ships: [], rocks: ROCKS, state: (s, t) => { s.laser.left = LASER_S - 0.6; if (t >= 0 && !s.notes.length) addNote(s, 'KILL +250', PALETTE.green, s.nowMs); } },
+    /** Shot down: the wait to respawn. */
+    dead: {
+        ships: [orion], rocks: ROCKS,
+        state: (s, t) => { s.me.alive = false; s.me.respawnLeft = Math.max(0, 3 - t); s.me.death = { cause: 'bolt', killer: '[bot] Orion' }; s.top = top(0).filter((r) => !r.you); },
+    },
+    /** Hit a rock. */
+    rock: { ships: [], rocks: ROCKS, state: (s) => { s.me.alive = false; s.me.respawnLeft = 2.2; s.me.death = { cause: 'rock', killer: '' }; } },
+    /** Long names, lag, your own row outside the three. */
+    long: {
+        ships: [{ ...orion, name: 'Captain_Hammerfl' }], rocks: ROCKS,
+        state: (s) => {
+            s.pingMs = 310;
+            s.threats = [{ id: orion.id, name: 'Captain_Hammerfl', x: orion.x, y: orion.y, progress: 1, locked: true, since: 100 }];
+            s.top = [{ rank: 1, name: 'Captain_Hammerfl', score: 12310, you: false }, { rank: 2, name: '[bot] Wolfgang_Amad', score: 9960, you: false }, { rank: 3, name: '[bot] Lyra', score: 4960, you: false }, { rank: 7, name: 'YOU', score: 240, you: true }];
+        },
+    },
+};
+
+if (Q.has('list')) console.log(Object.keys(PRESETS).join(' '));
+
+async function main(): Promise<void> {
+    await fontReady();
+    const app = new Application();
+    await app.init({ width: W, height: H, background: 0x000000, antialias: false, resolution: Math.min(window.devicePixelRatio || 1, 2), autoDensity: true, preference: 'webgl' });
+    document.body.appendChild(app.canvas);
+    const sheet: Spritesheet = await Assets.load('assets/spritesheet.json');
+    const name = Q.get('preset') ?? 'armed';
+    const scene = PRESETS[name] ?? PRESETS.armed;
+    const touch = Q.get('touch') === '1' || isPhone(W);
+    /** A phone sees 390 px of world at scale 1: bring the scene in so it matches the design's phone frames. */
+    const K = isPhone(W) && !scene.far ? 0.5 : 1;
+
+    const world = new Container();
+    world.position.set(W / 2, H / 2);
+    const stars = new Graphics();
+    for (let i = 0, s = 7; i < 140; i++) {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        const x = (s % 2000) - 1000;
+        s = (s * 1664525 + 1013904223) >>> 0;
+        const y = (s % 1400) - 700, z = (s >> 8) % 3 + 1;
+        stars.rect(x, y, z, z).fill({ color: 0xffffff, alpha: z === 1 ? 0.55 : 0.9 });
+    }
+    const rocks = new Container();
+    const glows = new Container();
+    world.addChild(stars, glows, rocks);
+    const gui = new Container();
+    app.stage.addChild(world, gui);
+    const hud = new Hud(world, world.getChildIndex(glows), gui);
+    const fade = (x: number, y: number, r: number) => hud.rockAlpha(x + W / 2, y + H / 2, r, W, H);
+    for (const r of scene.rocks) {
+        const sp = new Sprite(sheet.textures[`rock${r.k}.png`]);
+        sp.anchor.set(0.5);
+        sp.position.set(r.x * K, r.y * K);
+        sp.alpha = fade(r.x * K, r.y * K, [0, 10, 15, 25][r.k]);
+        rocks.addChild(sp);
+        if (r.special) {
+            const { glow, lit } = specialRock(sp, 10, glows, rocks);
+            glow.position.copyFrom(sp.position);
+            lit.position.copyFrom(sp.position);
+        }
+    }
+    const ship = (x: number, y: number, a: number) => {
+        const sp = new Sprite(sheet.textures['player.png']);
+        sp.anchor.set(0.5);
+        sp.position.set(x, y);
+        sp.rotation = a + Math.PI / 2;
+        world.addChild(sp);
+        return sp;
+    };
+    const me = ship(0, 0, 0);
+    for (const sh of scene.ships) ship(sh.x * K, sh.y * K, sh.angle);
+    let buttons: MobileControls | undefined;
+    if (touch) {
+        buttons = new MobileControls(W, H);
+        buttons.insertInto(gui);
+        gui.setChildIndex(gui.children[gui.children.length - 1], 0);
+    }
+
+    const s = emptyHud(W, H, touch, 'TestDev_1');
+    const start = performance.now();
+    app.ticker.add(() => {
+        const now = AT !== undefined ? start + AT : performance.now();
+        const t = (now - start) / 1000;
+        const keep = s.notes;
+        Object.assign(s, emptyHud(W, H, touch, 'TestDev_1'), { notes: keep });
+        s.nowMs = now;
+        s.me.alive = true;
+        s.me.score = 1240;
+        s.top = top(1240);
+        s.ships = scene.ships.map(({ angle: _a, ...rest }) => rest);
+        scene.state(s, t);
+        for (const o of [...s.ships, ...s.threats, ...(s.lock ? [s.lock] : [])]) { o.x *= K; o.y *= K; }
+        me.rotation = s.me.angle + Math.PI / 2;
+        me.visible = s.me.alive;
+        buttons?.setVisible(s.me.alive);
+        hud.draw(s);
+    });
+    (window as unknown as { __hud: unknown }).__hud = { state: s, shown: () => hud.shown(), presets: Object.keys(PRESETS) };
+}
+
+void main();

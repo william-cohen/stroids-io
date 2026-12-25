@@ -61,18 +61,19 @@ export function phoneButtons(w: number, h: number): Record<'laser' | 'missile' |
 }
 
 /** How far in from each screen edge an edge pointer sits (more at the bottom of a phone, over the buttons). */
-export const edgeInset = (w: number): { side: number; bottom: number } => (isPhone(w) ? { side: 34, bottom: 150 } : { side: 34, bottom: 34 });
+/** A phone's top edge pointers sit below the corner, the leader line and the warning. */
+export const PHONE_TOP = 170;
 
 /**
  * Where a pointer to screen point (tx, ty) sits on the screen's edge, inset, on the line from the
- * centre; `inside` when the point is on screen within the inset.
+ * centre; `inside` when the point is on screen within the inset (`bottom` for that edge). An off-screen
+ * point's pointer keeps `top` from the top, which may be lower than what counts as on screen.
  */
-export function edgePoint(w: number, h: number, tx: number, ty: number, inset: number, bottom = inset): { x: number; y: number; a: number; inside: boolean } {
+export function edgePoint(w: number, h: number, tx: number, ty: number, inset: number, bottom = inset, top = inset): { x: number; y: number; a: number; inside: boolean } {
     const cx = w / 2, cy = h / 2, dx = tx - cx, dy = ty - cy, a = Math.atan2(dy, dx);
-    const px = Math.min(w - inset, Math.max(inset, tx)), py = Math.min(h - bottom, Math.max(inset, ty));
-    if (px === tx && py === ty) return { x: px, y: py, a, inside: true };
+    if (tx >= inset && tx <= w - inset && ty >= inset && ty <= h - bottom) return { x: tx, y: ty, a, inside: true };
     const sx = dx === 0 ? Infinity : (dx > 0 ? w - inset - cx : inset - cx) / dx;
-    const sy = dy === 0 ? Infinity : (dy > 0 ? h - bottom - cy : inset - cy) / dy;
+    const sy = dy === 0 ? Infinity : (dy > 0 ? h - bottom - cy : top - cy) / dy;
     const s = Math.min(sx, sy);
     return { x: cx + dx * s, y: cy + dy * s, a, inside: false };
 }

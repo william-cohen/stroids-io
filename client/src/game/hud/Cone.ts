@@ -4,8 +4,8 @@ import { Shape, arc, ln, polyF } from './draw';
 import { quiet, quietRects } from './layout';
 import { PALETTE } from './palette';
 
-/** The server's own lock rule: 30° each side of the nose, out to LOCK_RANGE. */
-const HALF = angleToRadians(LOCK_ARC);
+/** The server's own lock rule: 30° each side of the nose, out to LOCK_RANGE. The edges are where `inArc` starts and stops. */
+export const HALF = angleToRadians(LOCK_ARC);
 /** Edge and fill alpha per state: idle, something lockable inside, locking, locked. */
 const EDGE = { idle: 0.34, candidate: 0.44, locking: 0.55, locked: 0.75 } as const;
 const FILL = { idle: 0.05, candidate: 0.07, locking: 0.09, locked: 0.12 } as const;

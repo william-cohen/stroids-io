@@ -1,7 +1,7 @@
 import type { Container } from 'pixi.js';
 import type { HudLock } from './HudState';
 import { Label, Line, Shape, TAU, arc, boxS, clamp, dashRing, disc, easeOut, lerp, ln, namePieces, poly, polyF, pulse, ring, sat, xf } from './draw';
-import { edgePoint, isPhone } from './layout';
+import { edgePoint, isPhone, PHONE_TOP } from './layout';
 import { PALETTE } from './palette';
 
 const A = PALETTE.green;
@@ -127,7 +127,7 @@ export class Reticle {
 
     /** The arrow at the screen's edge for a target off screen, with its fill and the hit chance. */
     private drawEdge(lock: HudLock, at: { x: number; y: number }, w: number, h: number, bottom: number, inset: number): void {
-        const e = edgePoint(w, h, at.x, at.y, inset, bottom + inset - 34);
+        const e = edgePoint(w, h, at.x, at.y, inset, bottom + inset - 34, isPhone(w) ? PHONE_TOP + inset - 34 : inset);
         const col = lock.locked ? A : PALETTE.white, sz = 11;
         const tri = xf([sz, 0, -sz * 0.7, -sz * 0.85, -sz * 0.7, sz * 0.85], 0, 0);
         const g = this.edgeArrow.draw(lock.locked ? 1 : 0, (gg) => {

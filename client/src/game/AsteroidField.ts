@@ -37,6 +37,26 @@ function glowFor(r: number): Texture {
     return glowTexture;
 }
 
+/**
+ * Make `rock` a special rock: tint it, put its glow in `glows` (under every rock) and its bright
+ * overlay in `over`. Returns the two, to move with the rock.
+ */
+export function specialRock(rock: Sprite, r: number, glows: Container, over: Container): { glow: Sprite; lit: Sprite } {
+    rock.tint = SPECIAL_TINT;
+    const glow = new Sprite(glowFor(r));
+    glow.anchor.set(0.5);
+    glow.scale.set(0.5);
+    glow.tint = PALETTE.violetGlow;
+    glows.addChild(glow);
+    const lit = new Sprite(rock.texture);
+    lit.anchor.set(0.5);
+    lit.tint = PALETTE.violetGlow;
+    lit.blendMode = 'add';
+    lit.alpha = 0.55;
+    over.addChild(lit);
+    return { glow, lit };
+}
+
 /** The part of a pixi-viewport the field needs. */
 interface Camera {
     readonly center: { x: number; y: number };
@@ -115,21 +135,7 @@ class AsteroidField {
             sprite.anchor.set(0.5);
             this.container.addChild(sprite);
             this.sprites[i] = sprite;
-            if (isSpecial(i)) {
-                sprite.tint = SPECIAL_TINT;
-                const glow = new Sprite(glowFor(this.field.radius[i]));
-                glow.anchor.set(0.5);
-                glow.scale.set(0.5);
-                glow.tint = PALETTE.violetGlow;
-                this.glowLayer.addChild(glow);
-                const lit = new Sprite(sprite.texture);
-                lit.anchor.set(0.5);
-                lit.tint = PALETTE.violetGlow;
-                lit.blendMode = 'add';
-                lit.alpha = 0.55;
-                this.container.addChild(lit);
-                this.glows[i] = { glow, lit };
-            }
+            if (isSpecial(i)) this.glows[i] = specialRock(sprite, this.field.radius[i], this.glowLayer, this.container);
         }
         sprite.visible = true;
         sprite.x = x;

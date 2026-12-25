@@ -1,7 +1,7 @@
 import type { Container } from 'pixi.js';
 import type { HudThreat } from './HudState';
 import { Label, Line, Shape, TAU, arc, boxS, clamp, inward, ln, namePieces, poly, polyF, pulse, ring, xf } from './draw';
-import { edgePoint, isPhone, warnY } from './layout';
+import { edgePoint, isPhone, PHONE_TOP, warnY } from './layout';
 import { PALETTE } from './palette';
 
 const { red: RED, amber: AMBER } = PALETTE;
@@ -89,7 +89,7 @@ export class Threats {
     private drawAttacker(k: HudThreat, at: { x: number; y: number }, me: { x: number; y: number }, w: number, h: number): void {
         const m = this.mark(k.id), col = colOf(k), r = 50;
         const phone = isPhone(w);
-        const e = edgePoint(w, h, at.x, at.y, 34, phone ? 150 : 34);
+        const e = edgePoint(w, h, at.x, at.y, 34, phone ? 150 : 34, phone ? PHONE_TOP : 34);
         if (e.inside) {
             m.ptr.hide();
             m.ptrArc.hide();
