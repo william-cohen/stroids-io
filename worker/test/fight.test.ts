@@ -122,6 +122,9 @@ describe('ships that fight, over a simulated network (real World, real client Se
         for (let i = 0; i < WORLDS; i++) {
             const seed = crypto.getRandomValues(new Uint32Array(1))[0];
             const r = await fight(net, seed);
+            // A sim's World loop and client frames are timers that never stop: clear them, or every later
+            // world also runs all the earlier ones.
+            vi.clearAllTimers();
             vi.restoreAllMocks();
             total.worlds++;
             for (const k of ['shots', 'hits', 'rocks', 'wide', 'kills', 'serverDeaths', 'missed', 'phantom', 'held', 'late', 'lifeMispredictions'] as const) total[k] += r[k];

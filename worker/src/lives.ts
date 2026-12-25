@@ -1,5 +1,5 @@
 import {
-    DeathCause, EffectKind, LifeEvent, NO_EFFECTS, TOP_ROWS, encodeDied, encodeTop, killingHit, makeField, makeNearIndex, spawnShip, stepPlayer,
+    DeathCause, EffectKind, LifeEvent, NO_EFFECTS, TOP_ROWS, bubbleUpWith, encodeDied, encodeTop, killingHit, makeField, makeNearIndex, spawnShip, stepPlayer,
     type Effect, type InputBits, type NearIndex, type ShipState, type TopRow,
 } from '@stroids/shared';
 
@@ -48,6 +48,8 @@ export class Lives<P extends Mortal> {
     private readonly ranks = new Map<P, number>();
     readonly stats: LivesStats = { deaths: 0, respawns: 0, topChanges: 0, graceGiven: 0, lifeErrors: 0 };
     /** This tick's deaths: who, and what killed them (a shooter's id, 0 for a rock). */
+    /** The shooter of the last hit that killed (`step` returned Killed). */
+    killer = 0;
     private readonly died: Array<{ p: P; killer: number; cause: DeathCause }> = [];
 
     constructor(seed: number, asteroidCount?: number) {
@@ -79,14 +81,18 @@ export class Lives<P extends Mortal> {
 
     /**
      * Step `p` through tick `t` under `bits`, with the effects landing on it this tick. Returns
-     * what happened to its life; a Killed ship's killer is `killingHit(effects)`.
+     * what happened to its life; a Killed ship's killer is `killer`, the shooter whose hit got
+     * through, which isn't the first one if a bubble took it.
      */
     step(p: P, bits: InputBits, t: number, effects: readonly Effect[] = NO_EFFECTS): LifeEvent {
         try {
+            // Asked before the step: a kill resets the loadout, and with it the bubble that decided the credit.
+            const bubble = effects.length > 0 && bubbleUpWith(p.ship, t, effects);
             const e = stepPlayer(p.ship, bits, t, this.index, p.id, effects);
             if (e === LifeEvent.Died) this.died.push({ p, killer: 0, cause: DeathCause.Rock });
             else if (e === LifeEvent.Killed) {
-                const hit = killingHit(effects)!;
+                const hit = killingHit(effects, bubble)!;
+                this.killer = hit.value;
                 this.died.push({ p, killer: hit.value, cause: hit.kind === EffectKind.Pierce ? DeathCause.Missile : DeathCause.Bolt });
             } else if (e === LifeEvent.Respawned) this.respawned(p);
             return e;

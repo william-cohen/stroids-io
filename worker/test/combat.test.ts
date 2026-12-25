@@ -558,4 +558,57 @@ describe('Combat: firing (#76)', () => {
         rocksInTheWay(index, 500, p.x - 300, p.y, p.x, p.y, out, 30);
         expect(out).not.toContain(30);
     });
+
+    it('a rock behind the shooter is not in the way; one just past the target is', () => {
+        const field = makeField(ASTEROID_SEED);
+        const index = makeNearIndex(field);
+        const p: Point = { x: 0, y: 0 };
+        asteroidAt(field, 30, 500, p);
+        const r = field.radius[30];
+        const out: number[] = [];
+        // Shooting away from the rock, from just in front of it: it is behind, out of the way.
+        rocksInTheWay(index, 500, p.x + r + 40, p.y, p.x + r + 540, p.y, out);
+        expect(out).not.toContain(30);
+        // Shooting at a target just short of the rock: it is past the target, near the way.
+        rocksInTheWay(index, 500, p.x - 540 - r, p.y, p.x - r - 40, p.y, out);
+        expect(out).toContain(30);
+    });
+
+    it('fires only at a target in the cone: Q held waits while grace keeps a lock on one out of it', () => {
+        const d = duel();
+        d.a.lastBits = INPUT_FIRE_LASER;
+        const t0 = 2 + LOCK_TICKS;
+        d.runTo(t0 - 2);
+        d.b.ship.x = 4700; // behind a, in range: out of the cone, the lock in grace
+        d.runTo(t0 + 6);
+        expect(d.w.combat.locked(d.a, t0 + 6)).toBe(true);
+        expect(d.mine()).toEqual([]);
+        d.b.ship.x = 5300; // back in the cone
+        d.runTo(t0 + 20);
+        expect(d.mine().map((s) => s.fireTick)).toEqual([t0 + 8]);
+    });
+
+    it('a volley waits while its target is out of the cone and goes on when it is back; if the lock goes, the rest is lost', () => {
+        const d = duel();
+        d.a.ship.lasers = 3;
+        d.a.lastBits = INPUT_FIRE_LASER;
+        const t0 = 2 + LOCK_TICKS;
+        d.runTo(t0);
+        d.b.ship.x = 4700; // behind a, out of the cone, through the next two bolts' ticks (and within the grace)
+        d.runTo(t0 + 10);
+        expect(d.mine().map((s) => s.fireTick)).toEqual([t0]);
+        d.b.ship.x = 5300; // back: seen at the next update, and the volley goes on
+        d.runTo(t0 + 30);
+        expect(d.mine().map((s) => s.fireTick)).toEqual([t0, t0 + 12, t0 + 12 + LASER_VOLLEY_TICKS]);
+
+        const e = duel();
+        e.a.ship.lasers = 3;
+        e.a.lastBits = INPUT_FIRE_LASER;
+        e.runTo(t0);
+        e.b.ship.x = 3000; // behind and far out of range, for good: the lock goes, and the volley with it
+        e.runTo(t0 + 40);
+        e.b.ship.x = 5300;
+        e.runTo(t0 + 40 + LOCK_TICKS - 2); // locking again, not yet locked
+        expect(e.mine().map((s) => s.fireTick)).toEqual([t0]);
+    });
 });

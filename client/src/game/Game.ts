@@ -18,6 +18,7 @@ import AsteroidField from './AsteroidField';
 import Star from './Star';
 import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
+import { BubbleView } from './combat/Bubble';
 import { BoltView, type Scene } from './combat/BoltView';
 import { Hud } from './hud/Hud';
 import { HudFeed } from './HudFeed';
@@ -101,6 +102,7 @@ class Game {
         let controls: Controls;
         let stars: Star[];
         let asteroids: AsteroidField | undefined;
+        let bubbles: BubbleView;
         let bolts: BoltView;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
@@ -133,6 +135,7 @@ class Game {
             wasAlive = undefined;
             ownDeath = undefined;
             feed.clear();
+            bubbles?.clear();
             bolts?.clear();
             for (const e of explosions) e.destroy();
             explosions.clear();
@@ -305,6 +308,8 @@ class Game {
                     // Rocks at the predicted tick: the same moment the local ship is drawn at.
                     const tick = session.clock.currentTick();
                     asteroids?.update(tick, camera, rockAlpha, now);
+                    if (live && session.welcome) bubbles.draw(pose, session.welcome.you, session.interp, tick, session.clock.interpTick(now), now);
+                    else bubbles.clear();
                     drawLaser(tick, now, dt);
                     drawHud(tick, now);
                 }
@@ -379,8 +384,9 @@ class Game {
         function setup(): void {
             camera.addChild(graphics);
             camera.addChild(rockLayer);
+            bubbles = new BubbleView(camera);
             bolts = new BoltView(camera);
-            bolts.onLanded = (shot) => feed.onLanded(shot, performance.now());
+            bolts.onLanded = (shot, absorbed) => feed.onLanded(shot, absorbed, performance.now());
 
             if (IS_MOBILE) {
                 mobile = new MobileControls(CANVAS_WIDTH, CANVAS_HEIGHT);
@@ -422,6 +428,7 @@ class Game {
                     const { state, predictedDeaths, lifeMispredictions } = session.predictor;
                     return {
                         alive: state.alive, shielded: state.shielded, shieldLinger: state.shieldLinger, score: state.score, respawnTick: state.respawnTick, x: state.x, y: state.y,
+                        bubble: state.bubble, bubbleReadyTick: state.bubbleReadyTick,
                         predictedDeaths: [...predictedDeaths], serverDeaths: [...session.serverDeaths], lifeMispredictions,
                     };
                 },
@@ -437,6 +444,8 @@ class Game {
                     threats: [...session.threats].map(([id, t]) => ({ id, ...t })),
                     shown: hud.shown().lock,
                 }),
+                /** Every bubble as drawn this frame: whose, what phase, how far through it. */
+                bubbles: () => bubbles.shown,
             };
         }
 
