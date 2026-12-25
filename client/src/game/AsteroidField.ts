@@ -1,8 +1,10 @@
 import { Sprite, type Container, type Spritesheet } from 'pixi.js';
-import { MAX_NEAR_RADIUS, asteroidsNear, makeField, makeNearIndex } from '@stroids/shared';
+import { MAX_NEAR_RADIUS, asteroidsNear, isSpecial, makeField, makeNearIndex } from '@stroids/shared';
 
 const TEXTURES = ['rock1.png', 'rock2.png', 'rock3.png'];
 const TAU = Math.PI * 2;
+/** Special rocks (lockable, and later they leave a drop) in a colour that stands out. Plain until #73. */
+const SPECIAL_TINT = 0x40ffc0;
 
 /** The part of a pixi-viewport the field needs. */
 interface Camera {
@@ -62,6 +64,7 @@ class AsteroidField {
             // Size class and so art come from the index, as in the 2019 server.
             sprite = new Sprite(this.sheet.textures[TEXTURES[i % 3]]);
             sprite.anchor.set(0.5);
+            if (isSpecial(i)) sprite.tint = SPECIAL_TINT;
             this.container.addChild(sprite);
             this.sprites[i] = sprite;
         }
