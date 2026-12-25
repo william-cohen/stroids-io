@@ -16,11 +16,14 @@ export const LOCK_RANGE = 600;
 /** Half the lock's arc: 30° either side of the nose (60° in all), in binary angle units. */
 export const LOCK_ARC = Math.round(ANGLE_UNITS / 12);
 /**
- * A target that leaves the arc or range keeps the lock this long (1/3 s) before it is lost: the
- * player steers by a picture of other ships that is 100 to 200 ms old. Dead, gone or protected
- * loses it at once.
+ * A target that leaves the arc or range keeps the lock this long (0.2 s) before it is lost. The
+ * server tests it where the shooter's screen drew it (VIEW_LAG_MAX), so this covers only the
+ * wobble left: the picture's sub-tick pose, and the lag's rounding and smoothing. It was 10 before
+ * #88, when it also had to cover the picture being 100 to 200 ms old: measured on #92, 6 leaves
+ * at most 0.31 unfair losses per 5 min of chasing at any lag to 300 ms. Kept short because one
+ * hit kills, so a dodge that worked should count quickly. Dead, gone or protected loses it at once.
  */
-export const LOCK_GRACE_TICKS = 10;
+export const LOCK_GRACE_TICKS = 6;
 /**
  * The server tests a ship target where the shooter's screen drew it: this many ticks back at
  * most (0.5 s), whatever view lag the client reports (#88). So a client that lies gains at most

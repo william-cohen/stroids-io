@@ -116,9 +116,9 @@ describe('the lock over a simulated network (real World, real client Sessions)',
         await sim.run(1000);
         const first = combat.lockOf(server(a)).since;
         expect(first).toBeGreaterThan(0);
-        // Turn half round for 0.2 s (6 ticks, inside the grace) and back: the same lock.
+        // Turn half round for 0.1 s (3 ticks, inside the grace) and back: the same lock.
         server(a).ship.angle = 2048;
-        await sim.run(200);
+        await sim.run(100);
         server(a).ship.angle = 0;
         await sim.run(500);
         expect(combat.lockOf(server(a)).since).toBe(first);

@@ -214,8 +214,9 @@ describe('Combat: the lock', () => {
         const a = ship(1, 5000, 5000);
         const b = ship(2, 0, 0);
         const w = world([a, b]);
-        // Seen one snapshot in five: no single gap (8 ticks) is past the grace.
-        w.runTo(LOCK_TICKS * 2, (t) => placeOff(b, a, (t / SNAPSHOT_EVERY) % 5 === 1 ? 0 : 45, 300));
+        // Seen one snapshot in four: no single gap (6 ticks) is past the grace.
+        expect(3 * SNAPSHOT_EVERY).toBeLessThanOrEqual(LOCK_GRACE_TICKS);
+        w.runTo(LOCK_TICKS * 2, (t) => placeOff(b, a, (t / SNAPSHOT_EVERY) % 4 === 1 ? 0 : 45, 300));
         expect(w.combat.locked(a, w.t)).toBe(false);
         // In two of every three snapshots: that wobble is forgiven, and the lock completes.
         const w2 = world([a, b]);
