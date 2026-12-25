@@ -51,12 +51,26 @@ export class Lives<P extends Mortal> {
         }
     }
 
+    /**
+     * Bring a dead player back at `at` on tick `t`, by a path of its own (a bot's), counted like the
+     * respawn inside `step`: every respawn is noted in `respawned`, whoever's it is.
+     */
+    respawn(p: P, tick: number, at: { x: number; y: number }): void {
+        this.spawn(p, tick, at);
+        this.respawned(p);
+    }
+
+    /** A player came back (in `step`, or by `respawn`): the one place to hang anything that follows a respawn. */
+    private respawned(_p: P): void {
+        this.stats.respawns++;
+    }
+
     /** Step `p` through tick `t` under `bits`. */
     step(p: P, bits: InputBits, t: number): void {
         try {
             const e = stepPlayer(p.ship, bits, t, this.index, p.id);
             if (e === LifeEvent.Died) this.died.push(p);
-            else if (e === LifeEvent.Respawned) this.stats.respawns++;
+            else if (e === LifeEvent.Respawned) this.respawned(p);
         } catch (err) {
             // Only a non-finite ship can throw here; don't let it stop the other players' step.
             this.stats.lifeErrors++;

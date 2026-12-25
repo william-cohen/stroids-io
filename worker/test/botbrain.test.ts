@@ -25,6 +25,7 @@ function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; 
         },
         removeBot: (b) => { ships.splice(ships.indexOf(b), 1); },
         respawn: () => {},
+        has: () => true,
         lockedBy: opts.lockedBy,
     };
     return {

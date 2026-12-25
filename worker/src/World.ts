@@ -549,7 +549,8 @@ export class World {
             shipsNear: (x, y, r, out) => this.grid.query(x, y, r, out as Player[]),
             addBot: (name, drive, at) => this.addBot(name, drive, at),
             removeBot: (bot) => this.removeBot(bot),
-            respawn: (bot, t, at) => this.lives.spawn(bot, t, at),
+            respawn: (bot, t, at) => this.lives.respawn(bot, t, at),
+            has: (ship) => this.everyone.has(ship as Player),
         };
     }
 
@@ -666,7 +667,17 @@ export class World {
                 this.stats.applied++;
             }
         }
-        for (const b of this.bots) b.lastBits = b.drive(t);
+        for (const b of this.bots) {
+            // A brain that throws loses that bot its input for the tick (and is counted and logged), as a
+            // ship that throws in Lives.step does: it must not cost every other ship its tick.
+            try {
+                b.lastBits = b.drive(t);
+            } catch (err) {
+                b.lastBits = 0;
+                this.lives.stats.lifeErrors++;
+                console.error('bot drive failed', b.id, err);
+            }
+        }
         for (const p of this.everyone) this.lives.step(p, p.lastBits, t);
         this.lives.endTick(this.everyone, t, this.trySendTo);
         if (t % SNAPSHOT_EVERY === 0) {

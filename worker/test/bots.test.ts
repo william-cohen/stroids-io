@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    ASTEROID_SEED, MsgType, asteroidsNear,
+    ASTEROID_SEED, INPUT_THRUST, MsgType, RESPAWN_TICKS, asteroidsNear, encodeInput, killShip,
     decodeEnter, decodeSnapshot, decodeWelcome, encodeHello, messageType,
 } from '@stroids/shared';
 import { BOT_NAMES, BOT_TARGET, COMPANY_RANGE, PLACE_MIN, botsWanted } from '../src/bots';
@@ -8,9 +8,9 @@ import { MAX_CATCH_UP, MAX_PLAYERS, World } from '../src/World';
 
 interface Internals {
     players: Map<WebSocket, { id: number; ship: { x: number; y: number; alive: boolean; score: number } }>;
-    bots: Set<{ id: number; name: string; ship: { x: number; y: number; vx: number; vy: number; alive: boolean; angle: number } }>;
+    bots: Set<{ id: number; name: string; drive: (t: number) => number; lastBits: number; ship: { x: number; y: number; vx: number; vy: number; alive: boolean; angle: number; shielded: boolean } }>;
     everyone: Set<{ id: number }>;
-    brains: { stats: Record<string, number> };
+    brains: { stats: Record<string, number>; recs: Array<{ mode: string; until: number; target?: unknown }> };
     stopLoop(): void;
     tick: number;
 }
@@ -265,5 +265,83 @@ describe('the bots in a World', () => {
         expect(s.w.everyone.size).toBe(2);
         expect(a.got.enters.every((e) => e.id === b.got.id)).toBe(true);
         expect(b.got.enters.every((e) => e.id === a.got.id)).toBe(true);
+    });
+
+    describe('what the attack on #81 found', () => {
+        it('F1: a brain that throws costs that bot its input for the tick, and nothing else: people fly, snapshots go out, it is counted and logged', async () => {
+            const s = await setup();
+            const a = s.join('A');
+            s.step(10);
+            const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+            [...s.w.bots][3].drive = () => { throw new Error('brain bug'); };
+            const me = a.ship()!;
+            s.world.webSocketMessage(a.ws, encodeInput(1, 12, INPUT_THRUST));
+            const before = { x: me.x, y: me.y };
+            const snaps = a.got.snaps;
+            const lifeErrors = s.world.getStats().lifeErrors;
+            expect(() => s.step(60)).not.toThrow();
+            expect(Math.hypot(me.x - before.x, me.y - before.y)).toBeGreaterThan(5); // A held thrust and flew
+            expect(a.got.snaps - snaps).toBe(30); // a snapshot every 2 ticks, none lost
+            expect(s.world.getStats().lifeErrors - lifeErrors).toBe(60); // one a tick, counted
+            expect(errors).toHaveBeenCalled();
+            // The bot with the bug flies nothing; the others carry on.
+            expect([...s.w.bots][3].lastBits).toBe(0);
+        });
+
+        it('F2: every respawn is counted, a bot\'s and a person\'s, and a bot comes back as a person does: still, shielded, not flown on its respawn tick', async () => {
+            const s = await setup();
+            const a = s.join('A');
+            s.step(5);
+            const bot = [...s.w.bots][0];
+            const person = [...s.w.players.values()][0] as unknown as { ship: typeof bot.ship & { shielded: boolean; respawnTick: number } };
+            const deadAt = 5;
+            killShip(bot.ship as never, deadAt);
+            killShip(person.ship as never, deadAt);
+            const before = s.world.getStats().respawns;
+            s.world.webSocketMessage(a.ws, encodeInput(1, 7, INPUT_THRUST)); // A holds thrust: a person flown on its respawn tick would move
+            s.step(RESPAWN_TICKS - 1); // up to the tick before
+            expect(bot.ship.alive || person.ship.alive).toBe(false);
+            s.step(1); // the respawn tick
+            expect(bot.ship.alive && person.ship.alive).toBe(true);
+            expect(s.world.getStats().respawns - before).toBe(2);
+            for (const ship of [bot.ship, person.ship]) {
+                expect([ship.vx, ship.vy, ship.shielded]).toEqual([0, 0, true]);
+            }
+            void a;
+        });
+
+        it('F3: bots stop fighting a ship that has left the world', async () => {
+            const s = await setup();
+            const a = s.join('A');
+            s.step(10);
+            const me = a.ship()!;
+            for (const b of s.w.bots) { b.ship.x = me.x + 150; b.ship.y = me.y + 100; b.ship.vx = 0; b.ship.vy = 0; }
+            const target = [...s.w.players.values()][0];
+            for (const r of s.w.brains.recs) { r.mode = 'engage'; r.target = target; r.until = 10 + 600; }
+            s.join('B'); // so the world, and the bots, carry on after A goes
+            s.leave(a);
+            s.step(200);
+            const chasing = s.w.brains.recs.filter((r) => r.mode === 'engage' && r.target === target).length;
+            expect(chasing).toBe(0);
+        });
+
+        it('every ship that leaves, a bot or a person, goes through removeShip', async () => {
+            const s = await setup({ IDLE_TIMEOUT_MS: 1000 });
+            const a = s.join('A');
+            const removed: number[] = [];
+            const w = s.world as unknown as { removeShip(p: { id: number }): void };
+            const orig = w.removeShip.bind(s.world);
+            w.removeShip = (p) => { removed.push(p.id); orig(p); };
+            const botId = [...s.w.bots][0].id;
+            s.world.removeBot([...s.w.bots][0] as never);
+            const b = s.join('B');
+            s.leave(b); // closed
+            expect(removed).toEqual([botId, b.got.id]);
+            // Kicked for idleness (the loop's own closeIdle) takes the same road.
+            vi.setSystemTime(Date.now() + 60_000);
+            s.step(30);
+            expect(removed).toContain(a.got.id);
+            expect(s.w.everyone.has([...s.w.players.values()][0] ?? ({} as never))).toBe(false);
+        });
     });
 });

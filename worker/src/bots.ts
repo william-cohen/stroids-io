@@ -52,6 +52,8 @@ export interface BotHost<H extends BotShip> {
     lockedBy?(bot: H): BotShip | undefined;
     /** Bring the dead bot back at `at` on tick `t`, as `Lives.step` would at a point of its own. */
     respawn(bot: H, t: number, at: { x: number; y: number }): void;
+    /** Whether this ship is still in the world: one that left is no target, whatever its frozen ship says. */
+    has(ship: BotShip): boolean;
 }
 
 /** Names of our own, none from a game. Shown as `[bot] Vega`. */
@@ -339,6 +341,9 @@ export class Bots<H extends BotShip> {
             // Back on its tick, at a point of our own choosing: out of sight of everyone.
             this.host.respawn(rec.h, t, this.place(t, rec.rand));
             s.angle = wrapAngle(Math.floor(rec.rand() * ANGLE_UNITS));
+            // A person's respawn tick is not flown (the ship is only put down), so neither is a bot's.
+            this.reborn(rec, t);
+            return 0;
         }
         if (rec.dead) this.reborn(rec, t);
         if (t >= rec.nextThink) {
@@ -521,7 +526,7 @@ export class Bots<H extends BotShip> {
 
     private stillFighting(rec: Rec<H>, t: number): boolean {
         const tg = rec.target;
-        if (!tg || !tg.ship.alive || t >= rec.until) return false;
+        if (!tg || !tg.ship.alive || t >= rec.until || !this.host.has(tg)) return false;
         const s = rec.h.ship;
         return dist2(tg.ship.x - s.x, tg.ship.y - s.y) < sq(this.engageRadius(rec) * 1.5);
     }
@@ -540,7 +545,7 @@ export class Bots<H extends BotShip> {
         let best: BotShip | undefined;
         let bestD = Infinity;
         for (const o of near) {
-            if (o.ship === s || !o.ship.alive) continue;
+            if (o.ship === s || !o.ship.alive || !this.host.has(o)) continue;
             const d = dist2(o.ship.x - s.x, o.ship.y - s.y);
             if (d < bestD) { bestD = d; best = o; }
         }
