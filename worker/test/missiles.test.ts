@@ -347,6 +347,9 @@ describe('Missiles: flight', () => {
         expect(w.gone()[0]).toMatchObject({ why: MissileEnd.Ship, struck: 3 });
         expect(w.events[0].p).toBe(c);
         expect(a.ship.alive).toBe(true);
+        // c never had the missile in a snapshot (this world sends none), and isn't its target: told all
+        // the same, as the ship it struck, so its client hears of the Pierce before the snapshot (#90's attack).
+        expect(w.sent.some((s) => s.to === c && s.type === MsgType.MissileGone)).toBe(true);
     });
 });
 

@@ -176,11 +176,16 @@ export class Missiles<P extends Fighter> {
         return false;
     }
 
-    /** Tell whoever had the missile in view, its shooter and its target, how it ended. */
+    /**
+     * Tell whoever had the missile in view, its shooter, its target and the ship it struck how it
+     * ended. The ship struck may never have had it in a snapshot (fired close by, between two): this is
+     * its client's news of the Pierce, before the snapshot that has it dead.
+     */
     private end(f: Flying<P>, t: number, why: MissileEnd, struck: number, players: Everyone<P>, send: Send<P>): void {
         const msg = encodeMissileGone({ id: f.m.id, shooter: f.m.shooter, tick: t, x: f.m.x, y: f.m.y, why, struck });
+        const hit = why === MissileEnd.Ship ? struck : -1;
         for (const p of players.values()) {
-            if (f.seenBy.has(p) || p === f.shooter || p === f.target) send(p, msg);
+            if (f.seenBy.has(p) || p === f.shooter || p === f.target || p.id === hit) send(p, msg);
         }
     }
 
