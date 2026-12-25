@@ -381,7 +381,8 @@ describe('a drop from a rock', () => {
 
     it('leaves nothing for an ordinary rock, or for a rock another bolt already broke', () => {
         const a = ship(1, 100, 100);
-        const w = world([a], { field });
+        // A field of its own: the one above has had rock 0 broken by the tests before this one.
+        const w = world([a], { field: makeField(ASTEROID_SEED) });
         w.combat.shoot(a, bolt(1), w.t, { values: () => [a] }, w.send);
         expect(w.drops.list).toHaveLength(0);
         // Rock 0 twice: the second bolt flies wide, and leaves no second drop.
@@ -391,8 +392,8 @@ describe('a drop from a rock', () => {
         expect(w.drops.stats.fromRocks).toBe(1);
     });
 
-    it('rolls only the kinds that are out until the others are, and with their odds', () => {
-        expect(LIVE_KINDS).toEqual([DropKind.Laser, DropKind.Thrusters, DropKind.Points, DropKind.Shield]);
+    it('rolls every kind, missiles too (#79), with their odds', () => {
+        expect(LIVE_KINDS).toEqual([DropKind.Laser, DropKind.Thrusters, DropKind.Points, DropKind.Shield, DropKind.Missile]);
         const a = ship(1, 100, 100);
         const w = world([a], { field, rand: seeded(5) });
         const kinds = new Map<number, number>();
@@ -401,9 +402,9 @@ describe('a drop from a rock', () => {
             kinds.set(d.kind, (kinds.get(d.kind) ?? 0) + 1);
             (w.drops.list as Drop[]).length = 0;
         }
-        expect(kinds.get(DropKind.Missile) ?? 0).toBe(0);
-        expect((kinds.get(DropKind.Laser) ?? 0) / 6000).toBeCloseTo(25 / 85, 1);
-        expect((kinds.get(DropKind.Shield) ?? 0) / 6000).toBeCloseTo(20 / 85, 1);
+        expect((kinds.get(DropKind.Missile) ?? 0) / 6000).toBeCloseTo(15 / 100, 1);
+        expect((kinds.get(DropKind.Laser) ?? 0) / 6000).toBeCloseTo(25 / 100, 1);
+        expect((kinds.get(DropKind.Shield) ?? 0) / 6000).toBeCloseTo(20 / 100, 1);
     });
 
     it('is the same drops for the same seed: a test can seed the roll', () => {

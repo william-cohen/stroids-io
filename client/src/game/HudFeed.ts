@@ -126,6 +126,11 @@ export class HudFeed {
         s.laser.cooldown = LASER_COOLDOWN_TICKS / TICK_RATE;
         s.laser.left = snap ? (snap.laserReady - tick) / TICK_RATE : 0;
         s.missile.owned = state.missile;
+        // The missile's numbers from the session (#79): seconds left, the whole cooldown, and whether one chases us.
+        const m = session.missileHud(tick, pose);
+        s.missile.left = m.left;
+        s.missile.cooldown = m.cooldown;
+        s.missileInbound = pose.alive && m.inbound !== undefined;
         s.thrusters = state.thrusters;
         s.bubble = state.bubble;
 

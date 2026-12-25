@@ -123,8 +123,9 @@ export class Combat<P extends Fighter> {
     /** The effects landing this tick (`land`), by ship. */
     private readonly due = new Map<P, Effect[]>();
     /**
-     * Called when a bolt decides a rock will break (on `landTick`), once the break is in the field: the
-     * World's way to leave a drop (#77). Set once by whoever owns the Combat.
+     * Called when a bolt or a missile decides a rock will break (on `landTick`), once the break is in the
+     * field: the World's way to leave a drop (#77). Once per break, however many shots decide it. Set
+     * once by whoever owns the Combat.
      */
     onRockBreak: ((index: number, landTick: number, players: Everyone<P>, send: Send<P>) => void) | undefined;
     private readonly lasers = new Map<P, Laser<P>>();
@@ -231,6 +232,16 @@ export class Combat<P extends Fighter> {
     /** `p`'s lock as of the last update (NO_LOCK before its first). */
     lockOf(p: P): LockView {
         return this.locks.get(p) ?? NO_LOCK;
+    }
+
+    /** The ship `p`'s lock is on (kind Ship), as of the last update. */
+    lockTarget(p: P): P | undefined {
+        return this.locks.get(p)?.target as P | undefined;
+    }
+
+    /** Whether `p`'s target was in its cone at the last lock update (a lock in grace isn't): only then may it be shot at. */
+    seen(p: P): boolean {
+        return !!this.locks.get(p)?.seen;
     }
 
     /** Whether `p` holds a complete lock at tick `t`. */
@@ -390,6 +401,14 @@ export class Combat<P extends Fighter> {
     }
 
     /**
+     * A hit that can't be telegraphed (a missile's Pierce, #79): queued to land on `p` on `tick`, the
+     * next one, and told to nobody. The snapshot after shows the death, as a correction.
+     */
+    strike(p: P, tick: number, effect: Effect): void {
+        this.schedule(p, tick, effect);
+    }
+
+    /**
      * Something that lands on `p`'s own ship on `tick` (points, an upgrade): queued, and told to its
      * player now, so it predicts it. `tick` should be at least TELEGRAPH_TICKS ahead.
      */
@@ -406,12 +425,15 @@ export class Combat<P extends Fighter> {
     shoot(shooter: P, bolt: Bolt<P>, fireTick: number, players: Everyone<P>, send: Send<P>): void {
         const landTick = fireTick + TELEGRAPH_TICKS;
         let { result, struck } = bolt;
+        // The same break twice on one tick (two bolts, or a bolt and a missile) is still a hit on the
+        // rock (breakRock says yes), but only the first leaves a drop.
+        const fresh = result === ShotResult.Rock && !rockTaken(this.index.field, struck, landTick);
         if (result === ShotResult.Rock && !breakRock(this.index.field, struck, landTick)) {
             // Already gone or taken by an earlier bolt: this one flies on, wide.
             result = ShotResult.Wide;
             struck = 0;
         }
-        if (result === ShotResult.Rock) this.onRockBreak?.(struck, landTick, players, send);
+        if (fresh) this.onRockBreak?.(struck, landTick, players, send);
         if (result === ShotResult.Ship) this.schedule(bolt.target!, landTick, { kind: EffectKind.Bolt, value: shooter.id });
         this.stats.shots++;
         if (result === ShotResult.Ship) this.stats.hits++;

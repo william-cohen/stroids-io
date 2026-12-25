@@ -1,6 +1,6 @@
 import type { Container } from 'pixi.js';
 import type { HudThreat } from './HudState';
-import { Label, Line, Shape, TAU, arc, boxS, clamp, inward, ln, namePieces, poly, polyF, pulse, ring, xf } from './draw';
+import { Label, Line, Shape, TAU, arc, boxS, clamp, inward, ln, measureText, namePieces, poly, polyF, pulse, ring, xf } from './draw';
 import { edgePoint, isPhone, PHONE_BOTTOM, PHONE_TOP, warnY } from './layout';
 import { PALETTE } from './palette';
 
@@ -27,6 +27,7 @@ export class Threats {
     private readonly w1: Line;
     private readonly w2: Label;
     private readonly wm: Label;
+    private readonly wmBox: Shape;
     private readonly wm2: Line;
     /** What the warning says, for scripts. */
     warning = '';
@@ -40,6 +41,7 @@ export class Threats {
         this.mine = new Shape(world);
         this.w1 = new Line(top, 0.5);
         this.w2 = new Label(top, 0.5, 0.5);
+        this.wmBox = new Shape(top);
         this.wm = new Label(top, 0.5, 0.5);
         this.wm2 = new Line(top, 0.5);
     }
@@ -56,7 +58,7 @@ export class Threats {
         this.pointers.clear();
         for (const m of this.marks.values()) m.seen = false;
         const ts = me ? rankThreats(threats) : [];
-        this.drawWarning(ts, missileInbound && !!me, w, h);
+        this.drawWarning(ts, missileInbound && !!me, w, h, t);
         if (!me || !ts.length) {
             this.glow.hide();
             this.mine.hide();
@@ -158,18 +160,31 @@ export class Threats {
         }
     }
 
-    private drawWarning(ts: readonly HudThreat[], inbound: boolean, w: number, h: number): void {
+    private drawWarning(ts: readonly HudThreat[], inbound: boolean, w: number, h: number, t: number): void {
         const ph = isPhone(w), cx = w / 2, y0 = warnY(w, h, this.slot), maxW = ph ? w - 32 : 2 * (w - 24 - 272 - w / 2);
         if (inbound) {
             this.w1.hide();
             this.w2.hide();
-            this.wm.set('MISSILE INBOUND', { size: ph ? 22 : 38, fill: RED, ls: ph ? 1.5 : 3, st: 5 }, cx, y0);
-            if (ts.length) this.wm2.set([['LOCKED BY ', RED], ...namePieces(ts[0].name, RED)], { size: ph ? 13 : 18, ax: 0.5, ls: 1, st: 4, maxW }, cx, y0 + (ph ? 24 : 34));
+            // Not a lock: framed, and flashing fast, so it reads apart from a steady LOCKED BY at a glance.
+            const a = 0.45 + 0.55 * (pulse(t, 3) > 0.35 ? 1 : 0);
+            // Frame and all inside maxW, clear of the top 3, as the LOCKED BY it replaces: smaller on a narrow screen.
+            const size0 = ph ? 22 : 38, ls0 = ph ? 1.5 : 3, pad = ph ? 24 : 40;
+            const k = Math.min(1, (maxW - pad) / measureText('MISSILE INBOUND', size0, ls0));
+            this.wm.set('MISSILE INBOUND', { size: Math.floor(size0 * k), fill: RED, ls: ls0 * k, st: 5 }, cx, y0, a);
+            const bw = Math.round(this.wm.width + pad * k), bh = Math.round((ph ? 34 : 56) * k);
+            const box = this.wmBox.draw(`${bw}|${bh}`, (g) => {
+                boxS(g, -bw / 2, -bh / 2, bw, bh, ph ? 2 : 3, RED);
+                boxS(g, -bw / 2 + (ph ? 4 : 6), -bh / 2 + (ph ? 4 : 6), bw - (ph ? 8 : 12), bh - (ph ? 8 : 12), 1, RED, 0.6);
+            });
+            box.position.set(Math.round(cx), Math.round(y0));
+            box.alpha = a;
+            if (ts.length) this.wm2.set([['LOCKED BY ', RED], ...namePieces(ts[0].name, RED)], { size: ph ? 13 : 18, ax: 0.5, ls: 1, st: 4, maxW }, cx, y0 + bh / 2 + (ph ? 13 : 16));
             else this.wm2.hide();
             this.warning = 'MISSILE INBOUND' + (ts.length ? ` LOCKED BY ${ts[0].name}` : '');
             return;
         }
         this.wm.hide();
+        this.wmBox.hide();
         this.wm2.hide();
         if (!ts.length) {
             this.w1.hide();

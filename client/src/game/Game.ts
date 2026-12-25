@@ -4,8 +4,8 @@ import { Viewport } from 'pixi-viewport';
 import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
-    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
-    decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeRockBroken, decodeShot, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD, asteroidsNear, makeNearIndex,
+    decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeMissileGone, decodeRockBroken, decodeShot, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
 
@@ -21,6 +21,7 @@ import DebugOverlay, { type DebugStats } from './DebugOverlay';
 import { DropsView } from './combat/DropsView';
 import { BubbleView } from './combat/Bubble';
 import { BoltView, type Scene } from './combat/BoltView';
+import { MissileView } from './combat/MissileView';
 import { Hud } from './hud/Hud';
 import { addNote } from './hud/HudState';
 import { HudFeed } from './HudFeed';
@@ -107,6 +108,7 @@ class Game {
         let bubbles: BubbleView;
         let dropsView: DropsView;
         let bolts: BoltView;
+        let missileView: MissileView;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
 
@@ -141,6 +143,7 @@ class Game {
             bubbles?.clear();
             dropsView?.clear();
             bolts?.clear();
+            missileView?.clear();
             for (const e of explosions) e.destroy();
             explosions.clear();
             let helloAt = 0;
@@ -191,6 +194,9 @@ class Game {
                 } else if (type === MsgType.Effect) {
                     const effect = decodeEffect(data);
                     if (effect) session.onEffect(effect);
+                } else if (type === MsgType.MissileGone) {
+                    const gone = decodeMissileGone(data);
+                    if (gone) session.onMissileGone(gone);
                 } else if (type === MsgType.Drops) {
                     const drops = decodeDrops(data);
                     if (drops) session.onDrops(drops);
@@ -267,6 +273,7 @@ class Game {
             const you = session.welcome?.you;
             if (!live || !field || you === undefined || !session.latest) {
                 bolts.clear();
+                missileView.clear();
                 return;
             }
             const scene: Scene = { you, own: pose, tick, interpTick: session.clock.interpTick(now), interp: session.interp, field };
@@ -276,6 +283,8 @@ class Game {
             });
             session.takeBreaks((b) => bolts.addBreak(b, scene));
             bolts.update(dt, scene);
+            session.takeBursts((b) => missileView.burst(b, you));
+            missileView.update(dt, you, session.missiles);
         }
 
         /** A rock behind the HUD's text is drawn fainter (the camera turns world into screen px). */
@@ -403,6 +412,7 @@ class Game {
             bubbles = new BubbleView(camera);
             dropsView = new DropsView(camera, (text, color, nowMs) => addNote(feed.state, text, color, nowMs));
             bolts = new BoltView(camera);
+            missileView = new MissileView(camera);
             bolts.onLanded = (shot, absorbed, past) => feed.onLanded(shot, absorbed, performance.now(), past);
 
             if (IS_MOBILE) {
@@ -464,6 +474,22 @@ class Game {
                 /** Bolts and rock breaks drawn so far, and what the HUD says of the lock (status, hit chance). */
                 bolts: () => ({ ...bolts.shown, laser: hud.shown().lock }),
                 /** Our lock and who is locking us, as the server last said and as drawn this frame. */
+                /** Missiles drawn so far and this frame, and the HUD's missile numbers (#83). */
+                missiles: () => ({
+                    ...missileView.shown,
+                    now: session.missiles.map((m) => ({ ...m })),
+                    hud: session.missileHud(session.clock.currentTick(), pose),
+                    predicted: session.predictor.missiles.length,
+                    contested: [...session.predictor.contested],
+                }),
+                /** Rocks within `r` of our ship as drawn (index, centre, radius), for scripts. */
+                rocksNear: (r: number) => {
+                    const field = session.field;
+                    if (!field) return [];
+                    const out: Array<{ index: number; x: number; y: number; r: number }> = [];
+                    asteroidsNear(makeNearIndex(field), session.clock.currentTick(), pose.x, pose.y, r, (index, x, y) => out.push({ index, x, y, r: field.radius[index] }));
+                    return out;
+                },
                 lock: () => ({
                     server: session.latest?.lock,
                     threats: [...session.threats].map(([id, t]) => ({ id, ...t })),
