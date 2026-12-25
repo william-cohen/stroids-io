@@ -249,7 +249,6 @@ export class Bots<H extends BotShip> {
     readonly stats: BotStats = { spawns: 0, removed: 0, thinks: 0, lapses: 0, dodges: 0, fights: 0, lockBreaks: 0, drops: 0, stalks: 0, flights: 0, shelters: 0 };
     private readonly recs: Rec<H>[] = [];
     private serial = 0;
-    private readonly rand: () => number;
     private readonly seeds: number;
     private readonly near: BotShip[] = [];
 
@@ -271,7 +270,6 @@ export class Bots<H extends BotShip> {
     /** `target` is what `botsWanted` starts from; tests and the cost benchmark change it. */
     constructor(private readonly host: BotHost<H>, seed: number, public target: number = BOT_TARGET) {
         this.seeds = mix32(seed, 0xb075);
-        this.rand = mulberry32(this.seeds);
         this.field = host.index.field;
     }
 

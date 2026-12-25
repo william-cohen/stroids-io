@@ -119,14 +119,3 @@ export function insideDrop(v: number): number {
     return Math.min(GAME_SIZE - DROP_MARGIN, Math.max(DROP_MARGIN, v));
 }
 
-/** Whether a ship at (x, y) is close enough to claim `d`. */
-export function inReach(d: Drop, x: number, y: number): boolean {
-    const dx = x - d.x;
-    const dy = y - d.y;
-    return dx * dx + dy * dy <= PICKUP_RADIUS * PICKUP_RADIUS;
-}
-
-/** Whether `d` can be taken at `tick`. */
-export function isOpen(d: Drop, tick: number): boolean {
-    return tick >= d.openTick && tick < d.expiryTick;
-}

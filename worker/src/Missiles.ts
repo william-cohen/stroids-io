@@ -29,7 +29,9 @@ export interface MissileStats { fired: number; ships: number; rocks: number; exp
  *
  * A hit on a ship can't be telegraphed, since where it lands depends on how the victim flies. So it
  * is a Pierce landing on the next tick (Combat.strike), which the bubble doesn't stop, and the victim
- * hears of it in the snapshot after: late, never wrong. A rock it hits breaks TELEGRAPH_TICKS later,
+ * hears of it as a MissileGone; its prediction has usually shown the hit already. Another ship taking
+ * the missile first is what it can't see: the client's MISSILE_CONTEST_RANGE (net/Session.ts) says how
+ * that is handled, and its rare wrong death undone. A rock it hits breaks TELEGRAPH_TICKS later,
  * announced at once, like a bolt's, so every prediction meets the same field.
  *
  * Everything here works on Fighters, people or bots alike.
@@ -38,7 +40,6 @@ export class Missiles<P extends Fighter> {
     private readonly flying: Array<Flying<P>> = [];
     private readonly launchers = new Map<P, Launcher>();
     private nextId = 1;
-    private readonly px: number[] = [];
     private readonly contact: RockContact = { rock: -1, u: -1 };
     readonly stats: MissileStats = { fired: 0, ships: 0, rocks: 0, expired: 0, walls: 0 };
 

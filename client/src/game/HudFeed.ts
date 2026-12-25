@@ -26,8 +26,6 @@ export class HudFeed {
     private lastHit: { shooter: string; landTick: number } | undefined;
     /** What killed us, once the server's Died says (it overrides the guess from `lastHit`). */
     private died: { tick: number; death: HudDeath } | undefined;
-    /** The last missile seen chasing us while alive, and the tick: a death the prediction missed names it till Died. */
-    private chased: { shooter: number; tick: number } | undefined;
     private nose = { x: 0, y: 0, angle: 0 };
     private candidate = false;
     /** Names of ships seen this session, so a killer who has since left still has one. */
@@ -55,7 +53,6 @@ export class HudFeed {
         s.me.death = undefined;
         this.lastHit = undefined;
         this.died = undefined;
-        this.chased = undefined;
         this.held = undefined;
         this.judged.lockAt = this.judged.candidateAt = this.noseAt = NaN;
     }
@@ -144,7 +141,6 @@ export class HudFeed {
         s.missile.left = m.left;
         s.missile.cooldown = m.cooldown;
         s.missileInbound = pose.alive && m.inbound !== undefined;
-        if (s.missileInbound) this.chased = { shooter: m.inbound!.shooter, tick };
         s.thrusters = state.thrusters;
         s.bubble = state.bubble;
 
@@ -321,8 +317,6 @@ export class HudFeed {
         if (this.lastHit && Math.abs(this.lastHit.landTick - tick) <= 1) return { cause: 'bolt', killer: this.lastHit.shooter };
         const shooter = session.predictor.pierceAt(tick - 1);
         if (shooter) return { cause: 'missile', killer: this.nameOf(shooter, session) };
-        // A death the prediction didn't see (the server's snapshot told it first) with a missile on us just then.
-        if (this.chased && tick - this.chased.tick <= 3 && tick - this.chased.tick >= -1) return { cause: 'missile', killer: this.nameOf(this.chased.shooter, session) };
         return { cause: 'rock', killer: '' };
     }
 }

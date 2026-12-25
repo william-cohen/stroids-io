@@ -4,9 +4,9 @@ import { Viewport } from 'pixi-viewport';
 import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
-    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD, asteroidsNear, makeNearIndex,
+    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, asteroidsNear, makeNearIndex,
     decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeMissileGone, decodeRockBroken, decodeShot, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
-    type Snapshot, type Welcome,
+    type Snapshot,
 } from '@stroids/shared';
 
 import KeyboardControls from './controls/KeyboardControls';

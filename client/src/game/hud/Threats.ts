@@ -83,7 +83,7 @@ export class Threats {
         for (const [id, m] of this.marks) {
             if (m.seen) continue;
             for (const s of [m.ring, m.line, m.ptr, m.ptrArc]) s.g.destroy();
-            m.name.hide();
+            m.name.destroy();
             this.marks.delete(id);
         }
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_THRUST, LockKind, breakRock, makeField, type Snapshot } from '@stroids/shared';
+import { INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_THRUST, LockKind, RESPAWN_TICKS, breakRock, makeField, type Snapshot } from '@stroids/shared';
 import { HudFeed } from './HudFeed';
 
 const words = (f: HudFeed) => f.state.notes.map((n) => n.text);
@@ -101,18 +101,30 @@ describe('the death screen before the server says', () => {
         expect(deathAt(f, 100, session({ 99: 9 }))).toEqual({ cause: 'missile', killer: 'Orion' });
     });
 
-    it('names a missile that was chasing us when the server told of a death we had not predicted', () => {
-        const f = new HudFeed(1280, 720, false, 'Nova');
-        (f as unknown as { chased: unknown }).chased = { shooter: 9, tick: 98 };
-        expect(deathAt(f, 100, session({}))).toEqual({ cause: 'missile', killer: 'Orion' });
-        // One seen long before is no evidence.
-        (f as unknown as { chased: unknown }).chased = { shooter: 9, tick: 80 };
-        expect(deathAt(f, 100, session({}))).toEqual({ cause: 'rock', killer: '' });
-    });
-
     it('is a rock when nothing else hit us then', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         expect(deathAt(f, 100, session({ 90: 9 }))).toEqual({ cause: 'rock', killer: '' });
+    });
+});
+
+describe('a rock death with a missile on us', () => {
+    // The frames as Game.ts makes them: alive with Orion's missile closing, then a rock kills us first.
+    it('says YOU HIT A ROCK from its first frame, not the missile', () => {
+        const state = { score: 50, respawnTick: 0, lasers: 1, missile: false, thrusters: 0, bubble: false };
+        const session = {
+            latest: undefined, field: undefined, welcome: { you: 1 },
+            predictor: { state, pierceAt: () => 0 },
+            missileHud: () => ({ left: 0, cooldown: 13, inbound: { id: 5, x: 40, y: 0, shooter: 9 } }),
+            topNow: () => [], interp: new Map([[9, { id: 9, name: 'Orion', drawn: true, pose: { x: 300, y: 0, alive: true, bubble: false } }]]),
+        } as unknown as Parameters<HudFeed['update']>[0];
+        const f = new HudFeed(1280, 720, false, 'Nova');
+        const view = { center: { x: 0, y: 0 }, scale: { x: 1 } } as unknown as Parameters<HudFeed['update']>[2];
+        const pose = { x: 0, y: 0, angle: 0, alive: true } as unknown as Parameters<HudFeed['update']>[1];
+        for (let t = 96; t < 100; t++) expect(f.update(session, pose, view, t, t * 33, 100).missileInbound).toBe(true);
+        // Dead on tick 100 by a rock: no bolt, no missile hit predicted, the server's Died not yet here.
+        state.respawnTick = 100 + RESPAWN_TICKS;
+        const dead = { ...pose, alive: false } as typeof pose;
+        for (let t = 100; t < 104; t++) expect(f.update(session, dead, view, t, t * 33, 100).me.death).toEqual({ cause: 'rock', killer: '' });
     });
 });
 

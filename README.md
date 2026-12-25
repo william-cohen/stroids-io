@@ -188,9 +188,13 @@ workerd (a golden-hash test checks this).
 - **Missiles** (#79) are the one weapon that can't be telegraphed, since where one lands depends on how its target
   flies. A missile is a real object in the server's world, flown in the sim's bit-exact math. Every snapshot carries
   the missiles in view; a client runs one chasing its own ship forward to its predicted tick, exactly as the server
-  will fly it, so you see it where it really is. A hit on a ship lands as an effect on the next tick, and the victim
-  hears of it in the snapshot after: late, but never wrong. A rock it hits breaks 15 ticks later, announced at once
-  like a bolt's, so every prediction meets the same rocks.
+  will fly it, so you see it where it really is. A hit on a ship lands as an effect (a Pierce) on the next tick, and
+  the victim hears of it as a MissileGone; its own prediction has usually shown the hit already. What prediction
+  can't see is another ship taking the missile first, so a missile with another ship within 150 of its path is drawn
+  behind like any other and the server's word settles it (`MISSILE_CONTEST_RANGE`). Rarely a ship outside that range
+  crosses in time and takes it: the wrong death shown is undone within the lead (up to 7 ticks at 200 ms), about 2 in
+  20,000 missiles fired. A rock a missile hits breaks 15 ticks later, announced at once like a bolt's, so every
+  prediction meets the same rocks.
 - **Why prediction stays exact.** Everything that changes your ship comes either from your own inputs, through the
   shared sim, or as news the server sends before the tick it lands on: a bolt's Shot, a RockBroken, an Effect (points,
   an upgrade, a claim on a drop). So the client applies it on the same tick the server does and its prediction never

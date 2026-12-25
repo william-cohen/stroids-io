@@ -95,7 +95,7 @@ export class Tags {
         }
         for (const [id, t] of this.tags) {
             if (t.seen) continue;
-            t.line.hide();
+            t.line.destroy();
             this.tags.delete(id);
         }
     }

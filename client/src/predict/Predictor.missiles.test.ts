@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, EffectKind, NO_EFFECTS, NO_INPUT_LEAD, NO_LOCK, TELEGRAPH_TICKS, asteroidsNear, breakRock, copyMissile, copyShip,
+    ASTEROID_SEED, EffectKind, NO_EFFECTS, NO_INPUT_LEAD, NO_LOCK, RESPAWN_TICKS, TELEGRAPH_TICKS, asteroidsNear, breakRock, copyMissile, copyShip,
     createShip, launchMissile, makeField, makeNearIndex, moveMissile, outsideWalls, sameShip, shipHitsAsteroid, steerMissile, stepPlayer,
     sweepRocks, sweepShip, MISSILE_LIFE_TICKS, MissileEnd,
     type AsteroidField, type Effect, type MissileState, type NearIndex, type RockContact, type ShipState, type Snapshot,
@@ -256,5 +256,29 @@ describe('missileEnds after a replay', () => {
         pr.onSnapshot(snap(LAUNCH + 4, at(LAUNCH + 4), [far]));
         expect(pr.missiles.map((q) => q.id)).toEqual([MID]);
         expect(pr.missileEnds.has(MID)).toBe(false);
+    });
+});
+
+describe('pierceAt', () => {
+    it('names the shooter on the tick a predicted missile hits us, and nobody on any other', () => {
+        const index = makeNearIndex(makeField(1, 0));
+        const start = Object.assign(createShip(5000, 5000), { respawnTick: 100 });
+        const at = (t: number) => {
+            const s = copyShip(start, createShip(0, 0));
+            for (let k = 101; k <= t; k++) stepPlayer(s, 0, k, index, YOU, NO_EFFECTS);
+            return s;
+        };
+        const pr = new Predictor(() => {});
+        pr.setLife(index, YOU);
+        pr.reset(snap(100, at(100), []));
+        pr.advanceTo(LAUNCH + 2, 0);
+        const m = launchMissile(MID, SHOOTER, launcher(5000, 5000, 320, 2.2), YOU, LAUNCH);
+        pr.onSnapshot(snap(LAUNCH + 2, at(LAUNCH + 2), [m]));
+        pr.advanceTo(LAUNCH + 62, 0);
+        // Dead by it: the Pierce lands the tick after the hit, as the server's MissileGone does.
+        expect(pr.state.alive).toBe(false);
+        const death = pr.state.respawnTick - RESPAWN_TICKS;
+        expect(pr.pierceAt(death - 1)).toBe(SHOOTER);
+        for (let t = LAUNCH + 2; t <= LAUNCH + 62; t++) if (t !== death - 1) expect(pr.pierceAt(t), `tick ${t}`).toBe(0);
     });
 });
