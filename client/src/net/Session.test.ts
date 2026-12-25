@@ -29,7 +29,7 @@ function run(inputLead: number): Session {
     const s = new Session(() => {});
     const tick = hit - 3;
     s.onWelcome({ you: 1, tick, epochMs: 0, seed: ASTEROID_SEED }, 100, 0);
-    const snap: Snapshot = { tick, ackSeq: 0, inputLead, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship, others: [] };
+    const snap: Snapshot = { tick, ackSeq: 0, inputLead, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship, others: [], missileReady: 0, missiles: [] };
     s.onSnapshot(snap, 0);
     const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false };
     for (let now = 16; now <= 100; now += 16) s.frame(now, 16, 0, pose);
@@ -59,7 +59,7 @@ function noLeads(applied: boolean): Session {
     const s = new Session(() => {});
     const start = hit - 12;
     s.onWelcome({ you: 1, tick: start, epochMs: 0, seed: ASTEROID_SEED }, 0, 0);
-    s.onSnapshot({ tick: start, ackSeq: 0, inputLead: 3, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship, others: [] }, 0);
+    s.onSnapshot({ tick: start, ackSeq: 0, inputLead: 3, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship, others: [], missileReady: 0, missiles: [] }, 0);
     const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false };
     let frame = 0;
     for (let k = 1; k <= 8; k++) {
@@ -67,7 +67,7 @@ function noLeads(applied: boolean): Session {
         for (let now = at - 66; now < at; now += 16) s.frame(now, 16, frame++ % 2 ? INPUT_LEFT : INPUT_RIGHT, pose);
         const you = copyShip(ship, createShip(0, 0));
         you.score = s.predictor.state.score;
-        s.onSnapshot({ tick: start + 2 * k, ackSeq: applied ? s.predictor.seq : 0, inputLead: NO_INPUT_LEAD, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you, others: [] }, at);
+        s.onSnapshot({ tick: start + 2 * k, ackSeq: applied ? s.predictor.seq : 0, inputLead: NO_INPUT_LEAD, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you, others: [], missileReady: 0, missiles: [] }, at);
     }
     for (let now = 540; now < 700; now += 16) s.frame(now, 16, 0, pose);
     expect(s.predictor.tick).toBeGreaterThan(hit);
@@ -93,7 +93,7 @@ describe('Session: other ships\' deaths', () => {
         s.onEnter({ id: 2, name: 'b' });
         const b = createShip(5000, 5000);
         const snap = (tick: number, ship: ShipState): Snapshot => ({
-            tick, ackSeq: 0, inputLead: 1, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: createShip(0, 0), others: [{ id: 2, ship }],
+            tick, ackSeq: 0, inputLead: 1, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: createShip(0, 0), others: [{ id: 2, ship }], missileReady: 0, missiles: [],
         });
         s.onSnapshot(snap(100, b), 0);
         s.onDied({ id: 2, tick: 105, x: 5000, y: 5000 });
@@ -126,7 +126,7 @@ describe('Session: view lag (#88)', () => {
         let bits = 0;
         for (let now = 0, tick = 1000; now <= 2000; now += 16) {
             if (now % 66 < 16) {
-                const snap: Snapshot = { tick, ackSeq: 0, inputLead: 2, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: copyShip(ship, createShip(0, 0)), others: [] };
+                const snap: Snapshot = { tick, ackSeq: 0, inputLead: 2, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: copyShip(ship, createShip(0, 0)), others: [], missileReady: 0, missiles: [] };
                 s.onSnapshot(snap, now);
                 tick += 2;
             }
@@ -167,7 +167,7 @@ describe('Session: drops (#77)', () => {
         const { ship } = parked();
         const s = new Session(() => {});
         s.onWelcome({ you: 1, tick: 50, epochMs: 0, seed: ASTEROID_SEED }, 100, 0);
-        const snap: Snapshot = { tick: 50, ackSeq: 0, inputLead: 3, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship, others: [] };
+        const snap: Snapshot = { tick: 50, ackSeq: 0, inputLead: 3, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship, others: [], missileReady: 0, missiles: [] };
         s.onSnapshot(snap, 0);
         s.onDrops([drop(1, 40, 60)]);
         const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false };
@@ -188,7 +188,7 @@ describe('Session: the top 3', () => {
             const you = createShip(0, 0);
             you.score = yourScore;
             tick += 2;
-            s.onSnapshot({ tick, ackSeq: 0, inputLead: 1, top, yourRank, lock: NO_LOCK, laserReady: 0, you, others: [] }, 0);
+            s.onSnapshot({ tick, ackSeq: 0, inputLead: 1, top, yourRank, lock: NO_LOCK, laserReady: 0, you, others: [], missileReady: 0, missiles: [] }, 0);
         };
         return { s, snapshot };
     }

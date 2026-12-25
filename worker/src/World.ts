@@ -28,11 +28,13 @@ import {
     snapshotBytes,
     type Effect,
     type InputBits,
+    type MissileState,
     type OtherShip,
     type ShipState,
 } from '@stroids/shared';
 import { BOT_TARGET, Bots, type BotHost } from './bots';
 import { Combat, type CombatStats } from './Combat';
+import { Missiles } from './Missiles';
 import { Drops } from './Drops';
 import { Lives, type LivesStats } from './lives';
 import { Samples, type Summary } from './samples';
@@ -269,6 +271,9 @@ export class World {
     private lives!: Lives<Player>;
     /** Locks (later, firing): updated on snapshot ticks, with the grid. */
     private combat!: Combat<Player>;
+    /** Missiles in flight (#79). */
+    private missiles!: Missiles<Player>;
+    private readonly missilesInView: MissileState[] = [];
     /** The drops lying about, and who takes them (#77). */
     private drops!: Drops<Player>;
     /** Scratch for what a ship held when a weapon killed it. */
@@ -304,7 +309,9 @@ export class World {
         this.maxPlayers = Math.max(1, Math.min(MAX_PLAYERS_LIMIT, Number.isFinite(cap) ? cap : MAX_PLAYERS));
         const botCap = Math.floor(Number(env.BOTS ?? BOT_TARGET));
         this.botTarget = Math.max(0, Math.min(MAX_BOTS, Number.isFinite(botCap) ? botCap : BOT_TARGET));
-        this.snapshotBuf = new ArrayBuffer(snapshotBytes(this.maxPlayers + this.botTarget));
+        // A ship has at most one missile out (the cooldown outlasts its flight), or two if it dies and finds a launcher again.
+        const ships = this.maxPlayers + this.botTarget;
+        this.snapshotBuf = new ArrayBuffer(snapshotBytes(ships, 2 * ships));
         this.maxPerIp = this.production ? Number(env.MAX_CONNECTIONS_PER_IP ?? DEFAULT_MAX_CONNECTIONS_PER_IP) : 0;
         void ctx.blockConcurrencyWhile(async () => {
             let epochMs = await ctx.storage.get<number>('epochMs');
@@ -322,6 +329,7 @@ export class World {
             this.combat.onRockBreak = (index, landTick, players, send) => {
                 this.drops.fromRock(this.lives.index.field, index, landTick, players, send);
             };
+            this.missiles = new Missiles(this.lives.index, this.combat);
             this.brains = new Bots(this.botHost(), seed, this.botTarget);
             this.tick = this.tickAt(this.now());
         });
@@ -560,6 +568,7 @@ export class World {
     private removeShip(p: Player): void {
         this.lives.forget(p);
         this.combat.forget(p);
+        this.missiles.forget(p);
         this.everyone.delete(p);
     }
 
@@ -601,6 +610,9 @@ export class World {
                 return kind === LockKind.Ship || (!!rocks && kind === LockKind.Rock);
             },
             drops: () => this.drops.list,
+            canFireMissile: (bot, t) => bot.ship.missile && this.combat.locked(bot, t) && this.combat.lockOf(bot).kind === LockKind.Ship
+                && this.combat.seen(bot) && t >= this.missiles.missileReady(bot),
+            missileChasing: (bot) => this.missiles.chasing(bot),
         };
     }
 
@@ -749,6 +761,9 @@ export class World {
         this.drops.step(t, this.everyone, this.trySendTo);
         // Fire after everyone has flown this tick: a bolt is decided from where things are now.
         combat.fire(this.everyone, t, this.trySendTo);
+        // Missiles out already fly this tick (a hit lands on the next); new ones fly from the next.
+        this.missiles.step(this.everyone, t, this.trySendTo);
+        this.missiles.fire(this.everyone, t);
         this.lives.endTick(this.everyone, t, this.trySendTo);
         this.combat.record(this.everyone, t);
         if (t % SNAPSHOT_EVERY === 0) {
@@ -781,6 +796,7 @@ export class World {
         for (const p of this.everyone) all.push(p);
         grid.build(all);
         this.combat.update(all, grid, t);
+        this.missiles.beginSnapshots();
         const enterR2 = VIEW_RADIUS * VIEW_RADIUS;
         const keepR = VIEW_RADIUS + VIEW_LEAVE_MARGIN;
         // Everyone is in the grid to be seen, but only people look: a bot is told nothing.
@@ -820,10 +836,12 @@ export class World {
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
                     top: this.lives.topRows, yourRank: this.lives.rankOf(p),
-                    lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p), you: p.ship,
+                    lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p),
+                    missileReady: this.missiles.missileReady(p), you: p.ship,
                 },
                 others,
                 this.snapshotBuf,
+                this.missiles.inView(p, this.missilesInView),
             );
             p.minLead = NO_INPUT_LEAD;
             this.trySend(p, msg);

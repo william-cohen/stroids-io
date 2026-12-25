@@ -5,12 +5,8 @@ import {
 } from '@stroids/shared';
 import type { Combat, Everyone, Fighter, Send } from './Combat';
 
-/**
- * The kinds a drop from a rock can be right now. Missile (#79) joins when its PR merges, by dropping
- * it from the filter: until then a drop of one would be worth only its spare points, so it is left
- * out of the roll and the others' odds are shared out in proportion (shared/src/sim/drops.ts rollKind).
- */
-export const LIVE_KINDS: readonly DropKind[] = ALL_KINDS.filter((k) => k !== DropKind.Missile);
+/** The kinds a drop from a rock can be: all of them, by DROP_ODDS (the missile, #79, is in). */
+export const LIVE_KINDS: readonly DropKind[] = ALL_KINDS;
 
 export interface DropsOptions {
     /** Where the rolls come from: [0, 1). Math.random by default; a test passes a seeded one. */

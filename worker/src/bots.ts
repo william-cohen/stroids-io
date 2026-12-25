@@ -1,5 +1,5 @@
 import {
-    ANGLE_UNITS, GAME_SIZE, INPUT_FIRE_LASER, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, SHIP_RADIUS, SPAWN_CLEAR, TICK_RATE, TURN_PER_TICK, THRUST, DRAG,
+    ANGLE_UNITS, GAME_SIZE, INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, SHIP_RADIUS, SPAWN_CLEAR, TICK_RATE, TURN_PER_TICK, THRUST, DRAG,
     VIEW_RADIUS, angleDelta, asteroidAt, asteroidsNear, insideWalls, isSpecial, mix32, mulberry32, rockTaken, wrapAngle,
     type InputBits, type NearIndex, type ShipState,
 } from '@stroids/shared';
@@ -54,6 +54,10 @@ export interface BotHost<H extends BotShip> {
     canFire?(bot: H, t: number, rocks?: boolean): boolean;
     /** The drops lying about (#77): where, and the ticks they open and expire. A bot steers for one it sees. */
     drops?(): ReadonlyArray<{ readonly x: number; readonly y: number; readonly expiryTick: number }>;
+    /** Whether the bot has the launcher, a complete lock on a ship seen in its cone and its missile ready at tick `t` (#79). */
+    canFireMissile?(bot: H, t: number): boolean;
+    /** The nearest missile chasing the bot, if any (#79): it runs from it. */
+    missileChasing?(bot: H): { id: number; born: number; x: number; y: number } | undefined;
     /** Bring the dead bot back at `at` on tick `t`, as `Lives.step` would at a point of its own. */
     respawn(bot: H, t: number, at: { x: number; y: number }): void;
     /** Whether this ship is still in the world: one that left is no target, whatever its frozen ship says. */
@@ -88,6 +92,14 @@ const WALL = 600;
 /** Rocks are looked for this far out; at 20 units a tick and a horizon of 60 ticks this is the reach that matters. */
 const SCAN_RADIUS = 1400;
 const MAX_ROCKS = 48;
+/** A rock this near can hide a bot from a missile chasing it (#79); farther, it just runs. */
+const FLEE_ROCK_RANGE = 450;
+/**
+ * A bot notices a missile chasing it this many ticks after launch, or up to MISSILE_NOTICE_SPREAD
+ * more (0.3 to 1.3 s), rolled for each missile: noticed at once, flat out it would always get away.
+ */
+export const MISSILE_NOTICE_TICKS = 9;
+export const MISSILE_NOTICE_SPREAD = 30;
 /** The headings tried when the intended one is blocked: every 15 degrees. */
 const PLAN_STEP = ANGLE_UNITS / 24;
 
@@ -188,6 +200,10 @@ interface Rec<H extends BotShip> {
     rockUntil: number;
     /** When it presses fire on the lock it has now (Infinity: no lock it can fire on). */
     fireAt: number;
+    /** The same for its missile, if it has the launcher. */
+    missileAt: number;
+    /** The last missile seen chasing it, and the tick it notices that one. */
+    missileSeen: { id: number; at: number } | undefined;
     /** The last think, for the scripts that ask why a bot died. */
     last: { t: number; worst: number; soonest: number; lapsed: boolean; mode: Mode };
 }
@@ -204,10 +220,13 @@ export interface BotStats {
     /** Thinks that steered for a drop, and special rocks a forager picked to stalk (#77). */
     drops: number;
     stalks: number;
+    /** Thinks spent running from a missile, and how many of them made for a rock (#79). */
+    flights: number;
+    shelters: number;
 }
 
 export class Bots<H extends BotShip> {
-    readonly stats: BotStats = { spawns: 0, removed: 0, thinks: 0, lapses: 0, dodges: 0, fights: 0, lockBreaks: 0, drops: 0, stalks: 0 };
+    readonly stats: BotStats = { spawns: 0, removed: 0, thinks: 0, lapses: 0, dodges: 0, fights: 0, lockBreaks: 0, drops: 0, stalks: 0, flights: 0, shelters: 0 };
     private readonly recs: Rec<H>[] = [];
     private serial = 0;
     private readonly rand: () => number;
@@ -274,7 +293,7 @@ export class Bots<H extends BotShip> {
             h, name, rand, temper, mode: 'wander', target: undefined, until: 0, calmUntil: this.host.tick + 60 + Math.floor(rand() * 150),
             wx: at.x, wy: at.y, waypointUntil: 0, aim: h.ship.angle, thrust: false, cone: 600,
             nextThink: this.host.tick + Math.floor(rand() * temper.react), coastUntil: 0, side: rand() < 0.5 ? 1 : -1,
-            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity, rock: -1, rockUntil: 0,
+            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity, missileAt: Infinity, missileSeen: undefined, rock: -1, rockUntil: 0,
             last: { t: 0, worst: 0, soonest: Infinity, lapsed: false, mode: 'wander' },
         };
         h.ship.angle = wrapAngle(Math.floor(rand() * ANGLE_UNITS));
@@ -402,15 +421,24 @@ export class Bots<H extends BotShip> {
      * share more for a calm bot (about 0.2 to 1.2 s), and it holds the key until the bolt goes.
      */
     private fire(rec: Rec<H>, t: number): InputBits {
+        // The missile (#79) the same way, on a wait of its own, so the two don't always go together.
+        let bits: InputBits = 0;
+        if (!this.host.canFireMissile?.(rec.h, t)) rec.missileAt = Infinity;
+        else {
+            if (rec.missileAt === Infinity) rec.missileAt = t + this.fireWait(rec);
+            if (t >= rec.missileAt) bits |= INPUT_FIRE_MISSILE;
+        }
         if (!this.host.canFire?.(rec.h, t, rec.temper.forager)) {
             rec.fireAt = Infinity;
-            return 0;
+            return bits;
         }
-        if (rec.fireAt === Infinity) {
-            const tp = rec.temper;
-            rec.fireAt = t + tp.react + Math.floor(rec.rand() * tp.react * 2 * (1.2 - tp.aggression));
-        }
-        return t >= rec.fireAt ? INPUT_FIRE_LASER : 0;
+        if (rec.fireAt === Infinity) rec.fireAt = t + this.fireWait(rec);
+        return t >= rec.fireAt ? bits | INPUT_FIRE_LASER : bits;
+    }
+
+    private fireWait(rec: Rec<H>): number {
+        const tp = rec.temper;
+        return tp.react + Math.floor(rec.rand() * tp.react * 2 * (1.2 - tp.aggression));
     }
 
     /** It has just come back from the dead: a new fight, a new road. */
@@ -435,8 +463,19 @@ export class Bots<H extends BotShip> {
         let aim = s.angle;
         let thrust = false;
         let cone = 600;
-        const locker = this.host.lockedBy?.(rec.h);
-        if (locker) {
+        let missile = this.host.missileChasing?.(rec.h);
+        if (missile && rec.missileSeen?.id !== missile.id) {
+            rec.missileSeen = { id: missile.id, at: missile.born + MISSILE_NOTICE_TICKS + Math.floor(rec.rand() * MISSILE_NOTICE_SPREAD) };
+        }
+        if (missile && t < rec.missileSeen!.at) missile = undefined;
+        const locker = missile ? undefined : this.host.lockedBy?.(rec.h);
+        if (missile) {
+            // A missile is chasing it: run, behind a rock if one is near enough, else flat out away.
+            aim = this.flee(rec, t, missile);
+            thrust = true;
+            cone = 1100;
+            this.stats.flights++;
+        } else if (locker) {
             // Someone has a lock on it: get out of their arc, hard, and put the fight second.
             aim = this.breakLock(rec, locker).aim;
             thrust = true;
@@ -617,6 +656,52 @@ export class Bots<H extends BotShip> {
         // Too close: fly on past it and round.
         return { aim: bearing + rec.side * QUARTER_TURN * 0.8, thrust: true };
     }
+
+    /**
+     * Run from a missile at `m`: to the far side of the nearest small rock that is nearer than the
+     * missile and lies within FLEE_ROCK_RANGE, so the missile's line to us goes through it; with none,
+     * straight away from it (a ship's top speed beats a missile's). The rock check that follows in
+     * `think` keeps it from flying into the rock itself.
+     */
+    private flee(rec: Rec<H>, t: number, m: { x: number; y: number }): number {
+        const s = rec.h.ship;
+        this.fleeFrom = m;
+        this.fleeBest = -1;
+        this.fleeBestD = Infinity;
+        this.sx = s.x;
+        this.sy = s.y;
+        asteroidsNear(this.host.index, t, s.x, s.y, FLEE_ROCK_RANGE, this.visitShelter);
+        if (this.fleeBest >= 0) {
+            // From the missile through the rock, and out past it by its radius and some.
+            const dx = this.shelterX - m.x;
+            const dy = this.shelterY - m.y;
+            const d = Math.sqrt(dx * dx + dy * dy) || 1;
+            const out = this.shelterR + SHIP_RADIUS + 50;
+            this.stats.shelters++;
+            return vecAngle(this.shelterX + (dx / d) * out - s.x, this.shelterY + (dy / d) * out - s.y);
+        }
+        return vecAngle(s.x - m.x, s.y - m.y);
+    }
+
+    private fleeFrom: { x: number; y: number } = { x: 0, y: 0 };
+    private fleeBest = -1;
+    private fleeBestD = Infinity;
+    private shelterX = 0;
+    private shelterY = 0;
+    private shelterR = 0;
+    private readonly visitShelter = (i: number, x: number, y: number): void => {
+        const m = this.fleeFrom;
+        const d = Math.sqrt(dist2(x - this.sx, y - this.sy));
+        // Nearer to us than the missile is, and not between us and it (that is flying into it).
+        const toMissile = Math.sqrt(dist2(m.x - this.sx, m.y - this.sy));
+        const ahead = (x - this.sx) * (m.x - this.sx) + (y - this.sy) * (m.y - this.sy) > 0;
+        if (d >= toMissile || ahead || d >= this.fleeBestD) return;
+        this.fleeBest = i;
+        this.fleeBestD = d;
+        this.shelterX = x;
+        this.shelterY = y;
+        this.shelterR = this.field.radius[i];
+    };
 
     /**
      * Get out of `locker`'s arc: fly across the line between us, on the side we are already
