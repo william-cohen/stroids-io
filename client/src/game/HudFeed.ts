@@ -1,0 +1,187 @@
+import {
+    DeathCause, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_RANGE, LockKind, RESPAWN_TICKS, ShotResult, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
+    hitChance, inArc, inLockRange, insideWalls, isSpecial, makeNearIndex, rockTaken, rocksInTheWay,
+    type AsteroidField, type Died, type NearIndex, type Point, type Shot,
+} from '@stroids/shared';
+import type { Session } from '../net/Session';
+import type { Pose } from '../predict/Predictor';
+import { shownLock, shownThreats } from './combat/lockState';
+import { addNote, emptyHud, type HudDeath, type HudState } from './hud/HudState';
+import { PALETTE } from './hud/palette';
+
+/** The camera, as much as the HUD needs: the world point at the screen's centre and the zoom. */
+export interface View { center: Point; scale: { x: number } }
+
+/**
+ * Fills the one HudState the HUD draws, each frame, from the session (the latest snapshot, the
+ * interpolated ships, our prediction) and the field. The HUD itself reads none of these.
+ */
+export class HudFeed {
+    readonly state: HudState;
+    private index: NearIndex | undefined;
+    private readonly way: number[] = [];
+    private readonly p: Point = { x: 0, y: 0 };
+    /** The last bolt known to strike us: who fired it and the tick it lands. */
+    private lastHit: { shooter: string; landTick: number } | undefined;
+    /** What killed us, once the server's Died says (it overrides the guess from `lastHit`). */
+    private died: { tick: number; death: HudDeath } | undefined;
+    private nose = { x: 0, y: 0, angle: 0 };
+    private candidate = false;
+
+    constructor(width: number, height: number, touch: boolean, name: string) {
+        this.state = emptyHud(width, height, touch, name);
+    }
+
+    resize(width: number, height: number): void {
+        this.state.width = width;
+        this.state.height = height;
+    }
+
+    /** Between sessions: nothing of the last one shows. */
+    clear(): void {
+        const s = this.state;
+        s.lock = undefined;
+        s.threats = [];
+        s.ships = [];
+        s.top = [];
+        s.notes = [];
+        s.candidate = false;
+        s.me.alive = false;
+        s.me.death = undefined;
+        this.lastHit = undefined;
+        this.died = undefined;
+    }
+
+    /** A bolt was heard of. One fired at us is remembered, to say who killed us before Died arrives. */
+    onShot(shot: Shot, session: Session): void {
+        const you = session.welcome?.you;
+        if (shot.result === ShotResult.Ship && shot.struck === you) {
+            this.lastHit = { shooter: session.interp.get(shot.shooter)?.name ?? '', landTick: shot.landTick };
+        }
+    }
+
+    /** One of our own bolts landed: its word goes in the feedback slot. */
+    onLanded(shot: Shot, nowMs: number): void {
+        if (shot.result === ShotResult.Wide) addNote(this.state, 'MISS', PALETTE.grey, nowMs);
+        else if (shot.result === ShotResult.Rock) addNote(this.state, 'BLOCKED', PALETTE.grey, nowMs);
+        // The score itself rises when the Points effect lands.
+        else addNote(this.state, `KILL +${KILL_POINTS}`, PALETTE.green, nowMs);
+    }
+
+    /** The server says a ship died; ours, and the cause and the killer's name, are kept for the death screen. */
+    onDied(d: Died, session: Session): void {
+        if (d.id !== session.welcome?.you) return;
+        const cause = d.cause === DeathCause.Bolt ? 'bolt' : d.cause === DeathCause.Missile ? 'missile' : 'rock';
+        const killer = d.killer ? session.interp.get(d.killer)?.name ?? this.lastHit?.shooter ?? '' : '';
+        this.died = { tick: d.tick, death: { cause, killer } };
+    }
+
+    /**
+     * One frame. `tick` is the predicted tick (our ship and the rocks), `pingMs` the round trip.
+     * Call after the session's frame, so `pose` and the interpolated ships are this frame's.
+     */
+    update(session: Session, pose: Pose, view: View, tick: number, nowMs: number, pingMs: number): HudState {
+        const s = this.state;
+        s.nowMs = nowMs;
+        s.view.x = view.center.x;
+        s.view.y = view.center.y;
+        s.view.scale = view.scale.x;
+        s.pingMs = pingMs;
+        const snap = session.latest, field = session.field, you = session.welcome?.you;
+        const state = session.predictor.state;
+        const me = s.me;
+        me.alive = pose.alive;
+        me.x = pose.x;
+        me.y = pose.y;
+        me.angle = angleToRadians(pose.angle);
+        me.score = state.score;
+        me.respawnTotal = RESPAWN_TICKS / TICK_RATE;
+        me.respawnLeft = pose.alive ? 0 : Math.max(0, (state.respawnTick - tick) / TICK_RATE);
+        me.death = pose.alive ? undefined : this.deathAt(state.respawnTick - RESPAWN_TICKS);
+
+        // The loadout: what our ship has, as predicted.
+        s.laser.owned = true;
+        s.laser.shots = state.lasers;
+        s.laser.cooldown = LASER_COOLDOWN_TICKS / TICK_RATE;
+        s.laser.left = snap ? (snap.laserReady - tick) / TICK_RATE : 0;
+        s.missile.owned = state.missile;
+        s.thrusters = state.thrusters;
+        s.bubble = state.bubble;
+
+        s.top = session.topNow().map((r) => ({ rank: r.rank, name: r.name, score: r.score, you: r.you }));
+
+        s.ships.length = 0;
+        for (const track of session.interp.values()) {
+            if (!track.drawn || !track.pose.alive) continue;
+            s.ships.push({ id: track.id, name: track.name, x: track.pose.x, y: track.pose.y, bubble: track.pose.bubble });
+        }
+
+        s.lock = undefined;
+        s.threats = [];
+        s.candidate = false;
+        if (!snap || !field || you === undefined || !pose.alive) return s;
+        if (this.index?.field !== field) this.index = makeNearIndex(field);
+
+        const lock = shownLock(snap.lock, tick);
+        if (lock) {
+            const at = this.targetAt(lock.kind, lock.id, session, field, tick);
+            if (at) {
+                const n = rocksInTheWay(this.index, tick, pose.x, pose.y, at.x, at.y, this.way, lock.kind === LockKind.Rock ? lock.id : -1);
+                s.lock = {
+                    kind: lock.kind === LockKind.Ship ? 'ship' : 'rock', id: lock.id, x: at.x, y: at.y,
+                    name: lock.kind === LockKind.Ship ? session.interp.get(lock.id)?.name ?? '' : '',
+                    progress: lock.progress, locked: lock.locked, hit: Math.round(hitChance(n) * 100),
+                };
+            }
+        }
+        for (const t of shownThreats(session.threats, tick)) {
+            const track = session.interp.get(t.id);
+            if (!track?.drawn || !track.pose.alive) continue;
+            const since = session.threats.get(t.id)?.since ?? 0;
+            s.threats.push({ id: t.id, name: track.name, x: track.pose.x, y: track.pose.y, progress: t.progress, locked: t.locked, since });
+        }
+        s.candidate = this.inCone(pose, session, tick);
+        return s;
+    }
+
+    /** Where our target is drawn: a ship at its interp pose, a rock at the predicted tick. */
+    private targetAt(kind: LockKind, id: number, session: Session, field: AsteroidField, tick: number): Point | undefined {
+        if (kind === LockKind.Ship) {
+            const track = session.interp.get(id);
+            return track?.drawn && track.pose.alive ? track.pose : undefined;
+        }
+        if (id >= field.count) return undefined;
+        asteroidAt(field, id, tick, this.p);
+        return this.p;
+    }
+
+    /** Whether anything lockable is in the cone now: a ship that isn't protected, or a special rock inside the walls. */
+    private inCone(pose: Pose, session: Session, tick: number): boolean {
+        const nose = this.nose;
+        nose.x = pose.x;
+        nose.y = pose.y;
+        nose.angle = Math.round(pose.angle) & 4095;
+        for (const track of session.interp.values()) {
+            const q = track.pose;
+            if (track.drawn && q.alive && !q.shielded && inLockRange(nose, q.x, q.y) && inArc(nose, q.x, q.y)) return true;
+        }
+        this.candidate = false;
+        this.tickNow = Math.floor(tick);
+        asteroidsNear(this.index!, tick, pose.x, pose.y, LOCK_RANGE, this.visitRock);
+        return this.candidate;
+    }
+
+    private readonly visitRock = (i: number, x: number, y: number): void => {
+        if (this.candidate || !isSpecial(i) || !insideWalls(x, y)) return;
+        if (rockTaken(this.index!.field, i, this.tickNow) || !inLockRange(this.nose, x, y) || !inArc(this.nose, x, y)) return;
+        this.candidate = true;
+    };
+    private tickNow = 0;
+
+    /** What killed us on `tick`: the server's word if it has come, else a bolt landing then, else a rock. */
+    private deathAt(tick: number): HudDeath {
+        if (this.died && Math.abs(this.died.tick - tick) <= 2) return this.died.death;
+        if (this.lastHit && Math.abs(this.lastHit.landTick - tick) <= 1) return { cause: 'bolt', killer: this.lastHit.shooter };
+        return { cause: 'rock', killer: '' };
+    }
+}

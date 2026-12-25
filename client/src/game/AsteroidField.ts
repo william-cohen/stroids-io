@@ -1,10 +1,41 @@
-import { Sprite, type Container, type Spritesheet } from 'pixi.js';
+import { Container, Sprite, Texture, type Spritesheet } from 'pixi.js';
 import { MAX_NEAR_RADIUS, asteroidsNear, isSpecial, makeNearIndex, type AsteroidField as Field } from '@stroids/shared';
 
 const TEXTURES = ['rock1.png', 'rock2.png', 'rock3.png'];
 const TAU = Math.PI * 2;
-/** Special rocks (lockable, and later they leave a drop) in a colour that stands out. Plain until #73. */
-const SPECIAL_TINT = 0x40ffc0;
+import { PALETTE } from './hud/palette';
+
+/**
+ * Special rocks (lockable, they leave a drop) are violet, a colour nothing else uses (#73): the
+ * body tinted, the same art added on top in violet so it stays bright, and a soft glow behind.
+ */
+const SPECIAL_TINT = PALETTE.violet;
+/** The glow reaches this far past the rock's edge, and is this opaque at the edge. */
+const GLOW_REACH = 22;
+const GLOW_EDGE_ALPHA = 0.7;
+
+/**
+ * One glow for every special rock: a smooth radial falloff from the rock's edge to GLOW_REACH
+ * beyond it, white (tinted when drawn). Made once, on a canvas, at twice the size it is drawn.
+ */
+let glowTexture: Texture | undefined;
+function glowFor(r: number): Texture {
+    if (glowTexture) return glowTexture;
+    const R = r + GLOW_REACH, px = Math.ceil(R * 2) * 2;
+    const c = document.createElement('canvas');
+    c.width = c.height = px;
+    const ctx = c.getContext('2d')!;
+    const grad = ctx.createRadialGradient(px / 2, px / 2, 0, px / 2, px / 2, px / 2);
+    // Flat inside the rock, then (1 - u)² out to the reach: no rings.
+    for (let i = 0; i <= 16; i++) {
+        const d = (i / 16) * R, u = Math.max(0, (d - r) / GLOW_REACH);
+        grad.addColorStop(d / R, `rgba(255,255,255,${GLOW_EDGE_ALPHA * (1 - u) * (1 - u)})`);
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, px, px);
+    glowTexture = Texture.from(c);
+    return glowTexture;
+}
 
 /** The part of a pixi-viewport the field needs. */
 interface Camera {
@@ -12,6 +43,9 @@ interface Camera {
     readonly worldScreenWidth: number;
     readonly worldScreenHeight: number;
 }
+
+/** How opaque a rock at world (x, y) of radius r is drawn (the HUD fades rocks behind its text). */
+export type RockAlpha = (x: number, y: number, r: number) => number;
 
 /**
  * Draws the asteroids you can see. They are never sent by the server: each frame this asks the
@@ -23,6 +57,11 @@ class AsteroidField {
     /** This drawing code's own index, so it never fights prediction or the server over the cells. */
     private readonly near;
     private readonly sprites: Array<Sprite | undefined>;
+    /** A special rock's glow (behind every rock) and its bright violet overlay. */
+    private readonly glows: Array<{ glow: Sprite; lit: Sprite } | undefined>;
+    private readonly glowLayer = new Container();
+    private alphaAt: RockAlpha | undefined;
+    private breathe = 1;
     /** Whether each rock was drawn last frame / is drawn this frame. */
     private shown: Uint8Array;
     private seen: Uint8Array;
@@ -32,6 +71,8 @@ class AsteroidField {
     constructor(private readonly container: Container, private readonly sheet: Spritesheet, readonly field: Field) {
         this.near = makeNearIndex(this.field);
         this.sprites = new Array(this.field.count);
+        this.glows = new Array(this.field.count);
+        this.container.addChildAt(this.glowLayer, 0);
         this.shown = new Uint8Array(this.field.count);
         this.seen = new Uint8Array(this.field.count);
     }
@@ -39,11 +80,16 @@ class AsteroidField {
     /** Remove every sprite (the world changed). */
     destroy(): void {
         for (const s of this.sprites) if (s) this.container.removeChild(s);
+        for (const g of this.glows) if (g) this.container.removeChild(g.lit);
+        this.container.removeChild(this.glowLayer);
     }
 
     /** Show the rocks on screen in `camera` as they are at `tick`. */
-    update(tick: number, camera: Camera): void {
+    update(tick: number, camera: Camera, alphaAt?: RockAlpha, nowMs = performance.now()): void {
         this.tick = tick;
+        this.alphaAt = alphaAt;
+        // The glow breathes ±12% once a second.
+        this.breathe = 0.88 + 0.12 * Math.sin((nowMs / 1000) * TAU);
         this.seen.fill(0);
         // A circle round the screen: a few extra rocks are drawn off screen, none are missed.
         const radius = Math.hypot(camera.worldScreenWidth, camera.worldScreenHeight) / 2 + 30;
@@ -51,7 +97,11 @@ class AsteroidField {
         asteroidsNear(this.near, tick, x, y, Math.min(radius, MAX_NEAR_RADIUS), this.place);
 
         for (let i = 0; i < this.field.count; i++) {
-            if (this.shown[i] && !this.seen[i]) this.sprites[i]!.visible = false;
+            if (this.shown[i] && !this.seen[i]) {
+                this.sprites[i]!.visible = false;
+                const g = this.glows[i];
+                if (g) g.glow.visible = g.lit.visible = false;
+            }
         }
         [this.shown, this.seen] = [this.seen, this.shown];
     }
@@ -63,15 +113,40 @@ class AsteroidField {
             // Size class and so art come from the index, as in the 2019 server.
             sprite = new Sprite(this.sheet.textures[TEXTURES[i % 3]]);
             sprite.anchor.set(0.5);
-            if (isSpecial(i)) sprite.tint = SPECIAL_TINT;
             this.container.addChild(sprite);
             this.sprites[i] = sprite;
+            if (isSpecial(i)) {
+                sprite.tint = SPECIAL_TINT;
+                const glow = new Sprite(glowFor(this.field.radius[i]));
+                glow.anchor.set(0.5);
+                glow.scale.set(0.5);
+                glow.tint = PALETTE.violetGlow;
+                this.glowLayer.addChild(glow);
+                const lit = new Sprite(sprite.texture);
+                lit.anchor.set(0.5);
+                lit.tint = PALETTE.violetGlow;
+                lit.blendMode = 'add';
+                lit.alpha = 0.55;
+                this.container.addChild(lit);
+                this.glows[i] = { glow, lit };
+            }
         }
         sprite.visible = true;
         sprite.x = x;
         sprite.y = y;
         // Spin is only for looks, so the client's own float math is fine here.
         sprite.rotation = (this.field.spin[i] * this.tick) % TAU;
+        const a = this.alphaAt ? this.alphaAt(x, y, this.field.radius[i]) : 1;
+        sprite.alpha = a;
+        const g = this.glows[i];
+        if (g) {
+            g.glow.visible = g.lit.visible = true;
+            g.glow.position.set(x, y);
+            g.glow.alpha = this.breathe * a;
+            g.lit.position.set(x, y);
+            g.lit.rotation = sprite.rotation;
+            g.lit.alpha = 0.55 * a;
+        }
         this.seen[i] = 1;
     };
 }
