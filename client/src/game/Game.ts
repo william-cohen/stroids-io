@@ -19,6 +19,7 @@ import AsteroidField from './AsteroidField';
 import Star from './Star';
 import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
+import { BubbleView } from './combat/Bubble';
 import { CombatView } from './combat/CombatView';
 import { checkProtocol } from '../net/protocol';
 import { makeHowto, type Howto } from '../howto/Howto';
@@ -107,6 +108,7 @@ class Game {
         let stars: Star[];
         let asteroids: AsteroidField | undefined;
         let combat: CombatView;
+        let bubbles: BubbleView;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
 
@@ -138,6 +140,7 @@ class Game {
             ownDeath = undefined;
             ui?.clearDeath();
             combat?.clear();
+            bubbles?.clear();
             for (const e of explosions) e.destroy();
             explosions.clear();
             let helloAt = 0;
@@ -278,6 +281,8 @@ class Game {
                     asteroids?.update(tick, camera);
                     if (live && session.latest) combat.draw(pose, session.latest.lock, session.threats, session.interp, session.field, tick, now);
                     else combat.clear();
+                    if (live && session.welcome) bubbles.draw(pose, session.welcome.you, session.interp, tick, session.clock.interpTick(now), now);
+                    else bubbles.clear();
                 }
             } catch (err) {
                 // One bad frame must not stop the game.
@@ -346,6 +351,7 @@ class Game {
             camera.addChild(rockLayer);
             ui = new UIOverlay(CANVAS_WIDTH, username);
             ui.insertInto(gui);
+            bubbles = new BubbleView(camera);
             combat = new CombatView(camera, gui, CANVAS_WIDTH);
             ui.setScore('-');
             ui.setLeaderText('');
@@ -387,6 +393,7 @@ class Game {
                     const { state, predictedDeaths, lifeMispredictions } = session.predictor;
                     return {
                         alive: state.alive, shielded: state.shielded, shieldLinger: state.shieldLinger, score: state.score, respawnTick: state.respawnTick, x: state.x, y: state.y,
+                        bubble: state.bubble, bubbleReadyTick: state.bubbleReadyTick,
                         predictedDeaths: [...predictedDeaths], serverDeaths: [...session.serverDeaths], lifeMispredictions,
                     };
                 },
@@ -399,6 +406,8 @@ class Game {
                     threats: [...session.threats].map(([id, t]) => ({ id, ...t })),
                     shown: combat.shown,
                 }),
+                /** Every bubble as drawn this frame: whose, what phase, how far through it. */
+                bubbles: () => bubbles.shown,
             };
         }
 
