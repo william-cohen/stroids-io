@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INPUT_THRUST, LOCK_TICKS, LockKind, TICK_MS, Threat, type Snapshot } from '@stroids/shared';
+import { INPUT_THRUST, LOCK_TICKS, LockKind, TICK_MS, Threat, VIEW_LAG_MAX, type Snapshot } from '@stroids/shared';
 import { startSim, type NetOptions, type SimClient } from './netsim';
 import { shownThreats } from '../../client/src/game/combat/lockState';
 
@@ -24,7 +24,9 @@ async function duel(net: NetOptions) {
     await sim.run(1500);
     const players = (sim.world as unknown as { players: Map<WebSocket, { id: number; ship: { angle: number; shielded: boolean } }> }).players;
     const server = (c: SimClient) => players.get(c.ws)!;
-    const combat = (sim.world as unknown as { combat: { lockOf(p: unknown): { kind: number; id: number; since: number } } }).combat;
+    const combat = (sim.world as unknown as {
+        combat: { lockOf(p: unknown): { kind: number; id: number; since: number }; history: { lagOf(p: unknown): number } };
+    }).combat;
     /** a at the middle facing +x; b `dx` along x from it. */
     const park = (dx: number) => {
         sim.place(a, 5000, 5000);
@@ -71,7 +73,9 @@ describe('the lock over a simulated network (real World, real client Sessions)',
         const shownEarly: number[] = [];
         for (let trial = 0; trial < 30; trial++) {
             park(-300); // behind: no lock
-            await sim.run(800 + trial * 7); // vary the phase against snapshots and jitter
+            // Lost once the attacker's screen shows it behind (its view lag, about 0.4 s here: #88)
+            // and the grace has run; then the victim hears. Vary the phase against snapshots and jitter.
+            await sim.run(1300 + trial * 7);
             expect(b.session.threats.size).toBe(0);
             warnedAt = lockedAt = attackerAt = shownLockedAt = 0;
             park(300);
@@ -129,5 +133,32 @@ describe('the lock over a simulated network (real World, real client Sessions)',
         await sim.run(500);
         expect(combat.lockOf(server(a)).since).toBeGreaterThan(first + 30);
         expect(b.session.threats.get(aId)!.since).toBe(combat.lockOf(server(a)).since);
+    });
+
+    it('each client reports its view lag on every input; the server follows it, and clamps a liar to VIEW_LAG_MAX', async () => {
+        const { sim, a, b, server, combat, park } = await duel({ lagMs: 200, jitterMs: 30 });
+        // b lies: 255 on every input, through the real encoder and the World's decoder.
+        Object.defineProperty(b.session, 'viewLag', { get: () => 255, set: () => {} });
+        park(300);
+        const client: number[] = [];
+        const srv: number[] = [];
+        let worst = 0;
+        const probe = setInterval(() => {
+            client.push(a.session.viewLag);
+            srv.push(combat.history.lagOf(server(a)));
+            worst = Math.max(worst, combat.history.lagOf(server(b)));
+        }, 100);
+        await sim.run(4000);
+        clearInterval(probe);
+        const mean = (xs: number[]) => xs.reduce((x, y) => x + y, 0) / xs.length;
+        const settled = (xs: number[]) => xs.slice(10);
+        console.log(`view lag at lag 200 jitter 30: client mean ${mean(settled(client)).toFixed(2)} ticks (min ${Math.min(...settled(client)).toFixed(2)}, max ${Math.max(...settled(client)).toFixed(2)}), server mean ${mean(settled(srv)).toFixed(2)}`);
+        // Two one-way trips (6 ticks), the input lead and the interp delay: about 11 ticks.
+        expect(mean(settled(client))).toBeGreaterThan(8);
+        expect(mean(settled(client))).toBeLessThan(VIEW_LAG_MAX);
+        // The server follows it within a tick (it rounds, and steers by a tick per snapshot).
+        for (const [i, l] of settled(srv).entries()) expect(Math.abs(l - settled(client)[i])).toBeLessThan(1.6);
+        expect(worst).toBe(VIEW_LAG_MAX);
+        expect(combat.history.lagOf(server(b))).toBe(VIEW_LAG_MAX);
     });
 });

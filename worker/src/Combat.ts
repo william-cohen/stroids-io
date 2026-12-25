@@ -3,12 +3,15 @@ import {
     asteroidsNear, inArc, inLockRange, insideWalls, isSpecial, noseCos,
     type LockView, type NearIndex, type ShipState,
 } from '@stroids/shared';
+import { History, MAX_TICK_MOVE, type At } from './History';
 import type { ShipGrid } from './ShipGrid';
 
 /** The part of a World player that fights. */
 export interface Fighter {
     readonly id: number;
     readonly ship: ShipState;
+    /** Ticks behind its predicted tick this player's screen draws other ships, as it last reported (#88). None for a bot. */
+    readonly viewLag?: number;
 }
 
 /** One player's lock. `target` is the ship it is on (kind Ship); `id` is its id, or the rock's index. */
@@ -44,9 +47,17 @@ export interface CombatStats {
  * protected or leaves. Out "for more than LOCK_GRACE_TICKS" is a leaky bucket (`away`),
  * not a gap: in-out-in-out can't hold a target that is out most of the time. So two targets in the arc never take turns: the first keeps it. A new
  * target starts from zero.
+ *
+ * A ship target is tested where the shooter's screen drew it (#88): its view lag back, from
+ * `history`, for arc, range and nearest-the-nose. The shooter is tested as it is now (its screen
+ * predicts it), and so are rocks (both sides compute them for the same tick). Alive, protected
+ * and gone are always now. So a dodge breaks a lock when the attacker's screen shows it.
  */
 export class Combat<P extends Fighter> {
     private readonly locks = new Map<P, Lock>();
+    /** Where every ship was over the last few ticks: `record` it every tick. */
+    readonly history = new History<P>();
+    private readonly then: At = { x: 0, y: 0 };
     readonly stats: CombatStats = { lockErrors: 0 };
     // Scratch for the queries, so `update` allocates nothing once warm.
     private readonly near: P[] = [];
@@ -59,9 +70,14 @@ export class Combat<P extends Fighter> {
     /** `index` is the World's own asteroid index (the one its tick steps with). */
     constructor(private readonly index: NearIndex) {}
 
+    /** Note where everyone is after tick `t`: every tick, before any `update` for it. */
+    record(players: Iterable<P>, t: number): void {
+        this.history.record(players, t);
+    }
+
     /**
      * Update every lock for snapshot tick `t`. `players` is everyone who can lock or be locked,
-     * and `grid` holds them as of now.
+     * and `grid` holds them as of now (`record` has seen tick `t`).
      */
     update(players: Iterable<P>, grid: ShipGrid<P>, t: number): void {
         for (const p of players) {
@@ -86,18 +102,25 @@ export class Combat<P extends Fighter> {
     private updateOne(p: P, lock: Lock, grid: ShipGrid<P>, t: number): void {
         const near = this.near;
         const s = p.ship;
+        // Steered every update, dead or alive, so it follows the client's clock without gaps.
+        const lag = this.history.steerLag(p);
         if (!s.alive || s.shielded) return clear(lock);
         if (lock.kind === LockKind.Ship && !lockable(lock.target!)) clear(lock);
 
         // Ships: keep the one we have while it is seen or in grace; else the one nearest the nose.
+        // Each where this shooter's screen drew it, `lag` ticks back: the grid holds them now, so
+        // ask it for everyone who could have been in range then.
+        const then = this.then;
         let best: P | undefined;
         let bestCos = -2;
         let heldSeen = false;
-        grid.query(s.x, s.y, LOCK_RANGE, near);
+        grid.query(s.x, s.y, LOCK_RANGE + lag * MAX_TICK_MOVE, near);
         for (const o of near) {
-            if (o === p || !lockable(o) || !inArc(s, o.ship.x, o.ship.y)) continue;
+            if (o === p || !lockable(o)) continue;
+            this.history.at(o, lag, t, then);
+            if (!inLockRange(s, then.x, then.y) || !inArc(s, then.x, then.y)) continue;
             if (o === lock.target) heldSeen = true;
-            const c = noseCos(s, o.ship.x, o.ship.y);
+            const c = noseCos(s, then.x, then.y);
             if (c > bestCos) {
                 bestCos = c;
                 best = o;
@@ -175,6 +198,7 @@ export class Combat<P extends Fighter> {
     /** A player left: drop its lock, and every lock on it (gone loses a lock at once). */
     forget(p: P): void {
         this.locks.delete(p);
+        this.history.forget(p);
         for (const lock of this.locks.values()) if (lock.target === p) clear(lock);
     }
 }

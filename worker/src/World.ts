@@ -148,6 +148,8 @@ interface Person extends Player {
     minLead: number;
     tokens: number;
     tokensAt: number;
+    /** As the last input reported it (any u8): how far behind its predicted tick it draws others. Combat clamps and smooths it. */
+    viewLag: number;
 }
 
 /** A ship flown by the server itself: `drive` returns its input for tick `t`, like a player's keys. */
@@ -456,7 +458,7 @@ export class World {
             id, name: sanitizeName(hello.name), ws, ship,
             inputs: Array.from({ length: RING }, () => ({ tick: -1, seq: 0, bits: 0 })),
             lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD, lastInputAt: this.now(), strikes: 0, strikesAt: 0, freeLeft: 0, freeStall: 0,
-            tokens: MSG_BURST, tokensAt: this.now(),
+            tokens: MSG_BURST, tokensAt: this.now(), viewLag: 0,
             visible: new Set(), seen: 0,
         };
         this.lives.spawn(player, this.tick, this.devSpawn.get(ws));
@@ -476,6 +478,7 @@ export class World {
         }
         player.lastSeq = input.seq;
         player.lastInputAt = this.now();
+        player.viewLag = input.viewLag;
         // A newer input for an earlier tick means the client's clock jumped back: the inputs it
         // queued for later ticks are from the time it abandoned, so they go (even if this one is
         // late). It sends only on change, so nothing else would replace them.
@@ -687,6 +690,7 @@ export class World {
         }
         for (const p of this.everyone) this.lives.step(p, p.lastBits, t);
         this.lives.endTick(this.everyone, t, this.trySendTo);
+        this.combat.record(this.everyone, t);
         if (t % SNAPSHOT_EVERY === 0) {
             const snapshotStarted = performance.now();
             this.sendSnapshots(t);
