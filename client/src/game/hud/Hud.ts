@@ -108,11 +108,13 @@ export class Hud {
      */
     private warnSlot(s: HudState, toScreen: (x: number, y: number) => { x: number; y: number }): number {
         const { width: w, height: h } = s;
-        const onSlot = (slot: number, margin: number): boolean => {
+        const attackers = new Set(s.threats.map((t) => t.id));
+        // Its ring (50) and the name tag under it. `hard`: the ships locking you; else the others.
+        const onSlot = (slot: number, margin: number, hard: boolean): boolean => {
             const box = warnRect(w, warnY(w, h, slot));
             return s.ships.some((sh) => {
+                if (attackers.has(sh.id) !== hard) return false;
                 const p = toScreen(sh.x, sh.y);
-                // Its ring (50) and the name tag under it.
                 return circleInRect(box, p.x, p.y, 72 + margin);
             });
         };
@@ -122,12 +124,19 @@ export class Hud {
             if (!at) return false;
             // The ring (44 closing to 30, smaller on a rock), the name over it and the two lines under it.
             const b = warnRect(w, warnY(w, h, slot)), r = (L!.locked ? 30 : 44) * (L!.kind === 'ship' ? 1 : 0.72);
-            const top = at.y - r - (L!.name ? 26 : 0), bottom = at.y + r + 22 + 34 + 10;
+            // A name with no room above goes under the words at a desktop's top edge, beside the ring on a phone (Reticle).
+            const under = !!L!.name && !isPhone(w) && at.y - r - 16 < 14;
+            const beside = !!L!.name && isPhone(w) && at.y - r - 16 < 70;
+            const top = at.y - r - (L!.name && !under && !beside ? 26 : 0), bottom = at.y + r + 22 + 34 + 10 + (under ? 26 : 0);
             return at.x + 60 + margin > b[0] && at.x - 60 - margin < b[2] && bottom + margin > b[1] && top - margin < b[3];
         };
-        const busy = (slot: number, margin: number): boolean => onSlot(slot, margin) || onReticle(slot, margin);
-        if (this.slot === 0) return busy(0, 0) && !busy(1, 0) ? 1 : 0;
-        return busy(0, 30) ? 1 : 0;
+        // What the warning must not cover (your target, a ship locking you) outranks a ship passing by:
+        // with both slots taken, it goes where only a passer-by is.
+        const hard = (slot: number, margin: number): boolean => onReticle(slot, margin) || onSlot(slot, margin, true);
+        const busy = (slot: number, margin: number): boolean => hard(slot, margin) || onSlot(slot, margin, false);
+        if (this.slot === 0) return (hard(0, 0) && !hard(1, 0)) || (busy(0, 0) && !busy(1, 0)) ? 1 : 0;
+        // Back up once the top is clear by a margin, or once only a passer-by is there and the lower one is needed.
+        return busy(0, 30) && !(hard(1, 0) && !hard(0, 30)) ? 1 : 0;
     }
 
     /** How opaque a rock at screen (x, y), radius r, should be: 40% behind the HUD's text. */

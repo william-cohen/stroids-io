@@ -123,10 +123,17 @@ export class Reticle {
             ty = hy - 30;
             ny = ty - 28;
         }
-        // No room above a target at the top edge (on a phone, under the score and the top row): its
-        // name goes under the words instead.
-        if (ny < (isPhone(w) ? 70 : 14)) ny = hy + 26;
-        if (lock.name) this.name.set(namePieces(lock.name, A), { size: 13, ax: 0.5, ls: 0.5, a: 0.9 }, tx, ny);
+        // No room above a target at the top edge: its name goes under the words instead. On a phone,
+        // under the score and the top row, beside the ring, so the stack stays short (the warning is under it).
+        let nx = tx, nax = 0.5;
+        if (isPhone(w) && ny < 70) {
+            ny = y;
+            nax = x > w / 2 ? 1 : 0;
+            // Clear of the attacker's red ring (50) too, when the target is locking us.
+            const gap = shared ? 64 : r + 16;
+            nx = x > w / 2 ? x - gap : x + gap;
+        } else if (ny < 14) ny = hy + 26;
+        if (lock.name) this.name.set(namePieces(lock.name, A), { size: 13, ax: nax, ls: 0.5, a: 0.9 }, nx, ny);
         else this.name.hide();
         if (lock.locked && armed) {
             const al = 0.7 + 0.3 * pulse(t, 1.5);
