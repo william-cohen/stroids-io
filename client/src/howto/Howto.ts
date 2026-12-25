@@ -90,8 +90,8 @@ class ShipCard {
 
     constructor({ canvas, mobile }: HowtoContext) {
         const controls = mobile
-            ? `<div class="line"><b>hold ^</b> thrust</div><div class="line"><b>hold &lt; &gt;</b> turn</div>`
-            : `<div class="line">${kbd('W')} or ${arrow('up')} thrust</div><div class="line">${kbd('A')}${kbd('D')} or ${arrow('left')}${arrow('right')} turn</div>`;
+            ? `<div class="line"><b>hold ^</b> thrust</div><div class="line"><b>hold &lt; &gt;</b> turn</div><div class="line"><b>FIRE</b> once locked</div>`
+            : `<div class="line">${kbd('W')} or ${arrow('up')} thrust</div><div class="line">${kbd('A')}${kbd('D')} or ${arrow('left')}${arrow('right')} turn</div><div class="line">${kbd('Q')} fire once locked</div>`;
         this.el.className = 'howto-b';
         this.el.setAttribute('role', 'note');
         this.el.style.fontFamily = `"${FONT}", monospace`;

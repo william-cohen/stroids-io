@@ -1,6 +1,7 @@
 import {
-    LOCK_TICKS, NO_INPUT_LEAD, SNAPSHOT_EVERY, TICK_MS, Threat, makeField, makeNearIndex,
-    type AsteroidField, type Died, type Enter, type InputBits, type Leader, type Leave, type Snapshot, type Welcome,
+    EffectKind, LOCK_TICKS, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, Threat, breakRock, makeField, makeNearIndex,
+    type AsteroidField, type Died, type EffectAt, type Enter, type InputBits, type Leader, type Leave, type RockBreak, type Shot,
+    type Snapshot, type Welcome,
 } from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
 import { ServerClock } from './ServerClock';
@@ -75,6 +76,10 @@ export class Session {
      * snapshot carries it (a ship within lock range is always in view).
      */
     readonly threats = new Map<number, { since: number; locked: boolean }>();
+    /** Shots heard of and not yet taken by the drawing (`takeShots`), oldest first. */
+    private readonly shots: Shot[] = [];
+    /** Rock breaks heard of and not yet taken by the drawing (`takeBreaks`), oldest first. */
+    private readonly breaks: RockBreak[] = [];
 
     /** `asteroidCount` is for tests (an empty sky); it must match the server's. */
     constructor(send: (seq: number, tick: number, bits: InputBits) => void, private readonly asteroidCount?: number) {
@@ -103,6 +108,52 @@ export class Session {
         this.leaderNames.delete(l.id);
         this.leaderNames.set(l.id, l.name);
         if (this.leaderNames.size > 4) this.leaderNames.delete(this.leaderNames.keys().next().value!);
+    }
+
+    /**
+     * A bolt was fired. One that strikes us lands on our ship on its landTick: prediction steps it
+     * there, as the server will. The drawing takes every shot (`takeShots`).
+     */
+    onShot(shot: Shot): void {
+        if (!this.welcome) return;
+        if (shot.result === ShotResult.Ship && shot.struck === this.welcome.you) {
+            this.predictor.addEffect(shot.landTick, { kind: EffectKind.Bolt, value: shot.shooter });
+        }
+        this.shots.push(shot);
+        if (this.shots.length > 64) this.shots.shift();
+    }
+
+    /**
+     * Rocks break on the ticks given. Into the field at once (prediction and drawing both read it), and
+     * if we already predicted past one of those ticks, prediction steps from there again.
+     */
+    onRockBroken(list: RockBreak[]): void {
+        if (!this.welcome || !this.field) return;
+        let earliest = Infinity;
+        for (const b of list) {
+            if (b.index >= this.field.count) continue;
+            breakRock(this.field, b.index, b.tick);
+            earliest = Math.min(earliest, b.tick);
+            this.breaks.push(b);
+        }
+        if (this.breaks.length > 256) this.breaks.splice(0, this.breaks.length - 256);
+        if (earliest !== Infinity) this.predictor.heard(earliest);
+    }
+
+    /** Something lands on our own ship on `e.tick` (a kill's points, an upgrade). */
+    onEffect(e: EffectAt): void {
+        if (!this.welcome) return;
+        this.predictor.addEffect(e.tick, { kind: e.kind, value: e.value });
+    }
+
+    /** Hand every shot heard of since the last call to `visit`, oldest first. */
+    takeShots(visit: (s: Shot) => void): void {
+        for (const s of this.shots.splice(0)) visit(s);
+    }
+
+    /** Hand every rock break heard of since the last call to `visit`, oldest first. */
+    takeBreaks(visit: (b: RockBreak) => void): void {
+        for (const b of this.breaks.splice(0)) visit(b);
     }
 
     /** A ship died. Ours is predicted already; another's waits until it is drawn at that tick. */

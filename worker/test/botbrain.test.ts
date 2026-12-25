@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ANGLE_UNITS, ASTEROID_SEED, SHIP_RADIUS, angleDelta, asteroidAt, createShip, makeField, makeNearIndex, stepShip, wrapAngle,
+    ANGLE_UNITS, ASTEROID_SEED, INPUT_FIRE_LASER, SHIP_RADIUS, angleDelta, asteroidAt, createShip, makeField, makeNearIndex, stepShip, wrapAngle,
     type InputBits, type Point,
 } from '@stroids/shared';
 import { Bots, type BotHost, type BotShip } from '../src/bots';
@@ -8,7 +8,7 @@ import { Bots, type BotHost, type BotShip } from '../src/bots';
 interface H extends BotShip { name: string; drive: (t: number) => InputBits }
 
 /** A host with no World: ships fly under `stepShip` only, so a brain can be watched on its own. */
-function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; people?: BotShip[] } = {}) {
+function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; canFire?: (b: H, t: number) => boolean; people?: BotShip[] } = {}) {
     const index = makeNearIndex(makeField(ASTEROID_SEED, opts.rocks ?? 0));
     const ships: H[] = [];
     const people = opts.people ?? [{ id: 1, ship: createShip(5000, 5000) }];
@@ -27,6 +27,7 @@ function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; 
         respawn: () => {},
         has: () => true,
         lockedBy: opts.lockedBy,
+        canFire: opts.canFire,
     };
     return {
         h, ships, people, index,
@@ -41,6 +42,40 @@ function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; 
 }
 
 describe('a bot brain on its own', () => {
+    it('fires once it can, after a wait of its own: not on the lock\'s first tick, and not before its reaction time (#76)', () => {
+        // Each bot "gets a lock" at tick 100 and "fires" (the laser goes to cooldown) when it presses: then
+        // it can't again until 100 ticks later.
+        const readyAt = new Map<H, number>();
+        const waits: number[] = [];
+        const w = host({ canFire: (b, t) => t >= (readyAt.get(b) ?? 100) });
+        const bots = new Bots<H>(w.h, 5, 32);
+        bots.sync(1);
+        const from = new Map<H, number>();
+        w.run(1, 900, (t) => {
+            for (const b of w.ships) {
+                if (!w.h.canFire!(b, t)) {
+                    expect(b.drive(t) & INPUT_FIRE_LASER).toBe(0);
+                    continue;
+                }
+                if (!from.has(b)) from.set(b, t);
+                if (b.drive(t) & INPUT_FIRE_LASER) {
+                    const wait = t - from.get(b)!;
+                    const tp = bots.temperOf(b)!;
+                    expect(wait).toBeGreaterThanOrEqual(tp.react);
+                    expect(wait).toBeLessThanOrEqual(tp.react + tp.react * 2 * (1.2 - tp.aggression));
+                    waits.push(wait);
+                    readyAt.set(b, t + 100);
+                    from.delete(b);
+                }
+            }
+        });
+        expect(waits.length).toBeGreaterThan(32 * 5);
+        waits.sort((a, b) => a - b);
+        // About 0.2 s at the quickest, and a spread: they don't all fire on the same beat.
+        expect(waits[0]).toBeGreaterThanOrEqual(6);
+        expect(new Set(waits).size).toBeGreaterThan(10);
+    });
+
     it('flies like a person: only InputBits, never its own position', () => {
         const w = host();
         const bots = new Bots<H>(w.h, 7, 4);

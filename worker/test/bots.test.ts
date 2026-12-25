@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    ASTEROID_SEED, INPUT_THRUST, MsgType, RESPAWN_TICKS, asteroidsNear, encodeInput, killShip,
+    ASTEROID_SEED, INPUT_THRUST, LifeEvent, MsgType, RESPAWN_TICKS, asteroidsNear, encodeInput, killShip,
     decodeEnter, decodeSnapshot, decodeWelcome, encodeHello, messageType,
 } from '@stroids/shared';
 import { BOT_NAMES, BOT_TARGET, COMPANY_RANGE, PLACE_MIN, botsWanted } from '../src/bots';
@@ -10,6 +10,7 @@ interface Internals {
     players: Map<WebSocket, { id: number; ship: { x: number; y: number; alive: boolean; score: number } }>;
     bots: Set<{ id: number; name: string; drive: (t: number) => number; lastBits: number; ship: { x: number; y: number; vx: number; vy: number; alive: boolean; angle: number; shielded: boolean } }>;
     everyone: Set<{ id: number }>;
+    lives: { step(p: { id: number }, bits: number, t: number, effects?: unknown): number };
     brains: { stats: Record<string, number>; recs: Array<{ mode: string; until: number; target?: unknown }> };
     stopLoop(): void;
     tick: number;
@@ -224,13 +225,22 @@ describe('the bots in a World', () => {
         expect(first.length).toBe(16);
     });
 
-    it('behaves: over 4 worlds of 4 minutes they live a minute or more, sometimes die to rocks, and a person standing still sees one within 30 s', async () => {
+    it('behaves: over 4 worlds of 4 minutes rocks give them a minute or more, they sometimes die to rocks and to each other\'s bolts, and a person standing still sees one within 30 s', async () => {
         const lives: number[] = [];
         let firstViews = 0;
         let deaths = 0;
+        let bolted = 0;
         for (const seed of [11, 22, 33, 44]) {
             vi.useRealTimers();
             const s = await setup({}, seed);
+            // Which ships a bolt killed (#76): those deaths are not the rocks'.
+            const shot = new Set<number>();
+            const step = s.w.lives.step.bind(s.w.lives);
+            s.w.lives.step = (p, bits, t, effects) => {
+                const e = step(p, bits, t, effects);
+                if (e === LifeEvent.Killed) shot.add(p.id);
+                return e;
+            };
             const a = s.join();
             const me = a.ship()!;
             const born = new Map<number, number>();
@@ -241,7 +251,11 @@ describe('the bots in a World', () => {
                 me.alive = true; me.x = 5000; me.y = 5000; // a ghost that stays put
                 for (const b of s.w.bots) {
                     if (was.get(b.id) === undefined) born.set(b.id, t);
-                    if (was.get(b.id) && !b.ship.alive) { lives.push((t - born.get(b.id)!) / 30); deaths++; }
+                    if (was.get(b.id) && !b.ship.alive) {
+                        lives.push((t - born.get(b.id)!) / 30);
+                        if (shot.delete(b.id)) bolted++;
+                        else deaths++;
+                    }
                     if (was.get(b.id) === false && b.ship.alive) born.set(b.id, t);
                     was.set(b.id, b.ship.alive);
                     if (t <= 30 * 30 && b.ship.alive && Math.hypot(b.ship.x - 5000, b.ship.y - 5000) < 1000) seen = true;
@@ -250,9 +264,12 @@ describe('the bots in a World', () => {
             for (const b of s.w.bots) if (b.ship.alive) lives.push((30 * 240 - born.get(b.id)!) / 30);
             if (seen) firstViews++;
         }
-        lives.sort((x, y) => x - y);
-        expect(lives[Math.floor(lives.length / 2)]).toBeGreaterThanOrEqual(60);
+        // Bolts end most lives now (#76), so a median of lives no longer says how they fly among rocks. The time
+        // flown per rock death does: 90 s is a median of a minute at a steady rate (60 / ln 2). It was 231 s here.
+        const lived = lives.reduce((a, l) => a + l, 0);
+        expect(lived / deaths).toBeGreaterThanOrEqual(90);
         expect(deaths).toBeGreaterThan(0); // they are not perfect
+        expect(bolted).toBeGreaterThan(0); // and they fight
         expect(firstViews).toBeGreaterThanOrEqual(3);
     });
 

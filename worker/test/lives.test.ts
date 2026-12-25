@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, MsgType, RESPAWN_TICKS, asteroidAt, createShip, decodeDied, decodeLeader, messageType,
+    ASTEROID_SEED, DeathCause, MsgType, RESPAWN_TICKS, asteroidAt, createShip, decodeDied, decodeLeader, messageType,
     shipHitsAsteroid, type Point, type ShipState,
 } from '@stroids/shared';
 import { Lives } from '../src/lives';
@@ -52,7 +52,7 @@ describe('Lives (the server side of death)', () => {
         const died = sent.filter((m) => messageType(m.msg) === MsgType.Died);
         expect(died.map((m) => m.to).sort()).toEqual([1, 2]);
         const d = decodeDied(died[0].msg)!;
-        expect(d).toEqual({ id: 1, tick: died[0].tick, x: a.ship.x, y: a.ship.y });
+        expect(d).toEqual({ id: 1, tick: died[0].tick, x: a.ship.x, y: a.ship.y, killer: 0, cause: DeathCause.Rock });
         expect(a.ship).toMatchObject({ alive: false, score: 0, respawnTick: d.tick + RESPAWN_TICKS });
         expect(b.ship.score).toBe(Math.floor((230 - 100) / 3));
         // Back after exactly 3 s, somewhere clear.

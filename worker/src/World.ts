@@ -9,7 +9,13 @@ import {
     TICK_RATE,
     VIEW_LEAVE_MARGIN,
     VIEW_RADIUS,
+    EffectKind,
+    LockKind,
+    LifeEvent,
+    Upgrade,
+    applyUpgrade,
     createShip,
+    killingHit,
     decodeHello,
     decodeInput,
     encodeEnter,
@@ -127,6 +133,8 @@ interface Player {
     visible: Set<Player>;
     /** Marks the players found near this client in the current pass; see sendSnapshots. */
     seen: number;
+    /** Dev only (`?loadout=`): the upgrades this ship gets at every spawn. */
+    loadout?: Upgrade[];
 }
 
 /** A player on a socket: it sends inputs, is rate limited and idles out, and gets snapshots. */
@@ -257,6 +265,8 @@ export class World {
     private combat!: Combat<Player>;
     /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
     private readonly devSpawn = new Map<WebSocket, { x: number; y: number }>();
+    /** Dev-only loadouts asked for in the upgrade URL, until Hello. */
+    private readonly devLoadout = new Map<WebSocket, Upgrade[]>();
     private readonly stats: Omit<WorldStats, 'players' | 'bots' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats | keyof CombatStats> = {
         loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, kicked: 0,
         snapshotsSent: 0, snapshotBytes: 0, othersSent: 0, enters: 0, leaves: 0,
@@ -327,6 +337,8 @@ export class World {
         }
         const spawn = devSpawnFrom(this.env, request.url);
         if (spawn) this.devSpawn.set(server, spawn);
+        const loadout = devLoadoutFrom(this.env, request.url);
+        if (loadout) this.devLoadout.set(server, loadout);
         return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -461,11 +473,17 @@ export class World {
         };
         this.lives.spawn(player, this.tick, this.devSpawn.get(ws));
         this.devSpawn.delete(ws);
+        player.loadout = this.devLoadout.get(ws);
+        this.devLoadout.delete(ws);
+        for (const u of player.loadout ?? []) applyUpgrade(player.ship, u);
         this.players.set(ws, player);
         this.everyone.add(player);
         this.brains.sync(this.players.size);
         ws.send(encodeWelcome({ you: id, tick: this.tick, epochMs: this.epochMs, seed: this.seed }));
         ws.send(this.lives.leaderMessage());
+        // Before any snapshot: the rocks gone now or about to go, so the first prediction meets the same field.
+        const broken = this.combat.brokenMessage(this.tick);
+        if (broken) ws.send(broken);
     }
 
     private onInput(player: Person | undefined, message: ArrayBuffer): void {
@@ -513,6 +531,7 @@ export class World {
 
     private leave(ws: WebSocket): void {
         this.devSpawn.delete(ws);
+        this.devLoadout.delete(ws);
         const p = this.players.get(ws);
         if (p) this.removeShip(p);
         this.players.delete(ws);
@@ -558,6 +577,7 @@ export class World {
             respawn: (bot, t, at) => this.lives.respawn(bot, t, at),
             has: (ship) => this.everyone.has(ship as Player),
             lockedBy: (bot) => this.combat.lockerOf(bot),
+            canFire: (bot, t) => this.combat.locked(bot, t) && this.combat.lockOf(bot).kind === LockKind.Ship && t >= this.combat.laserReady(bot),
         };
     }
 
@@ -646,8 +666,10 @@ export class World {
             this.noteStall(target);
         }
         if (target - this.tick > MAX_CATCH_UP) {
+            const from = this.tick;
             this.tick = target - MAX_CATCH_UP;
             this.lives.skipped(this.everyone);
+            this.combat.skipped(from, this.tick);
         }
         while (this.tick < target) {
             // The tick advances even if its step throws, so one bad tick can't wedge the loop.
@@ -666,6 +688,8 @@ export class World {
         const started = performance.now();
         const bytesBefore = this.bytesSent;
         this.stats.ticksRun++;
+        const { combat } = this;
+        combat.land(t);
         for (const p of this.players.values()) {
             const slot = p.inputs[t & RING_MASK];
             if (slot.tick === t) {
@@ -685,7 +709,17 @@ export class World {
                 console.error('bot drive failed', b.id, err);
             }
         }
-        for (const p of this.everyone) this.lives.step(p, p.lastBits, t);
+        for (const p of this.everyone) {
+            const effects = combat.effectsOf(p);
+            const e = this.lives.step(p, p.lastBits, t, effects);
+            if (e === LifeEvent.Killed) combat.killed(killingHit(effects)!.value, t, this.everyone, this.trySendTo);
+            if ((e === LifeEvent.Died || e === LifeEvent.Killed) && p.loadout) {
+                // Dev only: the loadout again at the respawn, telegraphed like any upgrade.
+                for (const u of p.loadout) combat.telegraph(p, p.ship.respawnTick, { kind: EffectKind.Upgrade, value: u }, this.trySendTo);
+            }
+        }
+        // Fire after everyone has flown this tick: a bolt is decided from where things are now.
+        combat.fire(this.everyone, t, this.trySendTo);
         this.lives.endTick(this.everyone, t, this.trySendTo);
         if (t % SNAPSHOT_EVERY === 0) {
             const snapshotStarted = performance.now();
@@ -750,7 +784,7 @@ export class World {
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
                     leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore,
-                    lock: this.combat.lockOf(p), you: p.ship,
+                    lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p), you: p.ship,
                 },
                 others,
                 this.snapshotBuf,
@@ -782,6 +816,27 @@ export class World {
  */
 export function devSpawnFrom(env: Env, url: string): { x: number; y: number } | undefined {
     return env.ENV === 'development' ? parseSpawn(new URL(url).searchParams.get('spawn')) : undefined;
+}
+
+/**
+ * The loadout a `/ws?loadout=lasers:3,bubble:1` upgrade asks for, honoured only when ENV is
+ * "development", like `?spawn=`: upgrades the ship gets at every spawn, for tests and videos. Keys
+ * are lasers, thrusters, bubble and missile, each with a count; anything else is ignored.
+ */
+export function devLoadoutFrom(env: Env, url: string): Upgrade[] | undefined {
+    if (env.ENV !== 'development') return undefined;
+    const q = new URL(url).searchParams.get('loadout');
+    if (!q) return undefined;
+    const kinds: Record<string, Upgrade> = { lasers: Upgrade.Laser, thrusters: Upgrade.Thrusters, bubble: Upgrade.Bubble, missile: Upgrade.Missile };
+    const out: Upgrade[] = [];
+    for (const part of q.split(',')) {
+        const [key, n] = part.split(':');
+        const kind = kinds[key];
+        // lasers:3 means three in all, and a ship starts with one.
+        const count = Math.min(3, Math.max(0, Math.floor(Number(n ?? 1)) || 0)) - (kind === Upgrade.Laser ? 1 : 0);
+        if (kind) for (let i = 0; i < count; i++) out.push(kind);
+    }
+    return out.length ? out : undefined;
 }
 
 /** `x,y` inside the walls, or undefined. */

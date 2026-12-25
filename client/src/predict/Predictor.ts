@@ -1,6 +1,6 @@
 import {
-    INPUT_THRUST, LifeEvent, TICK_RATE, angleDelta, copyShip, createShip, sameShip, stepPlayer, stepShip,
-    type InputBits, type NearIndex, type ShipState, type Snapshot,
+    INPUT_THRUST, LifeEvent, NO_EFFECTS, TICK_RATE, angleDelta, copyShip, createShip, sameLoadout, sameShip, stepPlayer, stepShip,
+    type Effect, type InputBits, type NearIndex, type ShipState, type Snapshot,
 } from '@stroids/shared';
 
 /** Ticks of history kept: covers a round trip of up to about 4 s. */
@@ -51,6 +51,10 @@ function keep(list: number[], tick: number): void {
     if (list.length > DEATHS_KEPT) list.shift();
 }
 
+function isDeath(e: LifeEvent): boolean {
+    return e === LifeEvent.Died || e === LifeEvent.Killed;
+}
+
 /**
  * Client-side prediction for the local ship.
  *
@@ -64,6 +68,11 @@ function keep(list: number[], tick: number): void {
  * deterministic), then, if they differ, restarts from the server's state and replays
  * its own inputs for the ticks after T. Ticks follow the server's rule exactly: each tick
  * applies its own input, so a later step at tick T meets the world as it is at T.
+ *
+ * Effects (#76: a bolt landing on us, a kill's points, an upgrade) are inputs to the step like
+ * the keys: the server announces each before its tick, `addEffect` keeps it by tick, and every
+ * step and replay of that tick applies it. News of a tick already stepped (an effect, or a rock
+ * breaking under a ship we flew there: `heard`) replays from that tick at once.
  *
  * A correction never pops the ship: the jump goes into a render offset that decays over
  * about 100 ms. Drawing interpolates between the last stepped tick and one speculative
@@ -125,6 +134,15 @@ export class Predictor {
     deathsHeld = false;
     /** Ticks a step (first-time or replayed) would have killed our ship, had deaths not been held; for tests. */
     readonly heldDeaths: number[] = [];
+    /**
+     * Ticks of deaths found late: by a replay for news (an effect, a broken rock) that came after we
+     * had stepped its tick. Shown late, not missed; for tests.
+     */
+    readonly lateDeaths: number[] = [];
+    /** Replays for late news (`addEffect`, `heard` of a tick already stepped), for the overlay and tests. */
+    lateReplays = 0;
+    /** Effects heard of for our own ship, by the tick they land on. */
+    private readonly effects = new Map<number, Effect[]>();
     /** Set by `step` when it held a death back. */
     private held = false;
     /**
@@ -161,8 +179,44 @@ export class Predictor {
         return this.tick >= 0;
     }
 
-    /** Start (or restart) from the server's state. Inputs already sent are kept. */
+    /**
+     * An effect lands on our ship on `tick`. Kept by tick for every step and replay of it; if we have
+     * stepped that tick already (the news came late), replay from it now.
+     */
+    addEffect(tick: number, e: Effect): void {
+        let list = this.effects.get(tick);
+        if (!list) this.effects.set(tick, (list = []));
+        list.push(e);
+        this.heard(tick);
+    }
+
+    /**
+     * Something that changes how tick `tick` steps (an effect, a rock broken) is now known: if we have
+     * already stepped it, step it and the ticks after again, from the frame before it. That frame is
+     * the state after `tick - 1`, which the news doesn't touch. Beyond our history, the next snapshot
+     * corrects it.
+     */
+    heard(tick: number): void {
+        if (!this.started || tick > this.tick) return;
+        const before = this.frame(tick - 1);
+        if (!before) return;
+        this.lateReplays++;
+        this.replayAfter(tick - 1, before.state, true);
+    }
+
+    /** The effects heard of for `tick`. */
+    effectsAt(tick: number): readonly Effect[] {
+        return this.effects.get(tick) ?? NO_EFFECTS;
+    }
+
+    /** Forget effects too old to be stepped again (older than our history before `tick`). */
+    private pruneEffects(tick: number): void {
+        for (const t of this.effects.keys()) if (t <= tick - RING) this.effects.delete(t);
+    }
+
+    /** Start (or restart) from the server's state. Inputs already sent are kept, and effects heard of. */
     reset(snap: Snapshot): void {
+        this.pruneEffects(snap.tick);
         copyShip(snap.you, this.state);
         this.tick = snap.tick;
         const f = this.frame(snap.tick);
@@ -186,7 +240,7 @@ export class Predictor {
             }
             const use = this.decide(t, bits, t === target);
             this.held = false;
-            if (this.step(this.state, use, t) === LifeEvent.Died) keep(this.predictedDeaths, t);
+            if (isDeath(this.step(this.state, use, t))) keep(this.predictedDeaths, t);
             else if (this.held) keep(this.heldDeaths, t);
             this.sentTick = Math.max(this.sentTick, t);
             this.record(t, this.seq, use);
@@ -306,23 +360,35 @@ export class Predictor {
         const s = snap.you;
         this.lastError = Math.hypot(p.x - s.x, p.y - s.y);
         this.lastAngleError = Math.abs(angleDelta(p.angle, s.angle));
+        this.pruneEffects(snap.tick);
         const same = sameShip(p, s);
         const unhold = !this.deathsHeld && this.heldTick > snap.tick;
         if (same && !rebitted && !unhold) return;
         if (!same) {
-            if (p.alive !== s.alive || p.respawnTick !== s.respawnTick || p.score !== s.score || p.grace !== s.grace || p.shielded !== s.shielded || p.shieldLinger !== s.shieldLinger) this.lifeMispredictions++;
+            if (p.alive !== s.alive || p.respawnTick !== s.respawnTick || p.score !== s.score || p.grace !== s.grace || p.shielded !== s.shielded || p.shieldLinger !== s.shieldLinger || !sameLoadout(p, s)) this.lifeMispredictions++;
             this.corrections++;
         }
-        const old = copyShip(this.state, this.before);
         copyShip(s, p);
-        const replay = copyShip(s, this.scratch);
         if (!this.deathsHeld) this.heldTick = -1;
-        for (let t = snap.tick + 1; t <= this.tick; t++) {
+        this.replayAfter(snap.tick, s, false);
+    }
+
+    /**
+     * Step the recorded frames after `tick` again, starting from `start` (the state after `tick`),
+     * and hide the jump from the old prediction in the render offset. `late`: this replay is for news
+     * that came late (`heard`), so a death it finds is recorded as late.
+     */
+    private replayAfter(tick: number, start: ShipState, late: boolean): void {
+        const old = copyShip(this.state, this.before);
+        const replay = copyShip(start, this.scratch);
+        for (let t = tick + 1; t <= this.tick; t++) {
             const f = this.frame(t)!;
+            const wasAlive = f.state.alive;
             this.held = false;
-            this.step(replay, f.bits, t);
+            const e = this.step(replay, f.bits, t);
             // A death this replay held back is shown late, once the hold ends: count it as held, not missed.
             if (this.held && !this.heldDeaths.includes(t)) keep(this.heldDeaths, t);
+            if (late && isDeath(e) && wasAlive) keep(this.lateDeaths, t);
             copyShip(replay, f.state);
         }
         copyShip(replay, this.state);
@@ -346,15 +412,17 @@ export class Predictor {
             return LifeEvent.None;
         }
         const { index, id } = this.life;
-        if (!this.deathsHeld) return stepPlayer(s, bits, t, index, id);
+        const effects = this.effects.get(t) ?? NO_EFFECTS;
+        if (!this.deathsHeld) return stepPlayer(s, bits, t, index, id, effects);
         copyShip(s, this.unheld);
-        const e = stepPlayer(s, bits, t, index, id);
+        const e = stepPlayer(s, bits, t, index, id, effects);
+        // Only a rock's death is held. A hit (Killed) is the server's own word, so it stands.
         if (e !== LifeEvent.Died) return e;
         copyShip(this.unheld, s);
         this.held = true;
         this.heldTick = Math.max(this.heldTick, t);
         s.grace = true;
-        return stepPlayer(s, bits, t, index, id);
+        return stepPlayer(s, bits, t, index, id, effects);
     }
 
     /**

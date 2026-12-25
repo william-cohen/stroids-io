@@ -1,6 +1,6 @@
 import {
-    LifeEvent, encodeDied, encodeLeader, makeField, makeNearIndex, spawnShip, stepPlayer,
-    type InputBits, type NearIndex, type ShipState,
+    DeathCause, EffectKind, LifeEvent, NO_EFFECTS, encodeDied, encodeLeader, killingHit, makeField, makeNearIndex, spawnShip, stepPlayer,
+    type Effect, type InputBits, type NearIndex, type ShipState,
 } from '@stroids/shared';
 
 /** The part of a World player that lives and dies. */
@@ -36,7 +36,8 @@ export class Lives<P extends Mortal> {
     /** The player with the highest score, or undefined while every score is 0. */
     leader: P | undefined;
     readonly stats: LivesStats = { deaths: 0, respawns: 0, leaderChanges: 0, graceGiven: 0, lifeErrors: 0 };
-    private readonly died: P[] = [];
+    /** This tick's deaths: who, and what killed them (a shooter's id, 0 for a rock). */
+    private readonly died: Array<{ p: P; killer: number; cause: DeathCause }> = [];
 
     constructor(seed: number, asteroidCount?: number) {
         this.index = makeNearIndex(makeField(seed, asteroidCount));
@@ -65,16 +66,24 @@ export class Lives<P extends Mortal> {
         this.stats.respawns++;
     }
 
-    /** Step `p` through tick `t` under `bits`. */
-    step(p: P, bits: InputBits, t: number): void {
+    /**
+     * Step `p` through tick `t` under `bits`, with the effects landing on it this tick. Returns
+     * what happened to its life; a Killed ship's killer is `killingHit(effects)`.
+     */
+    step(p: P, bits: InputBits, t: number, effects: readonly Effect[] = NO_EFFECTS): LifeEvent {
         try {
-            const e = stepPlayer(p.ship, bits, t, this.index, p.id);
-            if (e === LifeEvent.Died) this.died.push(p);
-            else if (e === LifeEvent.Respawned) this.respawned(p);
+            const e = stepPlayer(p.ship, bits, t, this.index, p.id, effects);
+            if (e === LifeEvent.Died) this.died.push({ p, killer: 0, cause: DeathCause.Rock });
+            else if (e === LifeEvent.Killed) {
+                const hit = killingHit(effects)!;
+                this.died.push({ p, killer: hit.value, cause: hit.kind === EffectKind.Pierce ? DeathCause.Missile : DeathCause.Bolt });
+            } else if (e === LifeEvent.Respawned) this.respawned(p);
+            return e;
         } catch (err) {
             // Only a non-finite ship can throw here; don't let it stop the other players' step.
             this.stats.lifeErrors++;
             console.error('life step failed', p.id, err);
+            return LifeEvent.None;
         }
     }
 
@@ -100,9 +109,9 @@ export class Lives<P extends Mortal> {
             if (p === this.leader) keep = true;
         }
         if (this.died.length) {
-            for (const d of this.died) {
+            for (const { p: d, killer, cause } of this.died) {
                 this.stats.deaths++;
-                const msg = encodeDied({ id: d.id, tick: t, x: d.ship.x, y: d.ship.y });
+                const msg = encodeDied({ id: d.id, tick: t, x: d.ship.x, y: d.ship.y, killer, cause });
                 for (const p of players.values()) if (p === d || p.visible.has(d)) send(p, msg);
             }
             this.died.length = 0;
@@ -125,7 +134,7 @@ export class Lives<P extends Mortal> {
      */
     forget(p: P): void {
         if (this.leader === p) this.leader = undefined;
-        const i = this.died.indexOf(p);
+        const i = this.died.findIndex((d) => d.p === p);
         if (i >= 0) this.died.splice(i, 1);
     }
 
