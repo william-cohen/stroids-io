@@ -122,6 +122,8 @@ export class Threats {
             // Clear of the corner block and the top 3.
             if (e.x < 360 && e.y > h - 200) e.y = h - 210;
             if (e.x > w - 330 && e.y < 130) e.y = 140;
+            // And below the warning: there always is one while someone locks you.
+            if (Math.abs(e.x - w / 2) < 360) e.y = Math.max(e.y, warnY(w, h) + 76);
         }
         const sz = k.locked ? 24 : 18;
         const tri = xf([sz, 0, -sz * 0.7, -sz * 0.85, -sz * 0.7, sz * 0.85], 0, 0);
@@ -133,9 +135,9 @@ export class Threats {
             m.ptrArc.draw(`${p}`, (gg) => arc(gg, 0, 0, sz + 8, -Math.PI / 2, -Math.PI / 2 + TAU * Math.max(0.02, p), 3, col, 1)).position.set(e.x, e.y);
         } else m.ptrArc.hide();
         const cs = Math.cos(e.a), side = Math.abs(cs) > 0.5;
-        if (phone && side) {
-            // A phone is too narrow for the name beside the arrow (it would run over your own ship):
-            // under it, flush with the screen's edge.
+        if (side) {
+            // Under the arrow, flush with the screen's edge: beside it, the name would run over your
+            // own ship on a phone, and over your own pointer's hit chance when you lock them back.
             m.name.set(namePieces(k.name, col), { size: 13, ax: cs > 0 ? 1 : 0, ls: 0.5, st: 4, maxW: w / 2 - 70 }, cs > 0 ? w - 8 : 8, e.y + sz + 14);
         } else {
             m.name.set(namePieces(k.name, col), { size: 13, ax: side ? (cs > 0 ? 1 : 0) : 0.5, ls: 0.5, st: 4 },

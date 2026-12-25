@@ -1,7 +1,7 @@
 import type { Container } from 'pixi.js';
 import type { HudLock } from './HudState';
 import { Label, Line, Shape, TAU, arc, boxS, clamp, dashRing, disc, easeOut, lerp, ln, namePieces, poly, polyF, pulse, ring, sat, xf } from './draw';
-import { edgePoint, isPhone, PHONE_TOP } from './layout';
+import { KEY, M, PHONE_TOP, edgePoint, isPhone, warnY } from './layout';
 import { PALETTE } from './palette';
 
 const A = PALETTE.green;
@@ -107,11 +107,16 @@ export class Reticle {
             g.rotation = (t * 1.6) % TAU;
         }
 
-        const tx = clamp(x, 64, w - 64);
-        if (lock.name) this.name.set(namePieces(lock.name, A), { size: 13, ax: 0.5, ls: 0.5, a: 0.9 }, tx, y - (shared ? 70 : r + 16));
+        const tx = clamp(x, 64, w - 64), top = y - (shared ? 70 : r + 16);
+        // Kept on screen: a target near the bottom still shows its chance. On a desktop, when the
+        // words below would land on the corner block's rows, they and the name stack above instead.
+        let ty = Math.min(y + (shared ? 50 : r) + 22, isPhone(w) ? h - 190 : h - 46), ny = top;
+        if (!isPhone(w) && tx < 440 + 60 && ty + 44 > h - M - KEY - 104) {
+            ty = top - 36;
+            ny = ty - 30;
+        }
+        if (lock.name) this.name.set(namePieces(lock.name, A), { size: 13, ax: 0.5, ls: 0.5, a: 0.9 }, tx, ny);
         else this.name.hide();
-        // Kept on screen: a target near the bottom still shows its chance.
-        const ty = Math.min(y + (shared ? 50 : r) + 22, isPhone(w) ? h - 190 : h - 46);
         if (lock.locked && armed) {
             const al = 0.7 + 0.3 * pulse(t, 1.5);
             const g = this.fire.draw('box', (gg) => boxS(gg, -52, -12, 104, 24, 2, A, 1));
@@ -128,6 +133,8 @@ export class Reticle {
     /** The arrow at the screen's edge for a target off screen, with its fill and the hit chance. */
     private drawEdge(lock: HudLock, at: { x: number; y: number }, w: number, h: number, bottom: number, inset: number): void {
         const e = edgePoint(w, h, at.x, at.y, inset, bottom + inset - 34, isPhone(w) ? PHONE_TOP + inset - 34 : inset);
+        // Below the warning on a desktop, as the attackers' pointers are.
+        if (!isPhone(w) && Math.abs(e.x - w / 2) < 360) e.y = Math.max(e.y, warnY(w, h) + 76 + inset - 34);
         const col = lock.locked ? A : PALETTE.white, sz = 11;
         const tri = xf([sz, 0, -sz * 0.7, -sz * 0.85, -sz * 0.7, sz * 0.85], 0, 0);
         const g = this.edgeArrow.draw(lock.locked ? 1 : 0, (gg) => {
@@ -138,7 +145,9 @@ export class Reticle {
         g.rotation = e.a;
         const p = Math.round(lock.progress * 60) / 60;
         this.edgeArc.draw(`${p}|${col}`, (gg) => arc(gg, 0, 0, sz + 8, -Math.PI / 2, -Math.PI / 2 + TAU * p, 3, col, 1)).position.set(e.x, e.y);
-        const tx = e.x - Math.cos(e.a) * 34, ty = e.y - Math.sin(e.a) * 34;
+        // The hit chance inward of the arrow; on a phone's side edge above it, clear of your own ring.
+        const phoneSide = isPhone(w) && Math.abs(Math.cos(e.a)) > 0.5;
+        const tx = phoneSide ? e.x : e.x - Math.cos(e.a) * 34, ty = phoneSide ? e.y - 30 : e.y - Math.sin(e.a) * 34;
         this.edgeText.set(`${lock.hit}%`, { size: 17, fill: col, ls: 1, st: 3 }, clamp(tx, 28, w - 28), clamp(ty, 40, h - bottom - 6));
     }
 

@@ -113,6 +113,11 @@ const PRESETS: Record<string, Scene> = {
         ships: [vega, lyra], rocks: ROCKS,
         state: (s) => { s.me.angle = toward(vega.x, vega.y) + 0.9; s.laser.shots = 2; lock(s, vega, 1.5, 52); s.lock!.inCone = false; },
     },
+    /** Your target low on the left, behind the corner block: its words go above it. */
+    lowleft: {
+        ships: [{ ...vega, x: -470, y: 230 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = toward(-470, 230); lock(s, { ...vega, x: -470, y: 230 }, 0.7, 80); s.laser.left = 2; },
+    },
     /** Shot down by a ship we have no name for (it left, or we never saw it). */
     nameless: { ships: [], rocks: ROCKS, state: (s) => { s.me.alive = false; s.me.respawnLeft = 2.2; s.me.death = { cause: 'bolt', killer: '' }; } },
     /** Hit a rock. */
