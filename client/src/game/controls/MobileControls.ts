@@ -1,11 +1,11 @@
 import { Container, Graphics, Rectangle } from 'pixi.js';
-import Controls from './Controls';
+import Controls, { type ControlKey } from './Controls';
 import { phoneButtons, type ButtonRect } from '../hud/layout';
 import { PALETTE } from '../hud/palette';
 
 type Button = 'laser' | 'missile' | 'left' | 'right' | 'thrust';
-/** What each button holds. The missile's key comes with #79. */
-const KEY: Partial<Record<Button, 'fire' | 'left' | 'right' | 'thrust'>> = { laser: 'fire', left: 'left', right: 'right', thrust: 'thrust' };
+/** What each button holds. */
+const KEY: Record<Button, ControlKey> = { laser: 'fire', missile: 'missile', left: 'left', right: 'right', thrust: 'thrust' };
 
 /**
  * The phone's buttons (#73): LASER and MISSILE above `<` `>` and `^`, outline only over a 55%
@@ -26,7 +26,9 @@ class MobileControls extends Controls {
                 if (pad.down === down) return;
                 pad.down = down;
                 const key = KEY[b];
-                if (key) this.set(key, down);
+                // The weapons tap-hold as a key does (Controls.press): a quick tap still reaches the server.
+                if (key === 'fire' || key === 'missile') this.press(key, down);
+                else this.set(key, down);
                 this.paint(b);
             };
             g.on('pointerdown', () => press(true));

@@ -95,7 +95,9 @@ class ShipCard {
         const line = (keys: string, what: string) => `<div class="line"><span class="keys">${keys}</span>${what}</div>`;
         const controls = mobile
             ? line(kbd('^'), 'hold to thrust') + line(kbd('&lt;') + kbd('&gt;'), 'hold to turn') + line(kbd('LASER'), 'once locked')
-            : line(kbd('W') + arrow('up'), 'thrust') + line(kbd('A') + kbd('D'), 'turn') + line(kbd('Q'), 'fire once locked');
+                + line(kbd('MISSILE'), 'if you have one: it homes')
+            : line(kbd('W') + arrow('up'), 'thrust') + line(kbd('A') + kbd('D'), 'turn') + line(kbd('Q'), 'fire once locked')
+                + line(kbd('E'), 'missile, if you have one: it homes');
         this.el.className = 'howto-b';
         this.el.setAttribute('role', 'note');
         this.el.style.fontFamily = `"${FONT}", monospace`;

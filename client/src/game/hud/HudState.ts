@@ -22,7 +22,7 @@ export interface HudState {
 
     me: HudMe;
     laser: HudWeapon;
-    /** #79 fills `leftS` from the snapshot's missileReady; `owned` is ShipState.missile. */
+    /** `left` from the snapshot's missileReady (Session.missileHud, #79); `owned` is ShipState.missile. */
     missile: HudWeapon;
     /** Thrust upgrades, 0 to MAX_THRUSTERS (ShipState.thrusters, #77). */
     thrusters: number;

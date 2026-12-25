@@ -152,7 +152,10 @@ export class Corner {
 
     draw(s: HudState): void {
         const { width: w, height: h, me } = s;
-        const armed = !!s.lock?.locked;
+        // Armed: a press would fire now. As the server rules (#84, #92): a complete lock on a target seen in
+        // the cone at the last snapshot tick; the missile only at a ship.
+        const armed = !!s.lock?.locked && s.lock.inCone;
+        const missileArmed = armed && s.lock!.kind === 'ship';
         const lag = s.pingMs >= 120 ? `LAG ${Math.round(s.pingMs)} ms` : '';
         if (!isPhone(w)) {
             const yT = h - M - KEY, yE = yT - 32, yQ = yE - 32;
@@ -163,7 +166,7 @@ export class Corner {
             this.lag.set(lag, { size: 13, fill: P.white, ls: 1 }, M + 150, yQ - 38);
             this.score.set(fmt(me.score), { size: 28, fill: P.text }, M - 1, yQ - 36, 0.92);
             this.laser.drawRow(s.laser, armed, M, yQ, s.nowMs);
-            this.missile.drawRow(s.missile, armed, M, yE, s.nowMs);
+            this.missile.drawRow(s.missile, missileArmed, M, yE, s.nowMs);
             const th = s.thrusters;
             this.thr.draw(`d|${th}|${yT}`, (g) => {
                 glyph(g, 'thrusters', M + KEY / 2, yT + KEY / 2, 0.85, th ? P.green : P.faint, th ? 1 : 0.7);
@@ -197,7 +200,7 @@ export class Corner {
         if (me.alive) {
             const B = phoneButtons(w, h);
             this.laser.drawButton(s.laser, armed, B.laser, s.nowMs);
-            this.missile.drawButton(s.missile, armed, B.missile, s.nowMs);
+            this.missile.drawButton(s.missile, missileArmed, B.missile, s.nowMs);
         } else {
             this.laser.hide();
             this.missile.hide();
