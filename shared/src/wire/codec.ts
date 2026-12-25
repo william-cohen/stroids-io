@@ -17,7 +17,7 @@
  *   Leave     [0]=6  [1] u16 id                                      3 bytes, a ship left it
  *   Died      [0]=7  [1] u16 id  [3] u32 tick  [7] f32 x  [11] f32 y  [15] u16 killer  [17] u8 cause   18 bytes
  *   Leader    [0]=8  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    who leads now (id 0: nobody)
- *   Shot      [0]=9  [1] u16 shooter  [3] u8 aimKind  [5] u16 aimId  [6] u8 result  [7] u16 struck
+ *   Shot      [0]=9  [1] u16 shooter  [3] u8 aimKind  [4] u16 aimId  [6] u8 result  [7] u16 struck
  *                    [9] u32 fireTick  [13] u32 landTick                                          17 bytes
  *   RockBroken [0]=10 [1] u16 count  [3] count x (u16 index, u32 tick)
  *   Effect    [0]=11 [1] u32 tick  [5] u8 kind  [6] u16 value                                     8 bytes
@@ -44,7 +44,8 @@
  *
  * Died is sent on the tick a ship dies, to that ship's player and to everyone who has it in
  * view: `tick` is the tick of the hit and (x, y) where it happened. `cause` is DeathCause (a rock,
- * a bolt, a missile) and `killer` the shooter's id (0 for a rock, or a shooter who has left).
+ * a bolt, a missile) and `killer` the shooter's id (0 for a rock). A bolt lands after its shooter
+ * leaves, so `killer` may name a ship no longer in the world.
  *
  * Shot is one laser bolt (#76), decided on fireTick and landing on landTick (fireTick +
  * TELEGRAPH_TICKS), sent at once to the shooter, the ship aimed at, and everyone who has either in
@@ -133,7 +134,7 @@ export interface Enter { id: number; name: string }
 export interface Leave { id: number }
 export interface Died {
     id: number; tick: number; x: number; y: number;
-    /** The shooter's id; 0 for a rock (or when left out). */
+    /** The shooter's id, even one that has since left; 0 for a rock (or when left out). */
     killer?: number;
     /** DeathCause; Rock when left out. */
     cause?: DeathCause;
