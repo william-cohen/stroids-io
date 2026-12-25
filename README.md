@@ -131,9 +131,11 @@ workerd (a golden-hash test checks this).
 
 Binary WebSocket frames on same-origin `/ws`, defined (with byte layouts) in
 [`shared/src/wire/codec.ts`](shared/src/wire/codec.ts). The client sends `Hello{name}` and
-`Input{seq, tick, bits}`; the server sends `Welcome{you, tick, epochMs, seed}` and
-`Snapshot{tick, ackSeq, inputLead, you, others}`. Decoders reject anything malformed, and the
-server caps message size and rate per socket. In development Vite proxies `/ws` to `wrangler dev`.
+`Input{seq, tick, bits}`; the server sends `Welcome{protocol, you, tick, epochMs, seed}` and
+`Snapshot{tick, ackSeq, inputLead, lock, you, others}` (your lock, and for each other ship whether
+it is locking you). Decoders reject anything malformed, and the server caps message size and rate
+per socket. `PROTOCOL_VERSION` goes up with every change to the wire: a tab left open across a
+deploy meets a new one in the Welcome and reloads (at most once a minute). In development Vite proxies `/ws` to `wrangler dev`.
 
 ## Status
 
