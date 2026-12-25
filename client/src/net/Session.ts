@@ -1,7 +1,7 @@
 import {
-    EffectKind, LOCK_TICKS, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, Threat, breakRock, makeField, makeNearIndex,
-    type AsteroidField, type Died, type EffectAt, type Enter, type InputBits, type Leader, type Leave, type RockBreak, type Shot,
-    type Snapshot, type Welcome,
+    EffectKind, LOCK_TICKS, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, TOP_ROWS, Threat, breakRock, makeField, makeNearIndex,
+    type AsteroidField, type Died, type EffectAt, type Enter, type InputBits, type Leave, type RockBreak, type Shot,
+    type Snapshot, type Top, type Welcome,
 } from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
 import { ServerClock } from './ServerClock';
@@ -9,6 +9,8 @@ import { Predictor, type Pose } from '../predict/Predictor';
 
 /** Further behind than this (a background tab) and prediction restarts from the server. */
 const MAX_CATCH_UP_TICKS = 30;
+/** Names kept from Top messages: the last four sets of three. */
+const TOP_NAMES_KEPT = 12;
 /**
  * No snapshot for this long (they come every 67 ms, so 3 or 4 missing) and the server
  * or the line is stalled: predicted deaths are held (see Predictor.deathsHeld) until a
@@ -59,13 +61,13 @@ export class Session {
     maxAngleError = 0;
     /** The world's asteroid field, from Welcome's seed (the same one every client builds). */
     field: AsteroidField | undefined;
-    /** Who leads, by the server's last Leader message (id 0: nobody). */
-    leader: Leader = { id: 0, name: '' };
+    /** Our own name, for our row in `topNow` when we are outside the top 3 (the server's Top never names us then). */
+    ownName = '';
     /**
-     * Names from the last few Leader messages, by id. A Leader message arrives just before the
-     * snapshot that names its leader, so for a moment the latest snapshot still names the one before.
+     * Names from the last few Top messages, by id, oldest first. A Top message arrives just before
+     * the snapshot that names its ships, so for a moment the latest snapshot still names the set before.
      */
-    private readonly leaderNames = new Map<number, string>();
+    private readonly topNames = new Map<number, string>();
     /** Ticks the server says our own ship died on, from Died: what tests check predictions against. */
     readonly serverDeaths: number[] = [];
     /** Other ships' deaths not yet reached by the interp tick, oldest first. */
@@ -102,12 +104,13 @@ export class Session {
         this.interp.leave(l.id);
     }
 
-    onLeader(l: Leader): void {
+    onTop(t: Top): void {
         if (!this.welcome) return;
-        this.leader = l;
-        this.leaderNames.delete(l.id);
-        this.leaderNames.set(l.id, l.name);
-        if (this.leaderNames.size > 4) this.leaderNames.delete(this.leaderNames.keys().next().value!);
+        for (const e of t.entries) {
+            this.topNames.delete(e.id);
+            this.topNames.set(e.id, e.name);
+        }
+        while (this.topNames.size > TOP_NAMES_KEPT) this.topNames.delete(this.topNames.keys().next().value!);
     }
 
     /**
@@ -183,16 +186,27 @@ export class Session {
         }
     }
 
-    /** The leader's name, id and score as the HUD should show them, or undefined while nobody leads. */
-    leaderNow(): { id: number; name: string; score: number } | undefined {
+    /**
+     * The top rows as the HUD should show them, best first, then our own row when we rank below the
+     * top 3. Our own score is predicted, not the server's older count (0 once we're predicted dead).
+     * A row whose name we haven't heard is left out: a snapshot never gets ahead of its Top, but
+     * it may lag behind it.
+     */
+    topNow(): { rank: number; id: number; name: string; score: number; you: boolean }[] {
         const snap = this.latest;
-        if (!snap || snap.leaderId === 0) return undefined;
+        const rows: { rank: number; id: number; name: string; score: number; you: boolean }[] = [];
+        if (!snap) return rows;
         const you = this.welcome?.you;
-        // Our own score is predicted, so if we lead show that rather than the server's older count.
-        // (0 once we're predicted dead, rather than the server's last count from before.)
-        const score = snap.leaderId === you ? this.predictor.state.score : snap.leaderScore;
-        const name = this.leaderNames.get(snap.leaderId) ?? '';
-        return { id: snap.leaderId, name, score };
+        snap.top.forEach((r, i) => {
+            const name = this.topNames.get(r.id);
+            if (name === undefined) return;
+            const isYou = r.id === you;
+            rows.push({ rank: i + 1, id: r.id, name, score: isYou ? this.predictor.state.score : r.score, you: isYou });
+        });
+        if (snap.yourRank > TOP_ROWS && you !== undefined) {
+            rows.push({ rank: snap.yourRank, id: you, name: this.ownName, score: this.predictor.state.score, you: true });
+        }
+        return rows;
     }
 
     onSnapshot(snap: Snapshot, nowMs: number): void {

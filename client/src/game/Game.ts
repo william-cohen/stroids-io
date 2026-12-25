@@ -5,14 +5,13 @@ import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
     ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
-    decodeDied, decodeEffect, decodeEnter, decodeRockBroken, decodeShot, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeEffect, decodeEnter, decodeRockBroken, decodeShot, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
 
 import KeyboardControls from './controls/KeyboardControls';
 import MobileControls from './controls/MobileControls';
 import Controls from './controls/Controls';
-import UIOverlay from './UIOverlay';
 import Player from './Player';
 import Enemy from './Enemy';
 import AsteroidField from './AsteroidField';
@@ -20,9 +19,9 @@ import Star from './Star';
 import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
 import { BubbleView } from './combat/Bubble';
-import { CombatView } from './combat/CombatView';
 import { BoltView, type Scene } from './combat/BoltView';
-import { LaserHud } from './combat/LaserHud';
+import { Hud } from './hud/Hud';
+import { HudFeed } from './HudFeed';
 import { checkProtocol } from '../net/protocol';
 import { makeHowto, type Howto } from '../howto/Howto';
 import { Backoff } from '../net/Backoff';
@@ -32,8 +31,9 @@ import type { Pose } from '../predict/Predictor';
 import type { Track } from '../interp/Interpolator';
 
 const IS_MOBILE: boolean = isMobile();
-const CANVAS_WIDTH: number = 0.95 * window.innerWidth;
-const CANVAS_HEIGHT: number = 0.95 * window.innerHeight;
+/** The canvas fills this much of the window, and follows it when it resizes. */
+const canvasSize = () => ({ width: Math.round(0.95 * window.innerWidth), height: Math.round(0.95 * window.innerHeight) });
+const { width: CANVAS_WIDTH, height: CANVAS_HEIGHT } = canvasSize();
 const QUERY = new URLSearchParams(location.search);
 const LAG = lagFromQuery(location.search);
 /** No snapshot for this long and the socket is presumed dead: reconnect. */
@@ -96,14 +96,14 @@ class Game {
         const debug = QUERY.has('debug') ? new DebugOverlay() : undefined;
 
         let player: Player;
-        let ui: UIOverlay;
+        let hud: Hud;
+        const feed = new HudFeed(CANVAS_WIDTH, CANVAS_HEIGHT, IS_MOBILE, username);
+        let mobile: MobileControls | undefined;
         let controls: Controls;
         let stars: Star[];
         let asteroids: AsteroidField | undefined;
-        let combat: CombatView;
         let bubbles: BubbleView;
         let bolts: BoltView;
-        let laserHud: LaserHud;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
 
@@ -131,13 +131,12 @@ class Game {
             lastSnapshotAt = performance.now(); // the watchdog also covers a Welcome that never comes
             clearEnemies();
             session = new Session((seq, tick, bits) => c.send(encodeInput(seq, tick, bits)));
+            session.ownName = username;
             wasAlive = undefined;
             ownDeath = undefined;
-            ui?.clearDeath();
-            combat?.clear();
+            feed.clear();
             bubbles?.clear();
             bolts?.clear();
-            laserHud?.clear();
             for (const e of explosions) e.destroy();
             explosions.clear();
             let helloAt = 0;
@@ -172,10 +171,13 @@ class Game {
                     if (leave) session.onLeave(leave);
                 } else if (type === MsgType.Died) {
                     const died = decodeDied(data);
-                    if (died) session.onDied(died);
-                } else if (type === MsgType.Leader) {
-                    const leader = decodeLeader(data);
-                    if (leader) session.onLeader(leader);
+                    if (died) {
+                        session.onDied(died);
+                        feed.onDied(died, session);
+                    }
+                } else if (type === MsgType.Top) {
+                    const top = decodeTop(data);
+                    if (top) session.onTop(top);
                 } else if (type === MsgType.Shot) {
                     const shot = decodeShot(data);
                     if (shot) session.onShot(shot);
@@ -233,16 +235,12 @@ class Game {
         /** Our death and respawn as predicted, and other ships' deaths once they are drawn at that tick. */
         function drawLife(now: number): void {
             const state = session.predictor.state;
-            if (wasAlive === undefined) {
-                // A new session (say, a reconnect while dead): show where we are, but don't replay the explosion.
-                if (!pose.alive) ui.notifyOfDeath();
-            } else if (wasAlive && !pose.alive) {
+            // A new session (say, a reconnect while dead) shows where we are, but doesn't replay the explosion.
+            if (wasAlive && !pose.alive) {
                 const boom = new Explosion(camera, pose.x, pose.y, 0);
                 explosions.add(boom);
                 ownDeath = { boom, respawnTick: state.respawnTick };
-                ui.notifyOfDeath();
-            } else if (!wasAlive && pose.alive) {
-                ui.clearDeath();
+            } else if (wasAlive === false && pose.alive) {
                 // Alive again before the respawn tick: the server says we never died. Take the explosion back.
                 if (ownDeath && state.respawnTick < ownDeath.respawnTick && explosions.delete(ownDeath.boom)) ownDeath.boom.destroy();
                 ownDeath = undefined;
@@ -253,21 +251,38 @@ class Game {
             });
         }
 
-        /** Bolts, rock breaks and the laser's line, once the session has a field. */
+        /** Bolts and rock breaks, once the session has a field. */
         function drawLaser(tick: number, now: number, dt: number): void {
             const field = session.field;
             const you = session.welcome?.you;
             if (!live || !field || you === undefined || !session.latest) {
                 bolts.clear();
-                laserHud.clear();
                 return;
             }
             const scene: Scene = { you, own: pose, tick, interpTick: session.clock.interpTick(now), interp: session.interp, field };
-            session.takeShots((s) => bolts.addShot(s, scene));
+            session.takeShots((s) => {
+                feed.onShot(s, session);
+                bolts.addShot(s, scene);
+            });
             session.takeBreaks((b) => bolts.addBreak(b, scene));
             bolts.update(dt, scene);
-            const lock = session.latest.lock;
-            laserHud.draw(pose, lock, session.latest.laserReady, combat.targetAt(lock.kind, lock.id, session.interp, field, tick), field, tick);
+        }
+
+        /** A rock behind the HUD's text is drawn fainter (the camera turns world into screen px). */
+        const rockAlpha = (x: number, y: number, r: number): number => {
+            const k = camera.scale.x, { width, height } = feed.state;
+            return hud.rockAlpha((x - camera.center.x) * k + width / 2, (y - camera.center.y) * k + height / 2, r * k, width, height);
+        };
+
+        /** The HUD, from this frame's state. Between sessions it shows the corner block only. */
+        function drawHud(tick: number, now: number): void {
+            const state = live && session?.latest ? feed.update(session, pose, camera, tick, now, session.clock.rttMs) : feed.state;
+            if (!(live && session?.latest)) {
+                state.nowMs = now;
+                state.me.alive = false;
+            }
+            hud.draw(state);
+            mobile?.setVisible(state.me.alive);
         }
 
         function frame(): void {
@@ -292,12 +307,11 @@ class Game {
                     if (live) drawEnemies();
                     // Rocks at the predicted tick: the same moment the local ship is drawn at.
                     const tick = session.clock.currentTick();
-                    asteroids?.update(tick, camera);
-                    if (live && session.latest) combat.draw(pose, session.latest.lock, session.threats, session.interp, session.field, tick, now);
-                    else combat.clear();
+                    asteroids?.update(tick, camera, rockAlpha, now);
                     if (live && session.welcome) bubbles.draw(pose, session.welcome.you, session.interp, tick, session.clock.interpTick(now), now);
                     else bubbles.clear();
                     drawLaser(tick, now, dt);
+                    drawHud(tick, now);
                 }
             } catch (err) {
                 // One bad frame must not stop the game.
@@ -353,28 +367,29 @@ class Game {
             stats.resyncs = clock.resyncs;
             if (now - shownAt > 250) {
                 shownAt = now;
-                ui.setPing(Math.round(clock.rttMs));
-                ui.setScore(predictor.state.score);
-                const leader = session.leaderNow();
-                ui.setLeaderText(leader ? `Leader: ${leader.name} (${leader.score})` : '');
                 debug?.show(stats);
             }
+        }
+
+        /** The window changed size: the canvas, both cameras, the touch buttons and the HUD follow. */
+        function resize(): void {
+            const { width, height } = canvasSize();
+            app.renderer.resize(width, height);
+            camera.resize(width, height, GAME_SIZE, GAME_SIZE);
+            gui.resize(width, height, GAME_SIZE, GAME_SIZE);
+            feed.resize(width, height);
+            mobile?.layout(width, height);
         }
 
         function setup(): void {
             camera.addChild(graphics);
             camera.addChild(rockLayer);
-            ui = new UIOverlay(CANVAS_WIDTH, username);
-            ui.insertInto(gui);
             bubbles = new BubbleView(camera);
-            combat = new CombatView(camera, gui, CANVAS_WIDTH);
             bolts = new BoltView(camera);
-            laserHud = new LaserHud(gui, 16, CANVAS_HEIGHT - (IS_MOBILE ? 200 : 16));
-            ui.setScore('-');
-            ui.setLeaderText('');
+            bolts.onLanded = (shot, absorbed) => feed.onLanded(shot, absorbed, performance.now());
 
             if (IS_MOBILE) {
-                const mobile = new MobileControls(CANVAS_WIDTH, CANVAS_HEIGHT);
+                mobile = new MobileControls(CANVAS_WIDTH, CANVAS_HEIGHT);
                 mobile.insertInto(gui);
                 controls = mobile;
             } else {
@@ -383,6 +398,9 @@ class Game {
 
             player = new Player(sheet);
             player.insertInto(camera);
+            // The cone goes under the rocks (over the stars); the rest over everything, touch buttons included.
+            hud = new Hud(camera, camera.getChildIndex(rockLayer), gui);
+            window.addEventListener('resize', resize);
             howto = makeHowto({ canvas: app.canvas, mobile: IS_MOBILE });
 
             Star.setMaxBounds(GAME_SIZE, GAME_SIZE);
@@ -414,16 +432,17 @@ class Game {
                         predictedDeaths: [...predictedDeaths], serverDeaths: [...session.serverDeaths], lifeMispredictions,
                     };
                 },
-                leader: () => session.leaderNow(),
-                hud: () => ui.texts(),
+                top: () => session.topNow(),
+                /** What the HUD shows, and the state it was drawn from. */
+                hud: () => ({ ...hud.shown(), state: feed.state }),
                 explosions: () => explosions.size,
+                /** Bolts and rock breaks drawn so far, and what the HUD says of the lock (status, hit chance). */
+                bolts: () => ({ ...bolts.shown, laser: hud.shown().lock }),
                 /** Our lock and who is locking us, as the server last said and as drawn this frame. */
-                /** Bolts and rock breaks drawn so far, and the laser's line. */
-                bolts: () => ({ ...bolts.shown, laser: laserHud.shown }),
                 lock: () => ({
                     server: session.latest?.lock,
                     threats: [...session.threats].map(([id, t]) => ({ id, ...t })),
-                    shown: combat.shown,
+                    shown: hud.shown().lock,
                 }),
                 /** Every bubble as drawn this frame: whose, what phase, how far through it. */
                 bubbles: () => bubbles.shown,
