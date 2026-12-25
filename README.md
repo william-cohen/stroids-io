@@ -125,6 +125,14 @@ workerd (a golden-hash test checks this).
   hides the jump in a render offset that fades over about 100 ms.
 - **Asteroids** are a pure function of the world's seed and the tick, so they are never sent.
   The client draws them at its predicted tick, the same moment its ship is in.
+- **Drops** (#77). A special rock a laser breaks, or a ship a weapon kills, leaves one drop (a laser, thrusters,
+  points, a shield or a missile). The server rolls it when the shot is decided and tells everyone before the drop
+  *opens* (a rock's opens when it breaks, a kill's 15 ticks after the kill), so every client has it before its own
+  prediction reaches that tick. From then on, each tick, an open drop goes to the live ship within 60 units (the nearest,
+  then the lower id): positions are the server's ticks, which are the ticks every client stepped its ship at, so
+  who gets there first doesn't depend on lag. A claim is told to everyone (`DropTaken`) and lands on the claimer 15 ticks
+  later as an `Effect`, like a laser's hit, so thrusters (which change flight) stay predicted. You see yourself on a
+  drop about a round trip before you hear who got it: the price of that fairness, with no optimistic pickup.
 - **The Durable Object sleeps when empty.** The tick loop runs only while someone is connected.
 
 ## Protocol
