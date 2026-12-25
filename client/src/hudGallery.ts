@@ -44,7 +44,7 @@ const top = (you: number) => [{ rank: 1, name: '[bot] Vega', score: 2310, you: f
 const toward = (x: number, y: number) => Math.atan2(y, x);
 
 const lock = (s: HudState, sh: HudShip, p: number, hit: number) => {
-    s.lock = { kind: 'ship', id: sh.id, x: sh.x, y: sh.y, name: sh.name, progress: Math.min(1, p), locked: p >= 1, hit };
+    s.lock = { kind: 'ship', id: sh.id, x: sh.x, y: sh.y, name: sh.name, progress: Math.min(1, p), locked: p >= 1, inCone: true, hit };
 };
 
 const PRESETS: Record<string, Scene> = {
@@ -83,7 +83,7 @@ const PRESETS: Record<string, Scene> = {
         ships: [{ id: 6, name: 'Captain_Hammerfl', x: 820, y: 30, bubble: false, angle: Math.PI }], rocks: ROCKS,
         state: (s) => {
             s.me.angle = 0.02; s.candidate = true;
-            s.lock = { kind: 'ship', id: 6, x: 820, y: 30, name: 'Captain_Hammerfl', progress: 1, locked: true, hit: 52 };
+            s.lock = { kind: 'ship', id: 6, x: 820, y: 30, name: 'Captain_Hammerfl', progress: 1, locked: true, inCone: true, hit: 52 };
             s.threats = [{ id: 6, name: 'Captain_Hammerfl', x: 820, y: 30, progress: 1, locked: true, since: 100 }, { id: 7, name: '[bot] Quill', x: -200, y: -900, progress: 0.4, locked: false, since: 160 }];
         },
     },
@@ -108,6 +108,13 @@ const PRESETS: Record<string, Scene> = {
         ships: [orion], rocks: ROCKS,
         state: (s, t) => { s.me.alive = false; s.me.respawnLeft = Math.max(0, 3 - t); s.me.death = { cause: 'bolt', killer: '[bot] Orion' }; s.top = top(0).filter((r) => !r.you); },
     },
+    /** Locked with the laser ready, but the target has slipped out of the cone (the lock's grace): LOCKED, no FIRE. */
+    grace: {
+        ships: [vega, lyra], rocks: ROCKS,
+        state: (s) => { s.me.angle = toward(vega.x, vega.y) + 0.9; s.laser.shots = 2; lock(s, vega, 1.5, 52); s.lock!.inCone = false; },
+    },
+    /** Shot down by a ship we have no name for (it left, or we never saw it). */
+    nameless: { ships: [], rocks: ROCKS, state: (s) => { s.me.alive = false; s.me.respawnLeft = 2.2; s.me.death = { cause: 'bolt', killer: '' }; } },
     /** Hit a rock. */
     rock: { ships: [], rocks: ROCKS, state: (s) => { s.me.alive = false; s.me.respawnLeft = 2.2; s.me.death = { cause: 'rock', killer: '' }; } },
     /** Long names, lag, your own row outside the three. */

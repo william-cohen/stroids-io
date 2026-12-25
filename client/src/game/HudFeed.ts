@@ -27,6 +27,8 @@ export class HudFeed {
     private died: { tick: number; death: HudDeath } | undefined;
     private nose = { x: 0, y: 0, angle: 0 };
     private candidate = false;
+    /** Names of ships seen this session, so a killer who has since left still has one. */
+    private readonly names = new Map<number, string>();
 
     constructor(width: number, height: number, touch: boolean, name: string) {
         this.state = emptyHud(width, height, touch, name);
@@ -56,7 +58,7 @@ export class HudFeed {
     onShot(shot: Shot, session: Session): void {
         const you = session.welcome?.you;
         if (shot.result === ShotResult.Ship && shot.struck === you) {
-            this.lastHit = { shooter: session.interp.get(shot.shooter)?.name ?? '', landTick: shot.landTick };
+            this.lastHit = { shooter: this.nameOf(shot.shooter, session), landTick: shot.landTick };
         }
     }
 
@@ -72,7 +74,8 @@ export class HudFeed {
     onDied(d: Died, session: Session): void {
         if (d.id !== session.welcome?.you) return;
         const cause = d.cause === DeathCause.Bolt ? 'bolt' : d.cause === DeathCause.Missile ? 'missile' : 'rock';
-        const killer = d.killer ? session.interp.get(d.killer)?.name ?? this.lastHit?.shooter ?? '' : '';
+        // A killer who left, or whom we never saw, has no name: the death screen then says only what hit us.
+        const killer = d.killer ? this.nameOf(d.killer, session) || this.lastHit?.shooter || '' : '';
         this.died = { tick: d.tick, death: { cause, killer } };
     }
 
@@ -114,6 +117,10 @@ export class HudFeed {
         for (const track of session.interp.values()) {
             if (!track.drawn || !track.pose.alive) continue;
             s.ships.push({ id: track.id, name: track.name, x: track.pose.x, y: track.pose.y, bubble: track.pose.bubble });
+            if (track.name && this.names.get(track.id) !== track.name) {
+                if (this.names.size >= 512) this.names.clear();
+                this.names.set(track.id, track.name);
+            }
         }
 
         s.lock = undefined;
@@ -130,7 +137,7 @@ export class HudFeed {
                 s.lock = {
                     kind: lock.kind === LockKind.Ship ? 'ship' : 'rock', id: lock.id, x: at.x, y: at.y,
                     name: lock.kind === LockKind.Ship ? session.interp.get(lock.id)?.name ?? '' : '',
-                    progress: lock.progress, locked: lock.locked, hit: Math.round(hitChance(n) * 100),
+                    progress: lock.progress, locked: lock.locked, inCone: this.covers(pose, at), hit: Math.round(hitChance(n) * 100),
                 };
             }
         }
@@ -155,12 +162,29 @@ export class HudFeed {
         return this.p;
     }
 
-    /** Whether anything lockable is in the cone now: a ship that isn't protected, or a special rock inside the walls. */
-    private inCone(pose: Pose, session: Session, tick: number): boolean {
+    /** A ship's name: from its track, or from when we last saw it; '' if we never had one. */
+    private nameOf(id: number, session: Session): string {
+        return session.interp.get(id)?.name || this.names.get(id) || '';
+    }
+
+    /** Whether (x, y) is in our cone now, by the server's rule. */
+    private covers(pose: Pose, at: Point): boolean {
+        const nose = this.aim(pose);
+        return inLockRange(nose, at.x, at.y) && inArc(nose, at.x, at.y);
+    }
+
+    /** Our nose as the server's lock rule takes it: position and a whole binary angle. */
+    private aim(pose: Pose): { x: number; y: number; angle: number } {
         const nose = this.nose;
         nose.x = pose.x;
         nose.y = pose.y;
         nose.angle = Math.round(pose.angle) & 4095;
+        return nose;
+    }
+
+    /** Whether anything lockable is in the cone now: a ship that isn't protected, or a special rock inside the walls. */
+    private inCone(pose: Pose, session: Session, tick: number): boolean {
+        const nose = this.aim(pose);
         for (const track of session.interp.values()) {
             const q = track.pose;
             if (track.drawn && q.alive && !q.shielded && inLockRange(nose, q.x, q.y) && inArc(nose, q.x, q.y)) return true;

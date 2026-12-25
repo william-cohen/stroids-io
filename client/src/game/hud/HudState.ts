@@ -95,7 +95,16 @@ export interface HudLock {
     /** 0 to 1 over the 2 s. */
     progress: number;
     locked: boolean;
-    /** The chance the server will roll for a bolt fired now, in whole percent (hitChance × 100). */
+    /**
+     * The target is in the cone now. A lock outlives a short trip out of the cone (its grace), but
+     * the laser only fires at a target inside it, so FIRE shows only while this holds.
+     */
+    inCone: boolean;
+    /**
+     * The chance the server will roll for a bolt fired now, in whole percent (hitChance × 100).
+     * Worked out on our timelines (our ship and the rocks predicted, the target interpolated), so it
+     * is the server's number 97 to 99% of the time: the rocks in the way can differ by a few ticks.
+     */
     hit: number;
 }
 

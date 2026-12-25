@@ -47,8 +47,8 @@ export class Reticle {
     }
 
     /**
-     * `at` is the target's screen position (undefined: no lock), `armed` the laser being ready
-     * too, `shared` the target also locking you (its own ring sits outside ours).
+     * `at` is the target's screen position (undefined: no lock), `armed` the laser ready and the
+     * target in the cone (only then does a shot go), `shared` the target also locking you (its own ring sits outside ours).
      */
     draw(lock: HudLock | undefined, at: { x: number; y: number } | undefined, armed: boolean, shared: boolean, nowMs: number, w: number, h: number): void {
         const t = nowMs / 1000;

@@ -151,15 +151,15 @@ export class Death {
         const d: HudDeath = me.death ?? { cause: 'rock', killer: '' };
         const left = `back in ${Math.max(0, me.respawnLeft).toFixed(1)} s`;
         if (!ph) {
-            const pieces = d.cause === 'rock' ? [['YOU HIT A ROCK', P.red] as [string, number]]
-                : [[d.cause === 'missile' ? 'MISSILE FROM ' : 'SHOT DOWN BY ', P.red] as [string, number], ...namePieces(d.killer || '?', P.red)];
+            const pieces = !d.killer ? [[headline(d), P.red] as [string, number]]
+                : [[d.cause === 'missile' ? 'MISSILE FROM ' : 'SHOT DOWN BY ', P.red] as [string, number], ...namePieces(d.killer, P.red)];
             this.what.set(pieces, { size: 28, ax: 0.5, ls: 2, st: 5, maxW: w - 32 }, cx, cy + 106);
             this.who.hide();
             this.back.set(left, { size: 17, fill: P.white, ls: 1, st: 4 }, cx, cy + 138, 0.9);
             return;
         }
-        this.what.set([[d.cause === 'rock' ? 'YOU HIT A ROCK' : d.cause === 'missile' ? 'MISSILE FROM' : 'SHOT DOWN BY', P.red]], { size: 24, ax: 0.5, ls: 2, st: 5 }, cx, cy + 92);
-        if (d.cause !== 'rock') this.who.set(namePieces(d.killer || '?', P.white), { size: 20, ax: 0.5, st: 4, maxW: w - 32 }, cx, cy + 120);
+        this.what.set([[d.killer ? (d.cause === 'missile' ? 'MISSILE FROM' : 'SHOT DOWN BY') : headline(d), P.red]], { size: 24, ax: 0.5, ls: 2, st: 5 }, cx, cy + 92);
+        if (d.killer) this.who.set(namePieces(d.killer, P.white), { size: 20, ax: 0.5, st: 4, maxW: w - 32 }, cx, cy + 120);
         else this.who.hide();
         this.back.set(left, { size: 16, fill: P.dim, st: 4 }, cx, cy + 148);
     }
@@ -170,4 +170,9 @@ export class Death {
         this.who.hide();
         this.back.hide();
     }
+}
+
+/** What killed you, said without a name: a rock, or a killer we have no name for (gone, or never seen). */
+function headline(d: HudDeath): string {
+    return d.cause === 'rock' ? 'YOU HIT A ROCK' : d.cause === 'missile' ? 'HIT BY A MISSILE' : 'SHOT DOWN';
 }

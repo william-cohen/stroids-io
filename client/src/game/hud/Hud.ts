@@ -5,6 +5,7 @@ import { Cone, type ConeMode } from './Cone';
 import { Corner } from './Corner';
 import { Reticle } from './Reticle';
 import { Threats } from './Threats';
+import { Shape } from './draw';
 import { quietRects, rockAlpha } from './layout';
 
 /**
@@ -72,7 +73,7 @@ export class Hud {
         for (const t of s.threats) this.attackers.add(t.id);
         const lock = me.alive ? s.lock : undefined;
         const at = lock ? toScreen(lock.x, lock.y) : undefined;
-        const armed = s.laser.owned && s.laser.left <= 0;
+        const armed = s.laser.owned && s.laser.left <= 0 && !!lock?.inCone;
         this.reticle.draw(lock, at, armed, !!lock && lock.kind === 'ship' && this.attackers.has(lock.id), s.nowMs, w, h);
         this.threats.draw(s.threats, s.missileInbound, mine, toScreen, s.nowMs, w, h);
         this.tags.draw(s.ships, me, lock?.kind === 'ship' ? lock.id : undefined, this.attackers, toScreen, w, h);
@@ -93,8 +94,9 @@ export class Hud {
     }
 
     /** What it shows, for scripts (window.__stroids.hud()). */
-    shown(): { warning: string; lock: { status: string; hit: string }; notes: string[]; corner: { score: string; name: string; lag: string } } {
-        return { warning: this.threats.warning, lock: this.reticle.shown, notes: this.notes.shown, corner: this.corner.shown };
+    /** What the HUD says now, for scripts; `rebuilds` counts paths rebuilt since load (a still frame adds none). */
+    shown(): { warning: string; lock: { status: string; hit: string }; notes: string[]; corner: { score: string; name: string; lag: string }; rebuilds: number } {
+        return { warning: this.threats.warning, lock: this.reticle.shown, notes: this.notes.shown, corner: this.corner.shown, rebuilds: Shape.rebuilds };
     }
 }
 
