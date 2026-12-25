@@ -2,11 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { MsgType, PROTOCOL_VERSION, encodeWelcome } from '@stroids/shared';
 import { RELOAD_EVERY_MS, checkProtocol } from './protocol';
 
-function store() {
-    const m = new Map<string, string>();
-    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
-}
-
 const ours = encodeWelcome({ you: 1, tick: 1, epochMs: 1, seed: 1 });
 const newer = (() => {
     const b = new Uint8Array(ours.slice(0));
@@ -22,29 +17,22 @@ const older = (() => {
 })();
 
 describe('checkProtocol', () => {
-    it('lets our own Welcome through', () => {
+    it('lets our own Welcome through, however old the page', () => {
         let reloads = 0;
-        expect(checkProtocol(ours, store(), 0, () => reloads++)).toBe(false);
+        expect(checkProtocol(ours, 0, () => reloads++)).toBe(false);
+        expect(checkProtocol(ours, 1e9, () => reloads++)).toBe(false);
         expect(reloads).toBe(0);
     });
 
-    it('reloads for a newer or older server, at most once a minute', () => {
-        const s = store();
+    it('reloads for a newer or older server, only once the page has been open a minute', () => {
         let reloads = 0;
         const reload = () => reloads++;
-        expect(checkProtocol(newer, s, 1_000_000, reload)).toBe(true);
-        expect(reloads).toBe(1);
-        // The reload didn't help (a deploy still rolling out): wait.
-        expect(checkProtocol(older, s, 1_000_000 + RELOAD_EVERY_MS - 1, reload)).toBe(true);
-        expect(reloads).toBe(1);
-        expect(checkProtocol(older, s, 1_000_000 + RELOAD_EVERY_MS, reload)).toBe(true);
+        // Just loaded (maybe by the last reload, mid-deploy): wait, and ask again at the next Welcome.
+        expect(checkProtocol(newer, 0, reload)).toBe(true);
+        expect(checkProtocol(older, RELOAD_EVERY_MS - 1, reload)).toBe(true);
+        expect(reloads).toBe(0);
+        expect(checkProtocol(older, RELOAD_EVERY_MS, reload)).toBe(true);
+        expect(checkProtocol(newer, RELOAD_EVERY_MS * 3, reload)).toBe(true);
         expect(reloads).toBe(2);
-    });
-
-    it('still reloads when storage is blocked', () => {
-        let reloads = 0;
-        const blocked = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
-        expect(checkProtocol(newer, blocked, 5, () => reloads++)).toBe(true);
-        expect(reloads).toBe(1);
     });
 });

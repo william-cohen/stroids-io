@@ -36,15 +36,6 @@ const LAG = lagFromQuery(location.search);
 /** No snapshot for this long and the socket is presumed dead: reconnect. */
 const SILENCE_MS = 3000;
 
-/** sessionStorage, or undefined where even asking for it throws (some privacy modes). */
-function sessionStore(): Storage | undefined {
-    try {
-        return window.sessionStorage;
-    } catch {
-        return undefined;
-    }
-}
-
 /** Start the game: make the renderer, load the sprites, connect. */
 export default async function startGame(username: string): Promise<void> {
     const app = new Application();
@@ -148,8 +139,8 @@ class Game {
             c.onMessage = (data) => {
                 const type = messageType(data);
                 if (type === MsgType.Welcome) {
-                    // A server on another protocol (a deploy while this tab was open): reload, at most once a minute.
-                    if (checkProtocol(data, sessionStore(), Date.now(), () => location.reload())) return;
+                    // A server on another protocol (a deploy while this tab was open): reload, once the page has been open a minute.
+                    if (checkProtocol(data, performance.now(), () => location.reload())) return;
                     const welcome = decodeWelcome(data);
                     if (!welcome) return;
                     backoff.reset();
