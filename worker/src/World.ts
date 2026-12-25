@@ -22,6 +22,7 @@ import {
     type OtherShip,
     type ShipState,
 } from '@stroids/shared';
+import { BOT_TARGET, Bots, type BotHost } from './bots';
 import { Lives, type LivesStats } from './lives';
 import { Samples, type Summary } from './samples';
 import { ShipGrid } from './ShipGrid';
@@ -39,6 +40,8 @@ export interface Env {
     MAX_CONNECTIONS_PER_IP?: string | number;
     /** Overrides MAX_PLAYERS (load tests: `wrangler dev --var MAX_PLAYERS:1000`). Unset in wrangler.jsonc. */
     MAX_PLAYERS?: string | number;
+    /** The bots wanted while a few people are on (BOT_TARGET when unset). 0 turns bots off: tests and load runs use it. */
+    BOTS?: string | number;
 }
 
 export const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
@@ -58,6 +61,8 @@ export const MAX_CATCH_UP = 30;
 export const MAX_PLAYERS = 150;
 /** Ids are u16 and 0 is nobody, so no cap can go past this, whatever `Env.MAX_PLAYERS` says. */
 export const MAX_PLAYERS_LIMIT = 0xfffe;
+/** The most bots `Env.BOTS` can ask for. */
+export const MAX_BOTS = 64;
 /** Tick timings kept for the stats route: 20 s of ticks. */
 const TIMING_SAMPLES = 600;
 /** Per-socket message budget: inputs come only on change, at most 15/s, so this leaves room for jitter bursts. */
@@ -234,6 +239,9 @@ export class World {
     private readonly entering: Player[] = [];
     private pass = 0;
     private readonly maxPlayers: number;
+    private readonly botTarget: number;
+    /** Made once the seed is known. */
+    private brains!: Bots<Bot>;
     private readonly snapshotBuf: ArrayBuffer;
     /** Load test timings (ms; zero in production, where the clock is frozen inside an event), newest last. */
     private readonly tickMs = new Samples(TIMING_SAMPLES);
@@ -270,7 +278,9 @@ export class World {
         this.production = env.ENV === 'production';
         const cap = Math.floor(Number(env.MAX_PLAYERS ?? MAX_PLAYERS));
         this.maxPlayers = Math.max(1, Math.min(MAX_PLAYERS_LIMIT, Number.isFinite(cap) ? cap : MAX_PLAYERS));
-        this.snapshotBuf = new ArrayBuffer(snapshotBytes(this.maxPlayers));
+        const botCap = Math.floor(Number(env.BOTS ?? BOT_TARGET));
+        this.botTarget = Math.max(0, Math.min(MAX_BOTS, Number.isFinite(botCap) ? botCap : BOT_TARGET));
+        this.snapshotBuf = new ArrayBuffer(snapshotBytes(this.maxPlayers + this.botTarget));
         this.maxPerIp = this.production ? Number(env.MAX_CONNECTIONS_PER_IP ?? DEFAULT_MAX_CONNECTIONS_PER_IP) : 0;
         void ctx.blockConcurrencyWhile(async () => {
             let epochMs = await ctx.storage.get<number>('epochMs');
@@ -283,6 +293,7 @@ export class World {
             this.epochMs = epochMs;
             this.seed = seed;
             this.lives = new Lives(seed, this.asteroidCount);
+            this.brains = new Bots(this.botHost(), seed, this.botTarget);
             this.tick = this.tickAt(this.now());
         });
     }
@@ -447,6 +458,7 @@ export class World {
         this.devSpawn.delete(ws);
         this.players.set(ws, player);
         this.everyone.add(player);
+        this.brains.sync(this.players.size);
         ws.send(encodeWelcome({ you: id, tick: this.tick, epochMs: this.epochMs, seed: this.seed }));
         ws.send(this.lives.leaderMessage());
     }
@@ -499,6 +511,7 @@ export class World {
         const p = this.players.get(ws);
         if (p) this.removeShip(p);
         this.players.delete(ws);
+        this.brains.sync(this.players.size);
         if (this.players.size === 0) this.stopLoop();
     }
 
@@ -513,17 +526,31 @@ export class World {
      * nothing, never counts toward the cap, never keeps the loop going and has no idle
      * timeout. Returns the handle `removeBot` takes.
      */
-    addBot(name: string, drive: (t: number) => InputBits): Bot {
+    addBot(name: string, drive: (t: number) => InputBits, at?: { x: number; y: number }): Bot {
         const used = new Set<number>();
         for (const q of this.everyone) used.add(q.id);
         let id = this.nextBotId;
         while (used.has(id)) id = id <= 1 ? 0xffff : id - 1;
         this.nextBotId = id <= 1 ? 0xffff : id - 1;
         const bot: Bot = { id, name, ship: createShip(0, 0), lastBits: 0, visible: new Set(), seen: 0, drive };
-        this.lives.spawn(bot, this.tick);
+        this.lives.spawn(bot, this.tick, at);
         this.everyone.add(bot);
         this.bots.add(bot);
         return bot;
+    }
+
+    /** What `Bots` sees of the World. */
+    private botHost(): BotHost<Bot> {
+        const world = this;
+        return {
+            get tick() { return world.tick; },
+            index: this.lives.index,
+            people: () => this.players.values(),
+            shipsNear: (x, y, r, out) => this.grid.query(x, y, r, out as Player[]),
+            addBot: (name, drive, at) => this.addBot(name, drive, at),
+            removeBot: (bot) => this.removeBot(bot),
+            respawn: (bot, t, at) => this.lives.spawn(bot, t, at),
+        };
     }
 
     removeBot(bot: Bot): void {

@@ -4,7 +4,7 @@
 import { encodeHello, encodeInput } from '@stroids/shared';
 import { MAX_PLAYERS, World } from '../src/World';
 
-async function bench(players: number, ticks = 3000) {
+async function bench(players: number, ticks = 3000, bots = 0) {
     const ctx = {
         storage: { get: async () => undefined, put: async () => {} },
         blockConcurrencyWhile: async (fn: () => Promise<void>) => fn(),
@@ -12,7 +12,7 @@ async function bench(players: number, ticks = 3000) {
         acceptWebSocket: () => {},
     } as unknown as DurableObjectState;
     let now = 1_766_448_000_000;
-    const world = new World(ctx, {} as never, () => now);
+    const world = new World(ctx, { BOTS: bots } as never, () => now);
     await new Promise((r) => setTimeout(r, 0)); // the constructor's storage reads
     let bytes = 0;
     const sockets = Array.from({ length: players }, () => ({ send: (d: Uint8Array) => { bytes += d.byteLength; }, close() {}, readyState: 1 }) as unknown as WebSocket);

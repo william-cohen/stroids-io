@@ -44,7 +44,7 @@ describe('production (ENV=production, cap 2 per IP)', () => {
         server = createTestHarness({
             root: workerDir,
             // No ENV override: the wrangler.jsonc value must be the production one.
-            workers: [{ configPath: './wrangler.jsonc', vars: { MAX_CONNECTIONS_PER_IP: 2 } }],
+            workers: [{ configPath: './wrangler.jsonc', vars: { MAX_CONNECTIONS_PER_IP: 2, BOTS: 0 } }],
         });
         ({ url } = await server.listen());
     });
