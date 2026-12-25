@@ -129,8 +129,8 @@ const visitCorridor = (i: number, x: number, y: number): void => {
     const px = x - cAx;
     const py = y - cAy;
     let u = cLen2 > 0 ? (px * cDx + py * cDy) / cLen2 : 0;
-    if (u < 0) u = 0;
-    else if (u > 1) u = 1;
+    if (u < 0) return; // behind the shooter: not in the way
+    if (u > 1) u = 1; // past the target: near the way, it counts
     const ex = px - u * cDx;
     const ey = py - u * cDy;
     const reach = LASER_CORRIDOR + cIndex!.field.radius[i];
@@ -139,7 +139,7 @@ const visitCorridor = (i: number, x: number, y: number): void => {
 
 /**
  * The rocks in the way of a bolt from (ax, ay) to (bx, by) at `tick`: each whose circle comes within
- * LASER_CORRIDOR of the segment, but `skip` (a rock that is the target) and any rock already gone or
+ * LASER_CORRIDOR of the segment and whose centre is not behind the shooter, but `skip` (a rock that is the target) and any rock already gone or
  * due to break (`rockTaken`). Written into `out` (cleared first) in index order; returns how many.
  */
 export function rocksInTheWay(index: NearIndex, tick: number, ax: number, ay: number, bx: number, by: number, out: number[], skip = -1): number {
