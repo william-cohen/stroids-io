@@ -59,7 +59,7 @@ describe('MAX_PLAYERS', () => {
     beforeAll(async () => {
         server = createTestHarness({
             root: workerDir,
-            workers: [{ configPath: './wrangler.jsonc', vars: { ENV: 'development', MAX_PLAYERS: 2 } }],
+            workers: [{ configPath: './wrangler.jsonc', vars: { ENV: 'development', MAX_PLAYERS: 2, BOTS: 0 } }],
         });
         ({ url } = await server.listen());
     });

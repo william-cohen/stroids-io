@@ -144,6 +144,23 @@ export class Combat<P extends Fighter> {
         return t - lock.since >= LOCK_TICKS ? Threat.Locked : Threat.Locking;
     }
 
+    /**
+     * The ship locking `victim`, or that has it locked (the longest-held, if several), or
+     * undefined. As of the last update: the same snapshot tick that tells a person by the threat
+     * byte, so a bot hears of a lock on it when a person would have it sent.
+     */
+    lockerOf(victim: P): P | undefined {
+        let best: P | undefined;
+        let since = Infinity;
+        for (const [p, lock] of this.locks) {
+            if (lock.target === victim && lock.since < since) {
+                best = p;
+                since = lock.since;
+            }
+        }
+        return best;
+    }
+
     /** A player left: drop its lock, and every lock on it (gone loses a lock at once). */
     forget(p: P): void {
         this.locks.delete(p);
