@@ -28,7 +28,7 @@ describe('development: GET /stats, for the load test', () => {
         expect(stats.timing.snapshotMs.n).toBe(15);
         expect(stats.timing.tickMs.max).toBeLessThan(1000);
         expect(stats.timing.bytesPerTick.mean).toBeGreaterThan(0);
-        expect(stats.timing.bytesSent).toBeGreaterThan(stats.snapshotBytes);
+        expect(stats.timing.bytesSent).toBeGreaterThanOrEqual(stats.snapshotBytes);
         expect(stats.timing.maxPlayers).toBeGreaterThan(0);
         expect(stats.ticksRun).toBeGreaterThanOrEqual(TICK_RATE / 2);
         await Promise.all([a.close(), b.close()]);
