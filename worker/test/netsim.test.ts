@@ -93,7 +93,7 @@ describe('netcode over a simulated network (real World, real client Session)', (
 
     // #67: the ship hit a rock while deaths were held (inputs late just after the tab came back), and the
     // grace that hold gave it stayed in the predicted frames after the hold ended, until the server's
-    // snapshot had it dead: a prediction error of 10 units.
+    // snapshot had it dead: a prediction error of 10 units. Failed on 1b5ef68; passes since #68 without the fix too.
     it('after a 55 s hidden tab on world seed 393736923, a death held while inputs were late is predicted once they are not', () => hiddenTab(55, 393736923));
 });
 

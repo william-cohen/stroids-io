@@ -70,6 +70,26 @@ describe('Predictor: life', () => {
         expect(pr.predictedDeaths).toEqual([]); // the server's death, not a prediction
     });
 
+    it('a death held back is stepped again once deaths are not held, even by a snapshot that matches (#67)', () => {
+        const ship = parkedInPath(100);
+        const pr = new Predictor(() => {});
+        pr.setLife(makeNearIndex(field), 1);
+        pr.reset(snap(100, ship));
+        pr.deathsHeld = true;
+        pr.advanceTo(160, 0);
+        expect(pr.state.alive).toBe(true); // flown through the rock with grace
+        // The server's ship at 110, exactly as predicted: before the hit, so it matches our frame.
+        const twin = new Predictor(() => {});
+        twin.setLife(makeNearIndex(field), 1);
+        twin.reset(snap(100, ship));
+        twin.advanceTo(110, 0);
+        pr.deathsHeld = false;
+        pr.onSnapshot(snap(110, copyShip(twin.state, createShip(0, 0))));
+        expect(pr.lastError).toBe(0);
+        expect(pr.state.alive).toBe(false);
+        expect(pr.heldDeaths.length).toBe(1);
+    });
+
     it('without a field (before Welcome) it only flies', () => {
         const ship = parkedInPath(100);
         const pr = new Predictor(() => {});

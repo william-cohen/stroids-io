@@ -408,6 +408,8 @@ describe('a stalled world, with real clients over the network', () => {
      * reconciled while deaths are still held, so the replay gives the ship grace through a rock
      * that really kills it; the first live snapshot matched that replay at its own tick, so nothing
      * stepped those frames again once the hold was off, and the graced ship flew on into another rock.
+     * Both failed on 1b5ef68; since #68 changed the first inputs' timing they pass without the fix too,
+     * so Predictor.test.ts holds the mechanism itself, and these stay as a record of the shape.
      */
     it.each([3770773659, 3526686823])('a 10 s stall on world seed %i: a death held in a replay is stepped again once deaths are not held', async (seed) => {
         const { held } = await stalled(10_000, { lagMs: 260, jitterMs: 40 }, false, seed);
