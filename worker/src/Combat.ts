@@ -76,6 +76,11 @@ export class Combat<P extends Fighter> {
     private readonly queue = new Map<number, Array<Landing<P>>>();
     /** The effects landing this tick (`land`), by ship. */
     private readonly due = new Map<P, Effect[]>();
+    /**
+     * Called when a bolt decides a rock will break (on `landTick`), once the break is in the field: the
+     * World's way to leave a drop (#77). Set once by whoever owns the Combat.
+     */
+    onRockBreak: ((index: number, landTick: number, players: Everyone<P>, send: Send<P>) => void) | undefined;
     /** Counters for tests and the overlay. */
     readonly stats = { shots: 0, hits: 0, rocks: 0, wide: 0, landed: 0, kills: 0 };
 
@@ -222,6 +227,7 @@ export class Combat<P extends Fighter> {
             result = ShotResult.Wide;
             struck = 0;
         }
+        if (result === ShotResult.Rock) this.onRockBreak?.(struck, landTick, players, send);
         if (result === ShotResult.Ship) this.schedule(bolt.target!, landTick, { kind: EffectKind.Bolt, value: shooter.id });
         this.stats.shots++;
         if (result === ShotResult.Ship) this.stats.hits++;

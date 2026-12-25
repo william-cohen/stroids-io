@@ -12,8 +12,11 @@ import {
     EffectKind,
     LifeEvent,
     Upgrade,
+    applyGains,
     applyUpgrade,
+    copyShip,
     createShip,
+    heldUpgrades,
     killingHit,
     decodeHello,
     decodeInput,
@@ -23,11 +26,13 @@ import {
     encodeWelcome,
     messageType,
     snapshotBytes,
+    type Effect,
     type InputBits,
     type OtherShip,
     type ShipState,
 } from '@stroids/shared';
 import { Combat } from './Combat';
+import { Drops } from './Drops';
 import { Lives, type LivesStats } from './lives';
 import { Samples, type Summary } from './samples';
 import { ShipGrid } from './ShipGrid';
@@ -228,6 +233,11 @@ export class World {
     private lives!: Lives<Player>;
     /** Locks (later, firing): updated on snapshot ticks, with the grid. */
     private combat!: Combat<Player>;
+    /** The drops lying about, and who takes them (#77). */
+    private drops!: Drops<Player>;
+    /** Scratch for what a ship held when a weapon killed it. */
+    private readonly heldScratch = createShip(0, 0);
+    private readonly held: number[] = [];
     /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
     private readonly devSpawn = new Map<WebSocket, { x: number; y: number }>();
     /** Dev-only loadouts asked for in the upgrade URL, until Hello. */
@@ -270,6 +280,10 @@ export class World {
             this.seed = seed;
             this.lives = new Lives(seed, this.asteroidCount);
             this.combat = new Combat(this.lives.index);
+            this.drops = new Drops(this.combat);
+            this.combat.onRockBreak = (index, landTick, players, send) => {
+                this.drops.fromRock(this.lives.index.field, index, landTick, players, send);
+            };
             this.tick = this.tickAt(this.now());
         });
     }
@@ -442,6 +456,8 @@ export class World {
         // Before any snapshot: the rocks gone now or about to go, so the first prediction meets the same field.
         const broken = this.combat.brokenMessage(this.tick);
         if (broken) ws.send(broken);
+        const drops = this.drops.listMessage();
+        if (drops) ws.send(drops);
     }
 
     private onInput(player: Player | undefined, message: ArrayBuffer): void {
@@ -611,13 +627,19 @@ export class World {
                 this.stats.applied++;
             }
             const effects = combat.effectsOf(p);
+            // What a weapon would take from this ship, as it is when the hit lands (upgrades landing this tick count).
+            const held = effects.length > 0 && p.ship.alive ? this.heldBefore(p, effects) : undefined;
             const e = this.lives.step(p, p.lastBits, t, effects);
-            if (e === LifeEvent.Killed) combat.killed(killingHit(effects)!.value, t, this.players, this.trySendTo);
+            if (e === LifeEvent.Killed) {
+                combat.killed(killingHit(effects)!.value, t, this.players, this.trySendTo);
+                if (held) this.drops.fromKill(p.ship.x, p.ship.y, held, t, this.players, this.trySendTo);
+            }
             if ((e === LifeEvent.Died || e === LifeEvent.Killed) && p.loadout) {
                 // Dev only: the loadout again at the respawn, telegraphed like any upgrade.
                 for (const u of p.loadout) combat.telegraph(p, p.ship.respawnTick, { kind: EffectKind.Upgrade, value: u }, this.trySendTo);
             }
         }
+        this.drops.step(t, this.players, this.trySendTo);
         this.lives.endTick(this.players, t, this.trySendTo);
         if (t % SNAPSHOT_EVERY === 0) {
             const snapshotStarted = performance.now();
@@ -627,6 +649,12 @@ export class World {
         if (t % TICK_RATE === 0) this.closeIdle();
         this.tickMs.push(performance.now() - started);
         this.bytesPerTick.push(this.bytesSent - bytesBefore);
+    }
+
+    /** The upgrades `p` has once `effects` have landed on it, before anything kills it: what it could leave behind. */
+    private heldBefore(p: Player, effects: readonly Effect[]): readonly number[] {
+        applyGains(copyShip(p.ship, this.heldScratch), effects);
+        return heldUpgrades(this.heldScratch, this.held);
     }
 
     /** Once a second: free the slots of players who have sent nothing for IDLE_TIMEOUT_MS (a hidden tab, a bot). */

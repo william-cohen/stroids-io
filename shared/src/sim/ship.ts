@@ -69,6 +69,13 @@ const f = Math.fround;
 
 /** Thrust acceleration, world units per second per tick (2019: 30). */
 export const THRUST = 30;
+/** Each thruster level (#77) adds this much of THRUST: +12%, up to MAX_THRUSTERS levels. */
+export const THRUST_PER_LEVEL = 0.12;
+/**
+ * The thrust of each level, 0 to MAX_THRUSTERS, rounded once to float32 like every other value in the
+ * step. Level 0 is THRUST itself, so a bare ship flies bit for bit as before.
+ */
+export const THRUSTS: readonly number[] = Array.from({ length: MAX_THRUSTERS + 1 }, (_, level) => f(THRUST * (1 + THRUST_PER_LEVEL * level)));
 /** Velocity drag factor per second (2019: 1.75). */
 export const DRAG = f(1.75);
 /** Seconds per tick, as float32. */
@@ -138,8 +145,9 @@ export function stepShip(s: ShipState, bits: InputBits): void {
     let ty = 0;
     s.thrusting = (bits & INPUT_THRUST) !== 0;
     if (s.thrusting) {
-        tx = f(THRUST * cosA(s.angle));
-        ty = f(THRUST * sinA(s.angle));
+        const thrust = THRUSTS[s.thrusters];
+        tx = f(thrust * cosA(s.angle));
+        ty = f(thrust * sinA(s.angle));
     }
     if (bits & INPUT_LEFT) s.angle -= TURN_PER_TICK;
     if (bits & INPUT_RIGHT) s.angle += TURN_PER_TICK;
