@@ -146,7 +146,10 @@ export class DropsView {
             this.camera.addChild(t);
             this.labels.set(id, t);
         }
-        t.position.set(x, y + LABEL_DY - 6);
+        // Its words kept on screen for a drop at the edge (by up to half their width: a drop off screen has none).
+        const k = this.camera.worldTransform.a, at = this.camera.toGlobal({ x, y }), half = (t.width * k) / 2, W = globalThis.innerWidth ?? Infinity;
+        const dx = Math.max(-half, Math.min(half, Math.max(half + 4, Math.min(W - half - 4, at.x)) - at.x));
+        t.position.set(x + dx / k, y + LABEL_DY - 6);
     }
 
     /** A note for what just landed on our own ship: an upgrade (read off the loadout) or a drop's worth of points. */
