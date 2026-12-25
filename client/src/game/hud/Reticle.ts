@@ -1,6 +1,6 @@
 import type { Container } from 'pixi.js';
 import type { HudLock } from './HudState';
-import { Label, Line, Shape, TAU, arc, boxS, clamp, dashRing, disc, easeOut, lerp, ln, namePieces, poly, polyF, pulse, ring, sat, xf } from './draw';
+import { Label, Line, Shape, TAU, arc, boxS, clamp, dashRing, disc, easeOut, lerp, ln, measureText, namePieces, poly, polyF, pulse, ring, sat, xf } from './draw';
 import { KEY, M, PHONE_BOTTOM, PHONE_TOP, edgePoint, isPhone, warnY, type Rect } from './layout';
 import { PALETTE } from './palette';
 
@@ -153,6 +153,9 @@ export class Reticle {
     /** The arrow at the screen's edge for a target off screen, with its fill and the hit chance. */
     private drawEdge(lock: HudLock, at: { x: number; y: number }, w: number, h: number, bottom: number, inset: number, ptr: { x: number; y: number; a: number; sz: number } | undefined, slot: number): void {
         const col = lock.locked ? A : PALETTE.white;
+        // HIT and the chance, as under a ring on screen: a bare "80%" read as a far ship's (#80's cold start).
+        const txt = `HIT ${lock.hit}%`, style = { size: 15, fill: col, ls: 1, st: 3 }, half = measureText(txt, 15, 1) / 2;
+        const put = (x: number, y: number) => this.edgeText.set(txt, style, clamp(x, half + 6, w - half - 6), clamp(y, 40, h - bottom - 6));
         if (ptr) {
             // The target is locking you and has its own pointer: our fill goes round it, our chance beside it.
             this.edgeArrow.hide();
@@ -163,8 +166,9 @@ export class Reticle {
             }).position.set(ptr.x, ptr.y);
             // Inward of a side pointer; beside one at the top or bottom (its name is under or over it).
             const side = Math.abs(Math.cos(ptr.a)) > 0.5, right = ptr.x < w / 2;
-            const tx = side ? ptr.x - Math.cos(ptr.a) * (R + 26) : ptr.x + (right ? 1 : -1) * (R + 24), ty = ptr.y;
-            this.edgeText.set(`${lock.hit}%`, { size: 17, fill: col, ls: 1, st: 3 }, clamp(tx, 28, w - 28), clamp(ty, 40, h - bottom - 6));
+            // On a phone's side edge, over it (its name is under it): inward it would reach your own ring.
+            if (side && isPhone(w)) put(ptr.x, ptr.y - R - 14);
+            else put(side ? ptr.x - Math.cos(ptr.a) * (R + 10 + half) : ptr.x + (right ? 1 : -1) * (R + 10 + half), ptr.y);
             return;
         }
         const e = edgePoint(w, h, at.x, at.y, inset, bottom + inset - 34, isPhone(w) ? PHONE_TOP + inset - 34 : inset);
@@ -182,8 +186,8 @@ export class Reticle {
         this.edgeArc.draw(`${p}|${col}`, (gg) => arc(gg, 0, 0, sz + 8, -Math.PI / 2, -Math.PI / 2 + TAU * p, 3, col, 1)).position.set(e.x, e.y);
         // The hit chance inward of the arrow; on a phone's side edge above it, clear of your own ring.
         const phoneSide = isPhone(w) && Math.abs(Math.cos(e.a)) > 0.5;
-        const tx = phoneSide ? e.x : e.x - Math.cos(e.a) * 34, ty = phoneSide ? e.y - 30 : e.y - Math.sin(e.a) * 34;
-        this.edgeText.set(`${lock.hit}%`, { size: 17, fill: col, ls: 1, st: 3 }, clamp(tx, 28, w - 28), clamp(ty, 40, h - bottom - 6));
+        const d = 30 + (half - 8) * Math.abs(Math.cos(e.a));
+        put(phoneSide ? e.x : e.x - Math.cos(e.a) * d, phoneSide ? e.y - 30 : e.y - Math.sin(e.a) * d);
     }
 
     private drawLost(nowMs: number): void {

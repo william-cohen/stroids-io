@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_THRUST } from '@stroids/shared';
+import { INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_THRUST, LockKind, breakRock, makeField, type Snapshot } from '@stroids/shared';
 import { HudFeed } from './HudFeed';
 
 const words = (f: HudFeed) => f.state.notes.map((n) => n.text);
@@ -113,5 +113,57 @@ describe('the death screen before the server says', () => {
     it('is a rock when nothing else hit us then', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         expect(deathAt(f, 100, session({ 90: 9 }))).toEqual({ cause: 'rock', killer: '' });
+    });
+});
+
+describe('LOST: a complete lock that drops with its target still there', () => {
+    const field = makeField(7);
+    const ship = (id: number, alive = true) => ({ id, ship: { alive } });
+    const snap = (others: ReturnType<typeof ship>[], youAlive = true, tick = 100) => ({ tick, you: { alive: youAlive }, others }) as unknown as Snapshot;
+    const locked = (kind: LockKind, id: number, done = true) => ({ kind, id, progress: done ? 1 : 0.6, locked: done });
+    type Lost = { lost(l: ReturnType<typeof locked> | undefined, s: Snapshot, f: typeof field): boolean; held: unknown };
+    /** The frames' locks in order, the last one's snapshot: whether that frame says LOST. */
+    const run = (frames: (ReturnType<typeof locked> | undefined)[], last: Snapshot) => {
+        const f = new HudFeed(1280, 720, false, 'Nova') as unknown as Lost;
+        let said = false;
+        frames.forEach((l, i) => { said = f.lost(l, i === frames.length - 1 ? last : snap([ship(4)]), field); });
+        return said;
+    };
+
+    it('says LOST when a complete lock on a ship still alive drops', () => {
+        expect(run([locked(LockKind.Ship, 4), undefined], snap([ship(4)]))).toBe(true);
+    });
+    it('says LOST when a complete lock on a rock still whole drops', () => {
+        expect(run([locked(LockKind.Rock, 6), undefined], snap([]))).toBe(true);
+    });
+    it('says nothing for a lock that was still building', () => {
+        expect(run([locked(LockKind.Ship, 4, false), undefined], snap([ship(4)]))).toBe(false);
+    });
+    it('says nothing when the target died (we killed it, or anything did)', () => {
+        expect(run([locked(LockKind.Ship, 4), undefined], snap([ship(4, false)]))).toBe(false);
+    });
+    it('says nothing when the target left or went out of view', () => {
+        expect(run([locked(LockKind.Ship, 4), undefined], snap([ship(9)]))).toBe(false);
+    });
+    it('says nothing when the rock was broken', () => {
+        const f = makeField(7);
+        breakRock(f, 6, 100);
+        const g = new HudFeed(1280, 720, false, 'Nova') as unknown as Lost;
+        g.lost(locked(LockKind.Rock, 6), snap([]), f);
+        expect(g.lost(undefined, snap([], true, 101), f)).toBe(false);
+    });
+    it('says nothing when we died: the server says so, or our death came first and cleared the lock', () => {
+        expect(run([locked(LockKind.Ship, 4), undefined], snap([ship(4)], false))).toBe(false);
+        const f = new HudFeed(1280, 720, false, 'Nova') as unknown as Lost;
+        f.lost(locked(LockKind.Ship, 4), snap([ship(4)]), field);
+        f.held = undefined; // what update() does on a frame we are dead in
+        expect(f.lost(undefined, snap([ship(4)]), field)).toBe(false);
+    });
+    it('says nothing when the lock went straight on to another target', () => {
+        expect(run([locked(LockKind.Ship, 4), locked(LockKind.Ship, 5, false)], snap([ship(4), ship(5)]))).toBe(false);
+        expect(run([locked(LockKind.Ship, 4), locked(LockKind.Rock, 6, false), undefined], snap([ship(4)]))).toBe(false);
+    });
+    it('says it once, not every frame after', () => {
+        expect(run([locked(LockKind.Ship, 4), undefined, undefined], snap([ship(4)]))).toBe(false);
     });
 });

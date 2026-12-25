@@ -87,6 +87,20 @@ const PRESETS: Record<string, Scene> = {
             s.threats = [{ id: 6, name: 'Captain_Hammerfl', x: 820, y: 30, progress: 1, locked: true, since: 100 }, { id: 7, name: '[bot] Quill', x: -200, y: -900, progress: 0.4, locked: false, since: 160 }];
         },
     },
+    /** Your lock off screen, its pointer reading HIT 80% (#80's cold start read a bare "80%" as a far ship's), and another off the top. */
+    edgehit: {
+        far: true,
+        ships: [{ ...orion, x: 760, y: 120, angle: Math.PI }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = 0.15; s.candidate = true;
+            s.lock = { kind: 'ship', id: orion.id, x: 760, y: 120, name: orion.name, progress: 1, locked: true, inCone: true, hit: 80 };
+        },
+    },
+    /** The same lock just dropped, the ship still there out of the cone: LOST in the feedback slot. */
+    lost: {
+        ships: [{ ...orion, x: 230, y: 150, angle: Math.PI }], rocks: ROCKS,
+        state: (s, t) => { s.me.angle = -0.9; if (t >= 0 && !s.notes.length) addNote(s, 'LOST', PALETTE.grey, s.nowMs); },
+    },
     /** A missile on its way to you (#79). */
     missile: {
         ships: [orion], rocks: ROCKS,

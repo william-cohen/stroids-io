@@ -2,7 +2,7 @@ import {
     INPUT_FIRE_LASER, INPUT_FIRE_MISSILE,
     DeathCause, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_RANGE, LockKind, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
     hitChance, inArc, inLockRange, insideWalls, isSpecial, makeNearIndex, rockTaken, rocksInTheWay,
-    type AsteroidField, type Died, type NearIndex, type Point, type Shot,
+    type AsteroidField, type Died, type NearIndex, type Point, type Shot, type Snapshot,
 } from '@stroids/shared';
 import type { Session } from '../net/Session';
 import type { Pose } from '../predict/Predictor';
@@ -56,6 +56,7 @@ export class HudFeed {
         this.lastHit = undefined;
         this.died = undefined;
         this.chased = undefined;
+        this.held = undefined;
         this.judged.lockAt = this.judged.candidateAt = this.noseAt = NaN;
     }
 
@@ -164,11 +165,13 @@ export class HudFeed {
         s.candidate = false;
         if (!snap || !field || you === undefined || !pose.alive) {
             this.noseAt = NaN; // dead: the nose kept is from before
+            this.held = undefined; // and a lock that ends with us is no LOST
             return s;
         }
         if (this.index?.field !== field) this.index = makeNearIndex(field);
 
         const lock = shownLock(snap.lock, tick);
+        if (this.lost(lock, snap, field)) addNote(s, 'LOST', PALETTE.grey, nowMs);
         if (lock) {
             const at = this.targetAt(lock.kind, lock.id, session, field, tick);
             if (at) {
@@ -192,6 +195,23 @@ export class HudFeed {
         }
         s.candidate = this.judged.candidate;
         return s;
+    }
+
+    /** Our complete lock as last shown, to tell when it drops. */
+    private held: { kind: LockKind; id: number } | undefined;
+
+    /**
+     * Whether a complete lock dropped with its target still there to lock (it left the cone or
+     * the range, past the grace): LOST. Not when we killed it or it died (it is dead in the same
+     * snapshot that drops the lock, or its rock is taken), it left or went out of view, we died
+     * (handled before: `held` goes), or the lock went straight on to something else.
+     */
+    private lost(lock: ReturnType<typeof shownLock>, snap: Snapshot, field: AsteroidField): boolean {
+        const held = this.held;
+        this.held = lock?.locked ? { kind: lock.kind, id: lock.id } : undefined;
+        if (!held || lock || !snap.you.alive) return false;
+        if (held.kind === LockKind.Ship) return snap.others.some((o) => o.id === held.id && o.ship.alive);
+        return held.id < field.count && !rockTaken(field, held.id, snap.tick);
     }
 
     /** Where our target is drawn: a ship at its interp pose, a rock at the predicted tick. */
