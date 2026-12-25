@@ -558,4 +558,19 @@ describe('Combat: firing (#76)', () => {
         rocksInTheWay(index, 500, p.x - 300, p.y, p.x, p.y, out, 30);
         expect(out).not.toContain(30);
     });
+
+    it('a rock behind the shooter is not in the way; one just past the target is', () => {
+        const field = makeField(ASTEROID_SEED);
+        const index = makeNearIndex(field);
+        const p: Point = { x: 0, y: 0 };
+        asteroidAt(field, 30, 500, p);
+        const r = field.radius[30];
+        const out: number[] = [];
+        // Shooting away from the rock, from just in front of it: it is behind, out of the way.
+        rocksInTheWay(index, 500, p.x + r + 40, p.y, p.x + r + 540, p.y, out);
+        expect(out).not.toContain(30);
+        // Shooting at a target just short of the rock: it is past the target, near the way.
+        rocksInTheWay(index, 500, p.x - 540 - r, p.y, p.x - r - 40, p.y, out);
+        expect(out).toContain(30);
+    });
 });
