@@ -138,6 +138,7 @@ class Game {
             lastSnapshotAt = performance.now(); // the watchdog also covers a Welcome that never comes
             clearEnemies();
             session = new Session((seq, tick, bits) => c.send(encodeInput(seq, tick, bits)));
+            session.ownName = username;
             wasAlive = undefined;
             ownDeath = undefined;
             feed.clear();

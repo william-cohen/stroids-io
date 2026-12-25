@@ -257,7 +257,7 @@ export class World {
     private readonly snapshotMs = new Samples(TIMING_SAMPLES / SNAPSHOT_EVERY);
     private readonly lateMs = new Samples(TIMING_SAMPLES);
     private readonly bytesPerTick = new Samples(TIMING_SAMPLES);
-    /** Every byte sent to a player so far (snapshots, Enter, Leave, Died, Leader). */
+    /** Every byte sent to a player so far (snapshots, Enter, Leave, Died, Top). */
     private bytesSent = 0;
     /** Collisions, score and the leader; made once the seed is known. */
     private lives!: Lives<Player>;
@@ -479,7 +479,7 @@ export class World {
         this.everyone.add(player);
         this.brains.sync(this.players.size);
         ws.send(encodeWelcome({ you: id, tick: this.tick, epochMs: this.epochMs, seed: this.seed }));
-        ws.send(this.lives.leaderMessage());
+        ws.send(this.lives.topMessage());
         // Before any snapshot: the rocks gone now or about to go, so the first prediction meets the same field.
         const broken = this.combat.brokenMessage(this.tick);
         if (broken) ws.send(broken);
@@ -782,7 +782,7 @@ export class World {
             const msg = encodeSnapshot(
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
-                    leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore,
+                    top: this.lives.topRows, yourRank: this.lives.rankOf(p),
                     lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p), you: p.ship,
                 },
                 others,
