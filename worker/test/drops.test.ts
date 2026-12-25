@@ -13,7 +13,7 @@ import {
 import { Combat, type Bolt } from '../src/Combat';
 import { Drops, LIVE_KINDS } from '../src/Drops';
 
-interface P { id: number; ship: ShipState; visible: Set<P> }
+interface P { id: number; ship: ShipState; visible: Set<P>; lastBits: number }
 
 const bareField = makeField(ASTEROID_SEED, 0);
 const bareIndex = makeNearIndex(bareField);
@@ -25,7 +25,7 @@ function ship(id: number, x: number, y: number): P {
     s.shielded = false;
     s.x = x;
     s.y = y;
-    return { id, ship: s, visible: new Set() };
+    return { id, ship: s, visible: new Set(), lastBits: 0 };
 }
 
 /** Seeded and repeatable. */
