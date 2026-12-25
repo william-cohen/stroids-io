@@ -13,9 +13,11 @@ import {
     LockKind,
     LifeEvent,
     Upgrade,
+    applyGains,
     applyUpgrade,
+    copyShip,
     createShip,
-    killingHit,
+    heldUpgrades,
     decodeHello,
     decodeInput,
     encodeEnter,
@@ -24,12 +26,14 @@ import {
     encodeWelcome,
     messageType,
     snapshotBytes,
+    type Effect,
     type InputBits,
     type OtherShip,
     type ShipState,
 } from '@stroids/shared';
 import { BOT_TARGET, Bots, type BotHost } from './bots';
 import { Combat, type CombatStats } from './Combat';
+import { Drops } from './Drops';
 import { Lives, type LivesStats } from './lives';
 import { Samples, type Summary } from './samples';
 import { ShipGrid } from './ShipGrid';
@@ -259,12 +263,17 @@ export class World {
     private readonly snapshotMs = new Samples(TIMING_SAMPLES / SNAPSHOT_EVERY);
     private readonly lateMs = new Samples(TIMING_SAMPLES);
     private readonly bytesPerTick = new Samples(TIMING_SAMPLES);
-    /** Every byte sent to a player so far (snapshots, Enter, Leave, Died, Leader). */
+    /** Every byte sent to a player so far (snapshots, Enter, Leave, Died, Top). */
     private bytesSent = 0;
     /** Collisions, score and the leader; made once the seed is known. */
     private lives!: Lives<Player>;
     /** Locks (later, firing): updated on snapshot ticks, with the grid. */
     private combat!: Combat<Player>;
+    /** The drops lying about, and who takes them (#77). */
+    private drops!: Drops<Player>;
+    /** Scratch for what a ship held when a weapon killed it. */
+    private readonly heldScratch = createShip(0, 0);
+    private readonly held: number[] = [];
     /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
     private readonly devSpawn = new Map<WebSocket, { x: number; y: number }>();
     /** Dev-only loadouts asked for in the upgrade URL, until Hello. */
@@ -309,6 +318,10 @@ export class World {
             this.seed = seed;
             this.lives = new Lives(seed, this.asteroidCount);
             this.combat = new Combat(this.lives.index);
+            this.drops = new Drops(this.combat);
+            this.combat.onRockBreak = (index, landTick, players, send) => {
+                this.drops.fromRock(this.lives.index.field, index, landTick, players, send);
+            };
             this.brains = new Bots(this.botHost(), seed, this.botTarget);
             this.tick = this.tickAt(this.now());
         });
@@ -482,10 +495,12 @@ export class World {
         this.everyone.add(player);
         this.brains.sync(this.players.size);
         ws.send(encodeWelcome({ you: id, tick: this.tick, epochMs: this.epochMs, seed: this.seed }));
-        ws.send(this.lives.leaderMessage());
+        ws.send(this.lives.topMessage());
         // Before any snapshot: the rocks gone now or about to go, so the first prediction meets the same field.
         const broken = this.combat.brokenMessage(this.tick);
         if (broken) ws.send(broken);
+        const drops = this.drops.listMessage();
+        if (drops) ws.send(drops);
     }
 
     private onInput(player: Person | undefined, message: ArrayBuffer): void {
@@ -580,7 +595,12 @@ export class World {
             respawn: (bot, t, at) => this.lives.respawn(bot, t, at),
             has: (ship) => this.everyone.has(ship as Player),
             lockedBy: (bot) => this.combat.lockerOf(bot),
-            canFire: (bot, t) => this.combat.locked(bot, t) && this.combat.lockOf(bot).kind === LockKind.Ship && t >= this.combat.laserReady(bot),
+            canFire: (bot, t, rocks) => {
+                if (!this.combat.locked(bot, t) || t < this.combat.laserReady(bot)) return false;
+                const kind = this.combat.lockOf(bot).kind;
+                return kind === LockKind.Ship || (!!rocks && kind === LockKind.Rock);
+            },
+            drops: () => this.drops.list,
         };
     }
 
@@ -714,13 +734,19 @@ export class World {
         }
         for (const p of this.everyone) {
             const effects = combat.effectsOf(p);
+            // What a weapon would take from this ship, as it is when the hit lands (upgrades landing this tick count).
+            const held = effects.length > 0 && p.ship.alive ? this.heldBefore(p, effects) : undefined;
             const e = this.lives.step(p, p.lastBits, t, effects);
-            if (e === LifeEvent.Killed) combat.killed(killingHit(effects)!.value, t, this.everyone, this.trySendTo);
+            if (e === LifeEvent.Killed) {
+                combat.killed(this.lives.killer, t, this.everyone, this.trySendTo);
+                if (held) this.drops.fromKill(p.ship.x, p.ship.y, held, t, this.everyone, this.trySendTo);
+            }
             if ((e === LifeEvent.Died || e === LifeEvent.Killed) && p.loadout) {
                 // Dev only: the loadout again at the respawn, telegraphed like any upgrade.
                 for (const u of p.loadout) combat.telegraph(p, p.ship.respawnTick, { kind: EffectKind.Upgrade, value: u }, this.trySendTo);
             }
         }
+        this.drops.step(t, this.everyone, this.trySendTo);
         // Fire after everyone has flown this tick: a bolt is decided from where things are now.
         combat.fire(this.everyone, t, this.trySendTo);
         this.lives.endTick(this.everyone, t, this.trySendTo);
@@ -733,6 +759,12 @@ export class World {
         if (t % TICK_RATE === 0) this.closeIdle();
         this.tickMs.push(performance.now() - started);
         this.bytesPerTick.push(this.bytesSent - bytesBefore);
+    }
+
+    /** The upgrades `p` has once `effects` have landed on it, before anything kills it: what it could leave behind. */
+    private heldBefore(p: Player, effects: readonly Effect[]): readonly number[] {
+        applyGains(copyShip(p.ship, this.heldScratch), effects);
+        return heldUpgrades(this.heldScratch, this.held);
     }
 
     /** Once a second: free the slots of players who have sent nothing for IDLE_TIMEOUT_MS (a hidden tab, a bot). */
@@ -787,7 +819,7 @@ export class World {
             const msg = encodeSnapshot(
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
-                    leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore,
+                    top: this.lives.topRows, yourRank: this.lives.rankOf(p),
                     lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p), you: p.ship,
                 },
                 others,

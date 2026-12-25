@@ -1,31 +1,45 @@
+/* The how-to card and its "?" (#73, BC1): green type straight on the game, framed by corner
+   brackets, no fill. The "?" is a 26 px outlined key, filled green while the card is up. */
 .howto-reopen {
-    position: fixed; z-index: 20; width: 32px; height: 32px; padding: 0;
-    color: #fff; background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.7);
-    border-radius: 0; cursor: pointer; line-height: 1;
+    position: fixed; z-index: 20; width: 26px; height: 26px; padding: 0; box-sizing: border-box;
+    font-size: 18px; line-height: 1; color: #a6bcae; background: transparent; border: 1.5px solid #a6bcae;
+    border-radius: 0; cursor: pointer;
 }
-.howto-reopen:hover, .howto-reopen:focus-visible { border-color: #fff; outline: none; background: #000; }
+.howto-reopen:hover, .howto-reopen:focus-visible { color: #e8f5ec; border-color: #e8f5ec; outline: none; }
+.howto-reopen.up { color: #000; background: #5dff8a; border-color: #5dff8a; }
 
-/* A card by the ship. visibility keeps a hidden card (and its ×) out of the tab order. */
+/* visibility keeps a hidden card (and its ×) out of the tab order. */
 .howto-b {
-    position: fixed; z-index: 15; box-sizing: border-box; width: 270px; padding: 12px 34px 12px 14px;
-    color: #eee; text-align: left; line-height: 1.3;
-    background: rgba(8, 10, 14, 0.88); border: 1px solid rgba(255, 255, 255, 0.55);
+    position: fixed; z-index: 15; box-sizing: border-box; width: 330px; padding: 14px 16px 16px;
+    color: #e8f5ec; text-align: left; line-height: 1.3; font-size: 16px;
+    background:
+        linear-gradient(#5dff8a, #5dff8a) top left / 16px 2px no-repeat,
+        linear-gradient(#5dff8a, #5dff8a) top left / 2px 16px no-repeat,
+        linear-gradient(#5dff8a, #5dff8a) top right / 16px 2px no-repeat,
+        linear-gradient(#5dff8a, #5dff8a) top right / 2px 16px no-repeat,
+        linear-gradient(#5dff8a, #5dff8a) bottom left / 16px 2px no-repeat,
+        linear-gradient(#5dff8a, #5dff8a) bottom left / 2px 16px no-repeat,
+        linear-gradient(#5dff8a, #5dff8a) bottom right / 16px 2px no-repeat,
+        linear-gradient(#5dff8a, #5dff8a) bottom right / 2px 16px no-repeat;
+    /* The one backing in the HUD: the first thing a new player reads, often with ships behind it. */
+    background-color: rgba(0, 0, 0, 0.8);
+    text-shadow: 0 0 2px #000, 0 0 3px #000;
 }
 .howto-b.gone { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 250ms ease-out, visibility 0s 250ms; }
-/* The tail points at the ship. */
-.howto-b::before { content: ''; position: absolute; width: 10px; height: 10px; background: inherit; border: inherit; }
-.howto-b.beside::before { left: -6px; top: 56px; border-width: 0 0 1px 1px; transform: rotate(45deg); }
-.howto-b.below::before { top: -6px; left: calc(50% - 5px); border-width: 1px 0 0 1px; transform: rotate(45deg); }
-.howto-b .line { margin-bottom: 4px; }
-.howto-b .line b { color: #fff; font-weight: normal; }
-.howto-b kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 0.9em; height: 1.1em; padding: 0 4px; font: inherit; line-height: 1; color: #000; background: #ddd; vertical-align: middle; }
-.howto-b .rule { margin: 8px 0; color: #ddd; }
-.howto-b .go { color: #fff; }
+.howto-b .title { margin: 0 0 14px; font-size: 14px; letter-spacing: 2px; color: #5dff8a; }
+.howto-b .line { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.howto-b .keys { display: flex; gap: 6px; }
+.howto-b kbd {
+    display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 26px; height: 26px; padding: 0 4px;
+    font: inherit; font-size: 16px; line-height: 1; color: #e8f5ec; background: transparent; border: 1.5px solid #e8f5ec;
+}
+.howto-b .rule { margin: 12px 0 0; font-size: 13px; color: #a6bcae; }
+.howto-b .go { margin-top: 6px; font-size: 13px; color: #5dff8a; }
 .howto-b .go .arrow { display: inline-block; animation: howto-nudge 0.9s ease-in-out infinite; }
 .howto-b .x {
-    position: absolute; top: 2px; right: 2px; width: 36px; height: 36px; padding: 0;
-    font: inherit; font-size: 1.4em; color: #ccc; background: none; border: 0; cursor: pointer;
+    position: absolute; top: 8px; right: 16px; width: 26px; height: 26px; padding: 0; box-sizing: border-box;
+    font: inherit; font-size: 16px; color: #a6bcae; background: none; border: 1px solid #a6bcae; cursor: pointer;
 }
-.howto-b .x:hover, .howto-b .x:focus-visible { color: #fff; outline: 1px solid #fff; }
+.howto-b .x:hover, .howto-b .x:focus-visible { color: #e8f5ec; border-color: #e8f5ec; outline: none; }
 @keyframes howto-nudge { 50% { transform: translateX(4px); } }
 @media (prefers-reduced-motion: reduce) { .howto-b .go .arrow { animation: none; } }

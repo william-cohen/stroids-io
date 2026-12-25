@@ -134,6 +134,14 @@ workerd (a golden-hash test checks this).
   `stepPlayer` on their tick, so the client predicts them exactly. A broken rock is gone until
   it next crosses the world's seam, the same on every client, and a joiner is told the broken
   ones before its first snapshot.
+- **Drops** (#77). A special rock a laser breaks, or a ship a weapon kills, leaves one drop (a laser, thrusters,
+  points, a shield or a missile). The server rolls it when the shot is decided and tells everyone before the drop
+  *opens* (a rock's opens when it breaks, a kill's 15 ticks after the kill), so every client has it before its own
+  prediction reaches that tick. From then on, each tick, an open drop goes to the live ship within 60 units (the nearest,
+  then the lower id): positions are the server's ticks, which are the ticks every client stepped its ship at, so
+  who gets there first doesn't depend on lag. A claim is told to everyone (`DropTaken`) and lands on the claimer 15 ticks
+  later as an `Effect`, like a laser's hit, so thrusters (which change flight) stay predicted. You see yourself on a
+  drop about a round trip before you hear who got it: the price of that fairness, with no optimistic pickup.
 - **Bots** are ships with no socket, flown by the World itself (`worker/src/bots.ts`): each tick a bot's brain returns
   the same input bits a keyboard would, and they go through the same `stepPlayer` as anyone's. Clients draw them like
   any other ship, from the snapshot, under a `[bot] Name`; nothing about a bot is predicted, so nothing in the netcode
@@ -183,5 +191,5 @@ nearby-only snapshots, name lookups, clock sync) but uses better algorithms.
 
 ### Fonts
 
-The HUD font is VT323 (SIL OFL 1.1), self-hosted from
-`client/public/assets/fonts/vt323/` with its `OFL.txt`.
+The HUD font is Share Tech Mono (SIL OFL 1.1), self-hosted from
+`client/public/assets/fonts/share-tech-mono/` with its `OFL.txt`.

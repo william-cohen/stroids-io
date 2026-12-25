@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INPUT_THRUST, MsgType, RESPAWN_TICKS, SHIELD_LINGER_TICKS, SHIP_RADIUS, TICK_MS, asteroidAt, decodeLeader, encodeHello, encodeInput, makeField, messageType } from '@stroids/shared';
+import { INPUT_THRUST, MsgType, RESPAWN_TICKS, SHIELD_LINGER_TICKS, SHIP_RADIUS, TICK_MS, asteroidAt, decodeSnapshot, decodeTop, encodeHello, encodeInput, makeField, messageType } from '@stroids/shared';
 import { DEFAULT_WORLD_SEED, WORLD_FROM_ENV, startSim, type NetOptions } from './netsim';
 import { SILENT_MS } from '../../client/src/net/Session';
 import { CLOSE_POLICY, FLOOD_STRIKES, MAX_CATCH_UP, MSG_BURST, STALL_FREE_SPARE } from '../src/World';
@@ -204,42 +204,106 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
         console.log(JSON.stringify({ deathsSeen: seen.length, gaps: seen.map((s) => +s.gap.toFixed(2)), waited: seen.filter((s) => s.withSnapshot && s.interp - s.tick >= 1).length }));
     }, 30_000);
 
-    it('both tabs agree on the leader, by id and name; nobody leads at the start', async () => {
+    it('both tabs agree on the top 3, by id, score order and name; nobody ranks at the start', async () => {
         const sim = await startSim();
         const a = sim.join({ lagMs: 200, jitterMs: 30, seed: 1 });
         const b = sim.join({ lagMs: 200, jitterMs: 30, seed: 2 });
-        const leadersA: number[] = [];
-        const onLeader = a.session.onLeader.bind(a.session);
-        a.session.onLeader = (l) => { leadersA.push(l.id); onLeader(l); };
+        const topsA: number[][] = [];
+        const onTop = a.session.onTop.bind(a.session);
+        a.session.onTop = (t) => { topsA.push(t.entries.map((e) => e.id)); onTop(t); };
         await sim.run(400);
-        // The Leader message after Welcome says nobody, as no one has scored yet; then someone does.
-        expect(leadersA[0]).toBe(0);
+        // The Top message after Welcome says nobody, as no one has scored yet; then someone does.
+        expect(topsA[0]).toEqual([]);
         sim.wander(a, 1);
         sim.wander(b, 2);
         let agree = 0;
         let changes = 0;
-        let last = -1;
-        let leaderSeen = 0;
+        let last = '';
+        let seenRows = 0;
         for (let i = 0; i < 600; i++) {
             await sim.run(100);
             const la = a.session.latest!;
             const lb = b.session.latest!;
             if (la.tick !== lb.tick) continue; // compare like with like
-            expect(la.leaderId).toBe(lb.leaderId);
-            if (la.leaderId) {
-                leaderSeen++;
-                expect(a.session.leaderNow()!.name).toBe('sim');
-                expect(b.session.leaderNow()!.name).toBe('sim');
+            expect(la.top.map((r) => r.id)).toEqual(lb.top.map((r) => r.id));
+            expect(la.top.map((r) => r.score)).toEqual(lb.top.map((r) => r.score));
+            // Best first, and only ships with a score.
+            for (let k = 0; k < la.top.length; k++) {
+                expect(la.top[k].score).toBeGreaterThan(0);
+                if (k) expect(la.top[k].score).toBeLessThanOrEqual(la.top[k - 1].score);
             }
-            if (la.leaderId !== last) changes++;
-            last = la.leaderId;
+            // A ship with no score has no rank; one in the three has its place in it.
+            const place = (s: typeof la, you: number) => s.top.findIndex((r) => r.id === you) + 1;
+            for (const [c, snap] of [[a, la], [b, lb]] as const) {
+                const inTop = place(snap, c.session.welcome!.you);
+                if (inTop) expect(snap.yourRank).toBe(inTop);
+                else if (snap.you.score === 0) expect(snap.yourRank).toBe(0);
+            }
+            // Not every row is named yet (a Top may be a moment behind), but a named one is 'sim'.
+            for (const row of a.session.topNow()) expect(row.name).toBe('sim');
+            seenRows += a.session.topNow().length;
+            const key = la.top.map((r) => r.id).join();
+            if (key !== last) changes++;
+            last = key;
             agree++;
         }
         expect(agree).toBeGreaterThan(50);
-        expect(leaderSeen).toBeGreaterThan(0);
+        expect(seenRows).toBeGreaterThan(0);
         expect(changes).toBeGreaterThan(1);
-        expect(leadersA.length).toBeGreaterThan(1); // and a Leader message for every change after it
+        expect(topsA.length).toBeGreaterThan(1); // and a Top message for every change of the set after it
     }, 30_000);
+
+    it('every id in a snapshot\'s top 3 was named by a Top sent to that socket before it, through joins, leaves and deaths', async () => {
+        const sim = await startSim({ bots: 4 });
+        const world = sim.world as unknown as { webSocketClose(ws: unknown, code: number): void };
+        // Raw sockets see exactly what the World sent, in order: no network between.
+        const named = (frames: ArrayBuffer[]) => {
+            const known = new Set<number>();
+            const seen = { snapshots: 0, rows: 0, tops: 0, ranks: new Set<number>() };
+            for (const f of frames) {
+                const t = messageType(f);
+                if (t === MsgType.Top) {
+                    seen.tops++;
+                    for (const e of decodeTop(f)!.entries) known.add(e.id);
+                } else if (t === MsgType.Snapshot) {
+                    const snap = decodeSnapshot(f)!;
+                    seen.snapshots++;
+                    seen.ranks.add(snap.yourRank);
+                    for (const r of snap.top) {
+                        seen.rows++;
+                        expect(known.has(r.id), `snapshot at ${snap.tick} names ${r.id} before any Top did`).toBe(true);
+                    }
+                }
+            }
+            return seen;
+        };
+        const early = sim.rawSocket();
+        early.send(encodeHello('early'));
+        const clients = [sim.join({ lagMs: 0, jitterMs: 0, seed: 1 }), sim.join({ lagMs: 0, jitterMs: 0, seed: 2 })];
+        sim.wander(clients[0], 1);
+        sim.wander(clients[1], 2);
+        await sim.run(15_000);
+        // One leaves (maybe in the three), another arrives late, in the middle of a ranking.
+        world.webSocketClose(clients[0].ws, 1000);
+        const late = sim.rawSocket();
+        late.send(encodeHello('late'));
+        const lateClient = sim.join({ lagMs: 0, jitterMs: 0, seed: 3 });
+        sim.wander(lateClient, 3);
+        await sim.run(30_000);
+        world.webSocketClose(clients[1].ws, 1000);
+        await sim.run(15_000);
+        for (const sock of [early, late]) {
+            const seen = named(sock.received);
+            expect(seen.snapshots).toBeGreaterThan(100);
+            expect(seen.rows, 'someone ranked').toBeGreaterThan(0);
+            // The early socket sees the set change through the joins and leaves; the late one joined after most of that
+            // (whether the set changes again before the end depends on what the bots do), so it needs only the Top it was sent.
+            expect(seen.tops).toBeGreaterThan(sock === early ? 1 : 0);
+        }
+        // A Top is only sent when the set changed: no two in a row are the same set.
+        const sets = early.received.filter((f) => messageType(f) === MsgType.Top).map((f) => decodeTop(f)!.entries.map((e) => e.id).sort((x, y) => x - y).join());
+        for (let i = 1; i < sets.length; i++) expect(sets[i], `Top ${i}`).not.toBe(sets[i - 1]);
+    }, 60_000);
 });
 
 describe('the stall rule', () => {
@@ -421,13 +485,14 @@ describe('a stalled world, with real clients over the network', () => {
 });
 
 describe('the leader leaving', () => {
-    it('a tab joining after the leader left is not told the departed player leads', async () => {
+    it('a tab joining after the leader left is not told the departed player is in the top 3', async () => {
         const sim = await startSim({ asteroids: 0 });
         const a = sim.join({ lagMs: 0, jitterMs: 0 });
         a.bits = INPUT_THRUST; // a shielded ship scores nothing: thrust, and the shield ends 1 s later
         await sim.run(3000); // a scores and leads
         const aId = a.session.welcome!.you;
-        expect(a.session.latest!.leaderId).toBe(aId);
+        expect(a.session.latest!.top.map((r) => r.id)).toEqual([aId]);
+        expect(a.session.latest!.yourRank).toBe(1);
         const world = sim.world as unknown as {
             webSocketClose(ws: unknown, code: number): void;
             webSocketMessage(ws: unknown, m: ArrayBuffer): void;
@@ -435,7 +500,7 @@ describe('the leader leaving', () => {
         world.webSocketClose(a.ws, 1000); // the loop stops with nobody left
         const sent: ArrayBuffer[] = [];
         world.webSocketMessage({ send: (m: ArrayBuffer) => sent.push(m), close() {}, readyState: 1 }, encodeHello('b'));
-        const leaders = sent.filter((m) => messageType(m) === MsgType.Leader).map((m) => decodeLeader(m)!);
-        expect(leaders[0]).toEqual({ id: 0, name: '' });
+        const tops = sent.filter((m) => messageType(m) === MsgType.Top).map((m) => decodeTop(m)!);
+        expect(tops[0]).toEqual({ entries: [] });
     });
 });

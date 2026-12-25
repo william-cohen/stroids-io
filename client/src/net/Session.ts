@@ -1,7 +1,7 @@
 import {
-    EffectKind, LOCK_TICKS, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, Threat, breakRock, makeField, makeNearIndex,
-    type AsteroidField, type Died, type EffectAt, type Enter, type InputBits, type Leader, type Leave, type RockBreak, type Shot,
-    type Snapshot, type Welcome,
+    EffectKind, LOCK_TICKS, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, TOP_ROWS, Threat, breakRock, makeField, makeNearIndex,
+    type AsteroidField, type Died, type Drop, type DropTaken, type EffectAt, type Enter, type InputBits, type Leave, type RockBreak, type Shot,
+    type Snapshot, type Top, type Welcome,
 } from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
 import { ServerClock } from './ServerClock';
@@ -9,6 +9,8 @@ import { Predictor, type Pose } from '../predict/Predictor';
 
 /** Further behind than this (a background tab) and prediction restarts from the server. */
 const MAX_CATCH_UP_TICKS = 30;
+/** Names kept from Top messages: the last four sets of three. */
+const TOP_NAMES_KEPT = 12;
 /**
  * No snapshot for this long (they come every 67 ms, so 3 or 4 missing) and the server
  * or the line is stalled: predicted deaths are held (see Predictor.deathsHeld) until a
@@ -59,13 +61,13 @@ export class Session {
     maxAngleError = 0;
     /** The world's asteroid field, from Welcome's seed (the same one every client builds). */
     field: AsteroidField | undefined;
-    /** Who leads, by the server's last Leader message (id 0: nobody). */
-    leader: Leader = { id: 0, name: '' };
+    /** Our own name, for our row in `topNow` when we are outside the top 3 (the server's Top never names us then). */
+    ownName = '';
     /**
-     * Names from the last few Leader messages, by id. A Leader message arrives just before the
-     * snapshot that names its leader, so for a moment the latest snapshot still names the one before.
+     * Names from the last few Top messages, by id, oldest first. A Top message arrives just before
+     * the snapshot that names its ships, so for a moment the latest snapshot still names the set before.
      */
-    private readonly leaderNames = new Map<number, string>();
+    private readonly topNames = new Map<number, string>();
     /** Ticks the server says our own ship died on, from Died: what tests check predictions against. */
     readonly serverDeaths: number[] = [];
     /** Other ships' deaths not yet reached by the interp tick, oldest first. */
@@ -86,6 +88,10 @@ export class Session {
     private readonly shots: Shot[] = [];
     /** Rock breaks heard of and not yet taken by the drawing (`takeBreaks`), oldest first. */
     private readonly breaks: RockBreak[] = [];
+    /** The drops lying about, by id: told by the server, gone when taken or expired (#77). */
+    readonly drops = new Map<number, Drop>();
+    /** Drops taken, heard of and not yet taken by the drawing (`takeTaken`), oldest first. */
+    private readonly taken: Array<{ drop: Drop; ship: number; tick: number }> = [];
 
     /**
      * `send` puts one input on the wire, with `viewLag` (see the field). `asteroidCount` is for
@@ -111,12 +117,13 @@ export class Session {
         this.interp.leave(l.id);
     }
 
-    onLeader(l: Leader): void {
+    onTop(t: Top): void {
         if (!this.welcome) return;
-        this.leader = l;
-        this.leaderNames.delete(l.id);
-        this.leaderNames.set(l.id, l.name);
-        if (this.leaderNames.size > 4) this.leaderNames.delete(this.leaderNames.keys().next().value!);
+        for (const e of t.entries) {
+            this.topNames.delete(e.id);
+            this.topNames.set(e.id, e.name);
+        }
+        while (this.topNames.size > TOP_NAMES_KEPT) this.topNames.delete(this.topNames.keys().next().value!);
     }
 
     /**
@@ -153,6 +160,33 @@ export class Session {
     onEffect(e: EffectAt): void {
         if (!this.welcome) return;
         this.predictor.addEffect(e.tick, { kind: e.kind, value: e.value });
+    }
+
+    /**
+     * Drops were announced: one just decided, or after Welcome the list of those still there. A drop
+     * is told before its open tick, so we hold it until our own tick gets there (DropsView draws it then).
+     */
+    onDrops(list: Drop[]): void {
+        if (!this.welcome) return;
+        for (const d of list) this.drops.set(d.id, d);
+    }
+
+    /**
+     * Ship `t.ship` took drop `t.id` on `t.tick`: it is gone from the ground. If it was ours the upgrade
+     * lands on 15 ticks later and arrives as an Effect (`onEffect`); this is for drawing the drop fly there.
+     */
+    onDropTaken(t: DropTaken): void {
+        if (!this.welcome) return;
+        const drop = this.drops.get(t.id);
+        if (!drop) return;
+        this.drops.delete(t.id);
+        this.taken.push({ drop, ship: t.ship, tick: t.tick });
+        if (this.taken.length > 64) this.taken.shift();
+    }
+
+    /** Hand every drop taken since the last call to `visit`, oldest first. */
+    takeTaken(visit: (t: { drop: Drop; ship: number; tick: number }) => void): void {
+        for (const t of this.taken.splice(0)) visit(t);
     }
 
     /** Hand every shot heard of since the last call to `visit`, oldest first. */
@@ -192,16 +226,27 @@ export class Session {
         }
     }
 
-    /** The leader's name, id and score as the HUD should show them, or undefined while nobody leads. */
-    leaderNow(): { id: number; name: string; score: number } | undefined {
+    /**
+     * The top rows as the HUD should show them, best first, then our own row when we rank below the
+     * top 3. Our own score is predicted, not the server's older count (0 once we're predicted dead).
+     * A row whose name we haven't heard is left out: a snapshot never gets ahead of its Top, but
+     * it may lag behind it.
+     */
+    topNow(): { rank: number; id: number; name: string; score: number; you: boolean }[] {
         const snap = this.latest;
-        if (!snap || snap.leaderId === 0) return undefined;
+        const rows: { rank: number; id: number; name: string; score: number; you: boolean }[] = [];
+        if (!snap) return rows;
         const you = this.welcome?.you;
-        // Our own score is predicted, so if we lead show that rather than the server's older count.
-        // (0 once we're predicted dead, rather than the server's last count from before.)
-        const score = snap.leaderId === you ? this.predictor.state.score : snap.leaderScore;
-        const name = this.leaderNames.get(snap.leaderId) ?? '';
-        return { id: snap.leaderId, name, score };
+        snap.top.forEach((r, i) => {
+            const name = this.topNames.get(r.id);
+            if (name === undefined) return;
+            const isYou = r.id === you;
+            rows.push({ rank: i + 1, id: r.id, name, score: isYou ? this.predictor.state.score : r.score, you: isYou });
+        });
+        if (snap.yourRank > TOP_ROWS && you !== undefined) {
+            rows.push({ rank: snap.yourRank, id: you, name: this.ownName, score: this.predictor.state.score, you: true });
+        }
+        return rows;
     }
 
     onSnapshot(snap: Snapshot, nowMs: number): void {
@@ -279,6 +324,7 @@ export class Session {
         this.interp.update(interpTick);
         this.viewLag = Math.max(0, clock.tick - interpTick);
         const target = Math.floor(clock.tick);
+        for (const [id, d] of this.drops) if (d.expiryTick < target) this.drops.delete(id);
         if (!predictor.started || target - predictor.tick > MAX_CATCH_UP_TICKS) predictor.reset(this.latest);
         predictor.nowMs = nowMs;
         predictor.advanceTo(target, bits);

@@ -19,6 +19,17 @@ function rng(seed: number): () => number {
 const at = (x: number, y: number, angle = 0, vx = 0, vy = 0): ShipState => ({ x, y, vx, vy, angle, thrusting: false, alive: true, respawnTick: 0, score: 0, grace: false, shielded: false, shieldLinger: 0, lasers: 1, thrusters: 0, missile: false, bubble: false, bubbleReadyTick: 0 });
 
 describe('Interpolator', () => {
+    it('carries the bubble through a blend, so the other ship\'s bubble is drawn', () => {
+        const i = new Interpolator();
+        i.enter(3, 'Bo');
+        i.add(3, 10, { ...at(0, 0), bubble: true, bubbleReadyTick: 0 });
+        i.add(3, 12, { ...at(5, 0), bubble: true, bubbleReadyTick: 12 + 90 });
+        i.update(11);
+        expect(i.get(3)!.pose).toMatchObject({ bubble: true, bubbleReadyTick: 0 });
+        i.update(12);
+        expect(i.get(3)!.pose).toMatchObject({ bubble: true, bubbleReadyTick: 102 });
+    });
+
     it('hits the snapshots exactly and blends between them', () => {
         const i = new Interpolator();
         i.enter(7, 'Ada');
