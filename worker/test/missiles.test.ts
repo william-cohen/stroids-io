@@ -105,6 +105,29 @@ describe('Missiles: firing', () => {
         expect(w.missiles.stats.fired).toBe(2);
     });
 
+    it('fires only at a target seen in the cone: a lock held by grace waits for it to come back, as a bolt does', () => {
+        let pressing = false;
+        const a = shooter(5000, 5000);
+        a.bits = () => (pressing ? INPUT_FIRE_MISSILE : 0);
+        const b = ship(2, 5400, 5000);
+        const w = world([a, b]);
+        w.run(LOCK_TICKS + 2 * SNAPSHOT_EVERY);
+        expect(w.combat.locked(a, w.t)).toBe(true);
+        // Out of the arc, still in range: once a lock update has seen it go, grace holds the lock and E held fires nothing.
+        b.ship.y = 5400; b.ship.x = 5000;
+        w.run(SNAPSHOT_EVERY);
+        pressing = true;
+        w.run(2 * SNAPSHOT_EVERY);
+        expect(w.combat.locked(a, w.t)).toBe(true);
+        expect(w.combat.seen(a)).toBe(false);
+        expect(w.missiles.stats.fired).toBe(0);
+        // Back in the cone: it goes at the next lock update.
+        b.ship.x = 5400; b.ship.y = 5000;
+        w.run(2 * SNAPSHOT_EVERY);
+        expect(w.combat.seen(a)).toBe(true);
+        expect(w.missiles.stats.fired).toBe(1);
+    });
+
     it('fires nothing without the launcher, without a lock, or while spawn-protected', () => {
         const bare = ship(1, 5000, 5000, 0, fireHeld);
         const w1 = world([bare, ship(2, 5400, 5000)]);

@@ -72,6 +72,8 @@ export class Missiles<P extends Fighter> {
             if (!s.alive || s.shielded || !s.missile || !(p.lastBits & INPUT_FIRE_MISSILE)) continue;
             const l = this.launcher(p);
             if (t < l.readyAt || !this.combat.locked(p, t) || this.combat.lockOf(p).kind !== LockKind.Ship) continue;
+            // As a bolt (#84): grace holds the lock, not the aim. E held fires once the target is back in the cone.
+            if (!this.combat.seen(p)) continue;
             const target = this.combat.lockTarget(p);
             if (!target || !target.ship.alive || target.ship.shielded) continue;
             l.readyAt = t + MISSILE_COOLDOWN_TICKS;

@@ -59,10 +59,11 @@ describe('wire codec', () => {
     it('puts the protocol in byte 1 of Welcome, and decodes no Welcome of another', () => {
         const w = new Uint8Array(encodeWelcome({ you: 1, tick: 1, epochMs: 1, seed: 1 }));
         expect(welcomeProtocol(w)).toBe(PROTOCOL_VERSION);
-        // The Welcome of protocol 1 (before the byte): 19 bytes, `you` where the version is now.
+        // The Welcome of protocol 1 (before the byte): 19 bytes, `you` where the version is now (any `you` but
+        // the version's own number; one that is would still fail on length).
         const v1 = new Uint8Array(19);
         v1[0] = MsgType.Welcome;
-        v1[1] = 7;
+        v1[1] = 9;
         expect(decodeWelcome(v1)).toBeNull();
         expect(welcomeProtocol(v1)).not.toBe(PROTOCOL_VERSION);
         const next = w.slice();
