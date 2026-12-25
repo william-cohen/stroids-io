@@ -24,10 +24,12 @@ import {
     messageType,
     snapshotBytes,
     type InputBits,
+    type MissileState,
     type OtherShip,
     type ShipState,
 } from '@stroids/shared';
 import { Combat } from './Combat';
+import { Missiles } from './Missiles';
 import { Lives, type LivesStats } from './lives';
 import { Samples, type Summary } from './samples';
 import { ShipGrid } from './ShipGrid';
@@ -228,6 +230,9 @@ export class World {
     private lives!: Lives<Player>;
     /** Locks (later, firing): updated on snapshot ticks, with the grid. */
     private combat!: Combat<Player>;
+    /** Missiles in flight (#79). */
+    private missiles!: Missiles<Player>;
+    private readonly missilesInView: MissileState[] = [];
     /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
     private readonly devSpawn = new Map<WebSocket, { x: number; y: number }>();
     /** Dev-only loadouts asked for in the upgrade URL, until Hello. */
@@ -256,7 +261,8 @@ export class World {
         this.production = env.ENV === 'production';
         const cap = Math.floor(Number(env.MAX_PLAYERS ?? MAX_PLAYERS));
         this.maxPlayers = Math.max(1, Math.min(MAX_PLAYERS_LIMIT, Number.isFinite(cap) ? cap : MAX_PLAYERS));
-        this.snapshotBuf = new ArrayBuffer(snapshotBytes(this.maxPlayers));
+        // A ship has at most one missile out (the cooldown outlasts its flight), or two if it dies and finds a launcher again.
+        this.snapshotBuf = new ArrayBuffer(snapshotBytes(this.maxPlayers, 2 * this.maxPlayers));
         this.maxPerIp = this.production ? Number(env.MAX_CONNECTIONS_PER_IP ?? DEFAULT_MAX_CONNECTIONS_PER_IP) : 0;
         void ctx.blockConcurrencyWhile(async () => {
             let epochMs = await ctx.storage.get<number>('epochMs');
@@ -270,6 +276,7 @@ export class World {
             this.seed = seed;
             this.lives = new Lives(seed, this.asteroidCount);
             this.combat = new Combat(this.lives.index);
+            this.missiles = new Missiles(this.lives.index, this.combat);
             this.tick = this.tickAt(this.now());
         });
     }
@@ -494,6 +501,7 @@ export class World {
         if (p) {
             this.lives.forget(p);
             this.combat.forget(p);
+            this.missiles.forget(p);
         }
         this.players.delete(ws);
         if (this.players.size === 0) this.stopLoop();
@@ -620,6 +628,9 @@ export class World {
         }
         // Fire after everyone has flown this tick: a bolt is decided from where things are now.
         combat.fire(this.players, t, this.trySendTo);
+        // Missiles out already fly this tick (a hit lands on the next); new ones fly from the next.
+        this.missiles.step(this.players, t, this.trySendTo);
+        this.missiles.fire(this.players, t);
         this.lives.endTick(this.players, t, this.trySendTo);
         if (t % SNAPSHOT_EVERY === 0) {
             const snapshotStarted = performance.now();
@@ -645,6 +656,7 @@ export class World {
         for (const p of this.players.values()) all.push(p);
         grid.build(all);
         this.combat.update(all, grid, t);
+        this.missiles.beginSnapshots();
         const enterR2 = VIEW_RADIUS * VIEW_RADIUS;
         const keepR = VIEW_RADIUS + VIEW_LEAVE_MARGIN;
         for (const p of all) {
@@ -683,10 +695,12 @@ export class World {
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
                     leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore,
-                    lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p), you: p.ship,
+                    lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p),
+                    missileReady: this.missiles.missileReady(p), you: p.ship,
                 },
                 others,
                 this.snapshotBuf,
+                this.missiles.inView(p, this.missilesInView),
             );
             p.minLead = NO_INPUT_LEAD;
             this.trySend(p, msg);

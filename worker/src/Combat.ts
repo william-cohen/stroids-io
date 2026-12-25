@@ -184,6 +184,11 @@ export class Combat<P extends Fighter> {
         return this.locks.get(p) ?? NO_LOCK;
     }
 
+    /** The ship `p`'s lock is on (kind Ship), as of the last update. */
+    lockTarget(p: P): P | undefined {
+        return this.locks.get(p)?.target as P | undefined;
+    }
+
     /** Whether `p` holds a complete lock at tick `t`. */
     locked(p: P, t: number): boolean {
         const lock = this.locks.get(p);
@@ -311,6 +316,14 @@ export class Combat<P extends Fighter> {
         let list = this.queue.get(tick);
         if (!list) this.queue.set(tick, (list = []));
         list.push({ victim: p, effect });
+    }
+
+    /**
+     * A hit that can't be telegraphed (a missile's Pierce, #79): queued to land on `p` on `tick`, the
+     * next one, and told to nobody. The snapshot after shows the death, as a correction.
+     */
+    strike(p: P, tick: number, effect: Effect): void {
+        this.schedule(p, tick, effect);
     }
 
     /**
