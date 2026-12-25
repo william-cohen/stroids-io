@@ -48,8 +48,31 @@ export interface Bolt<P> {
 /** One player's lock. `target` is the ship it is on (kind Ship); `id` is its id, or the rock's index. */
 interface Lock extends LockView {
     target: Fighter | undefined;
-    /** The last tick the target was in the arc and in range. */
-    lastSeen: number;
+    /**
+     * Ticks owed for time the target was out of the arc or range: up by SNAPSHOT_EVERY each
+     * update it is out, down as much (to 0) each update it is in. Past LOCK_GRACE_TICKS the lock
+     * is lost. So one long absence loses it after the grace, a brief wobble is forgiven, and a
+     * target out more often than in can't be held however short each absence is.
+     */
+    away: number;
+    /**
+     * Whether the target was in the arc and range at the last update. Grace keeps a lock while
+     * its target wobbles out; a bolt goes only at a target seen.
+     */
+    seen: boolean;
+}
+
+/** Counters for tests and the stats route. */
+export interface CombatStats {
+    /** Ships whose lock update threw (only a non-finite ship can); their lock is cleared. */
+    lockErrors: number;
+    /** Bolts fired, and how they came out (#76); `landed` counts effects landed, `kills` ships killed by one. */
+    shots: number;
+    hits: number;
+    rocks: number;
+    wide: number;
+    landed: number;
+    kills: number;
 }
 
 /**
@@ -63,20 +86,20 @@ interface Lock extends LockView {
  * every reader asks about by tick. Everything here works on Fighters, people or bots alike.
  *
  * The lock is the server's alone; the client only draws what the snapshot says. It is updated
- * once per snapshot tick (`update`, after the World has built its ShipGrid), so `since` and
- * `lastSeen` are snapshot ticks.
+ * once per snapshot tick (`update`, after the World has built its ShipGrid), so `since` is a
+ * snapshot tick. It never moves while the lock lasts, so the victim's countdown stays exact.
  *
  * The rules (#74): a live ship that isn't spawn-protected locks the one target nearest its
  * nose within LOCK_RANGE and LOCK_ARC; ships before special rocks, always (a ship coming into
  * the arc takes over from a rock, even a finished lock). A lock is kept until its target is
  * out of the arc or range for more than LOCK_GRACE_TICKS, or at once when the target dies, is
- * protected or leaves. So two targets in the arc never take turns: the first keeps it. A new
+ * protected or leaves. Out "for more than LOCK_GRACE_TICKS" is a leaky bucket (`away`),
+ * not a gap: in-out-in-out can't hold a target that is out most of the time. So two targets in the arc never take turns: the first keeps it. A new
  * target starts from zero.
  */
 export class Combat<P extends Fighter> {
     private readonly locks = new Map<P, Lock>();
-    /** The last tick `update` ran, to tell a stall's skipped ticks from time that passed. */
-    private lastUpdate = -1;
+    readonly stats: CombatStats = { lockErrors: 0, shots: 0, hits: 0, rocks: 0, wide: 0, landed: 0, kills: 0 };
     // Scratch for the queries, so `update` allocates nothing once warm.
     private readonly near: P[] = [];
     private shooter: ShipState | undefined;
@@ -88,8 +111,6 @@ export class Combat<P extends Fighter> {
     private readonly queue = new Map<number, Array<Landing<P>>>();
     /** The effects landing this tick (`land`), by ship. */
     private readonly due = new Map<P, Effect[]>();
-    /** Counters for tests and the overlay. */
-    readonly stats = { shots: 0, hits: 0, rocks: 0, wide: 0, landed: 0, kills: 0 };
     private readonly lasers = new Map<P, Laser<P>>();
     // Scratch for deciding a bolt.
     private readonly inTheWay: number[] = [];
@@ -106,20 +127,22 @@ export class Combat<P extends Fighter> {
      * and `grid` holds them as of now.
      */
     update(players: Iterable<P>, grid: ShipGrid<P>, t: number): void {
-        // After a stall the World skips ticks: nobody flew in them, so they count for neither the
-        // lock nor its grace.
-        const skipped = this.lastUpdate >= 0 ? t - this.lastUpdate - SNAPSHOT_EVERY : 0;
-        this.lastUpdate = t;
         for (const p of players) {
             let lock = this.locks.get(p);
             if (!lock) {
-                lock = { kind: LockKind.None, id: 0, since: 0, target: undefined, lastSeen: 0 };
+                lock = { kind: LockKind.None, id: 0, since: 0, target: undefined, away: 0, seen: false };
                 this.locks.set(p, lock);
-            } else if (skipped > 0 && lock.kind !== LockKind.None) {
-                lock.since += skipped;
-                lock.lastSeen += skipped;
             }
-            this.updateOne(p, lock, grid, t);
+            try {
+                this.updateOne(p, lock, grid, t);
+            } catch (err) {
+                // Only a non-finite ship can throw (the rock query checks its input): don't let it
+                // stop everyone else's locks and the snapshots after them.
+                this.shooter = undefined;
+                clear(lock);
+                this.stats.lockErrors++;
+                console.error('lock update failed', p.id, err);
+            }
         }
     }
 
@@ -144,8 +167,7 @@ export class Combat<P extends Fighter> {
             }
         }
         if (lock.kind === LockKind.Ship) {
-            if (heldSeen) lock.lastSeen = t;
-            if (t - lock.lastSeen <= LOCK_GRACE_TICKS) return;
+            if (keep(lock, heldSeen)) return;
             clear(lock);
         }
         if (best) return start(lock, LockKind.Ship, best.id, best, t);
@@ -159,8 +181,7 @@ export class Combat<P extends Fighter> {
         asteroidsNear(this.index, t, s.x, s.y, LOCK_RANGE, this.visitRock);
         this.shooter = undefined;
         if (lock.kind === LockKind.Rock) {
-            if (this.heldRockSeen) lock.lastSeen = t;
-            if (t - lock.lastSeen <= LOCK_GRACE_TICKS) return;
+            if (keep(lock, this.heldRockSeen)) return;
             clear(lock);
         }
         if (this.bestRock >= 0) start(lock, LockKind.Rock, this.bestRock, undefined, t);
@@ -253,8 +274,10 @@ export class Combat<P extends Fighter> {
      * After every ship has stepped tick `t`: fire. A live, unprotected ship holding INPUT_FIRE_LASER
      * with a complete lock and its laser ready fires its first bolt now and the rest of its volley
      * LASER_VOLLEY_TICKS apart (one per `lasers`), each rolled on its own as it goes. The laser is
-     * ready again LASER_COOLDOWN_TICKS after the first. A volley stops if the shooter dies or its
-     * target dies, leaves or is protected.
+     * ready again LASER_COOLDOWN_TICKS after the first. A bolt goes only at a target in the arc
+     * and range at the last update: while grace holds a lock on one out of it, Q held and the
+     * volley wait. A volley stops if the shooter dies, its lock is lost, or its target dies,
+     * leaves or is protected.
      */
     fire(players: Everyone<P>, t: number, send: Send<P>): void {
         for (const p of players.values()) {
@@ -264,6 +287,12 @@ export class Combat<P extends Fighter> {
             if (l.volley) {
                 if (t < l.volley.next) continue;
                 const v = l.volley;
+                const held = this.locks.get(p);
+                if (!held || held.kind !== v.aim.kind || held.id !== v.aim.id || held.since !== v.aim.since) {
+                    l.volley = undefined; // the lock it was fired on is gone: so is the rest of it
+                    continue;
+                }
+                if (!held.seen) continue; // out of the cone: it waits while the lock holds
                 const bolt = this.decide(p, v.aim, v.target, t);
                 if (!bolt) {
                     l.volley = undefined;
@@ -276,6 +305,7 @@ export class Combat<P extends Fighter> {
             }
             if (!(p.lastBits & INPUT_FIRE_LASER) || t < l.readyAt || !this.locked(p, t)) continue;
             const lock = this.locks.get(p)!;
+            if (!lock.seen) continue; // grace holds the lock, not the aim: Q held fires once it is back in the cone
             const aim: LockView = { kind: lock.kind, id: lock.id, since: lock.since };
             const target = lock.target as P | undefined;
             const bolt = this.decide(p, aim, target, t);
@@ -428,12 +458,20 @@ function lockable(f: Fighter): boolean {
     return f.ship.alive && !f.ship.shielded;
 }
 
+/** Count this update into the lock's `away`; whether it is kept. */
+function keep(lock: Lock, seen: boolean): boolean {
+    lock.seen = seen;
+    lock.away = seen ? Math.max(0, lock.away - SNAPSHOT_EVERY) : lock.away + SNAPSHOT_EVERY;
+    return lock.away <= LOCK_GRACE_TICKS;
+}
+
 function clear(lock: Lock): void {
     lock.kind = LockKind.None;
     lock.id = 0;
     lock.since = 0;
     lock.target = undefined;
-    lock.lastSeen = 0;
+    lock.away = 0;
+    lock.seen = false;
 }
 
 function start(lock: Lock, kind: LockKind, id: number, target: Fighter | undefined, t: number): void {
@@ -441,5 +479,6 @@ function start(lock: Lock, kind: LockKind, id: number, target: Fighter | undefin
     lock.id = id;
     lock.since = t;
     lock.target = target;
-    lock.lastSeen = t;
+    lock.away = 0;
+    lock.seen = true;
 }
