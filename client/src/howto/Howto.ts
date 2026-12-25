@@ -1,4 +1,4 @@
-import type { InputBits } from '@stroids/shared';
+import { LOCK_TICKS, TICK_RATE, type InputBits } from '@stroids/shared';
 import { FONT } from '../game/font';
 import { isPhone } from '../game/hud/layout';
 import { HowtoState } from './state';
@@ -102,7 +102,7 @@ class ShipCard {
         this.el.innerHTML = `
             <div class="title">HOW TO PLAY</div>
             ${controls}
-            <div class="rule">Rocks kill. Stay alive and your score climbs; top score leads.</div>
+            <div class="rule">Hold a ship in the green cone for ${LOCK_TICKS / TICK_RATE} s to lock on. One hit kills, rocks too.</div>
             <div class="go">thrust and you're off <span class="arrow">&gt;</span></div>
             <button class="x" aria-label="Close">x</button>`;
         const x = this.el.querySelector('.x') as HTMLButtonElement;
