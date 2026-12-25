@@ -5,7 +5,7 @@
  * short of the victim's ship the missile is drawn at that moment.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MISSILE_RADIUS, SHIP_RADIUS, createShip, type ShipState } from '@stroids/shared';
+import { INPUT_THRUST, MISSILE_RADIUS, SHIP_RADIUS, createShip, type ShipState } from '@stroids/shared';
 import type { Missiles } from '../src/Missiles';
 import { startSim, type NetOptions, type SimClient } from './netsim';
 
@@ -180,5 +180,44 @@ describe('missiles over a simulated network (real World, real client Sessions)',
         expect(r.phantom).toBeLessThanOrEqual(1);
         expect(r.lateTicks.median).toBeGreaterThan(2);
         expect(r.gap.median).toBeGreaterThan(20);
+    });
+});
+
+describe('a third ship takes the missile', () => {
+    /**
+     * Victim `v` sits still; `c` sits `ahead` units in front of it on the missile's line, so the
+     * missile hits c first. v's prediction can't see c ahead of time: if c takes it within a round
+     * trip of when it would reach v, v predicts a hit that never comes.
+     */
+    async function cross(ahead: number) {
+        const sim = await startSim({ asteroids: 0 });
+        const net = { lagMs: 200, jitterMs: 30 };
+        const v = sim.join({ ...net, seed: 1 });
+        const c = sim.join({ ...net, seed: 2 });
+        await sim.run(3000);
+        // Wake both from spawn protection, then park them.
+        v.bits = c.bits = INPUT_THRUST;
+        await sim.run(1500);
+        v.bits = c.bits = 0;
+        await sim.run(1500);
+        sim.place(v, 5000, 5000);
+        sim.place(c, 5000 - ahead, 5000);
+        await sim.run(2000);
+        const w = sim.world as unknown as Inside;
+        const vp = [...w.players.values()].find((p) => p.ship.x === 5000)!;
+        const launcher: WP = { id: 65000, ship: createShip(4400, 5000), visible: new Set(), lastBits: 0 };
+        w.missiles.launch(launcher, vp, w.tick);
+        await sim.run(3000);
+        const pv = v.session.predictor;
+        return { vAlive: pv.state.alive, cAlive: c.session.predictor.state.alive, vPredictedDeaths: pv.predictedDeaths.length, vServerDeaths: v.session.serverDeaths.length, undone: pv.lifeMispredictions };
+    }
+
+    it.for([60, 90, 120, 160, 250])('with the third ship %i units in front of the victim: no phantom death', { timeout: 60_000 }, async (ahead) => {
+        const r = await cross(ahead);
+        process.stdout.write(`${JSON.stringify({ ahead, ...r })}\n`);
+        expect(r.cAlive).toBe(false);
+        expect(r.vServerDeaths).toBe(0);
+        expect(r.vPredictedDeaths).toBe(0);
+        expect(r.undone).toBe(0);
     });
 });

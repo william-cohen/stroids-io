@@ -197,6 +197,21 @@ export class Missiles<P extends Fighter> {
         return out;
     }
 
+    /** The nearest missile chasing `p`, for a bot to run from. */
+    chasing(p: P): MissileState | undefined {
+        let best: MissileState | undefined;
+        let bestD = Infinity;
+        for (const f of this.flying) {
+            if (f.target !== p) continue;
+            const d = (f.m.x - p.ship.x) ** 2 + (f.m.y - p.ship.y) ** 2;
+            if (d < bestD) {
+                bestD = d;
+                best = f.m;
+            }
+        }
+        return best;
+    }
+
     /** How many are flying, for tests and the buffer. */
     get count(): number {
         return this.flying.length;

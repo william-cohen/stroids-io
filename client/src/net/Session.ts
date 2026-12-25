@@ -32,6 +32,12 @@ const DEATH_WAIT_TICKS = 30;
  * MISSILE_BLEND_NEAR, so one launched close by is still where it really is before it can touch us.
  */
 export const MISSILE_BLEND_TICKS = 10;
+/**
+ * Another ship this near a missile's path to us (from where it is to where we are, in a snapshot)
+ * may take it first, which prediction can't see: from then on that missile isn't run forward but
+ * drawn behind like any other, and the server's word settles whether it hits us.
+ */
+export const MISSILE_CONTEST_RANGE = 150;
 export const MISSILE_BLEND_FAR = 300;
 export const MISSILE_BLEND_NEAR = 60;
 
@@ -257,6 +263,7 @@ export class Session {
         this.lastSnapshotAt = nowMs;
         for (const o of snap.others) this.interp.add(o.id, snap.tick, o.ship);
         this.missileTracks.add(snap.tick, snap.missiles);
+        this.noteContested(snap);
         this.noteThreats(snap);
         this.overdue = this.predictor.overdue(snap);
         if (snap.inputLead !== NO_INPUT_LEAD && snap.inputLead > 0) this.silenced = false;
@@ -281,6 +288,24 @@ export class Session {
         }
         this.maxError = Math.max(this.maxError, this.predictor.lastError);
         this.maxAngleError = Math.max(this.maxAngleError, this.predictor.lastAngleError);
+    }
+
+    /** Mark the missiles chasing us that another ship is near the path of (see MISSILE_CONTEST_RANGE). Once marked, for good. */
+    private noteContested(snap: Snapshot): void {
+        const { contested } = this.predictor;
+        const you = this.welcome!.you;
+        for (const id of contested) if (!snap.missiles.some((m) => m.id === id)) contested.delete(id);
+        const r2 = MISSILE_CONTEST_RANGE * MISSILE_CONTEST_RANGE;
+        for (const m of snap.missiles) {
+            if (m.target !== you || contested.has(m.id)) continue;
+            for (const o of snap.others) {
+                if (o.id === m.shooter || !o.ship.alive || o.ship.shielded) continue;
+                if (segmentDist2(o.ship.x, o.ship.y, m.x, m.y, snap.you.x, snap.you.y) <= r2) {
+                    contested.add(m.id);
+                    break;
+                }
+            }
+        }
     }
 
     private noteThreats(snap: Snapshot): void {
@@ -355,8 +380,9 @@ export class Session {
             if (at) missiles.push({ id: m.id, shooter: m.shooter, target: m.target, ...at, chasingUs: true });
         }
         for (const [id, was] of before) {
-            // Chasing us last frame and not now: prediction ended it (or a snapshot said it was gone).
-            if (was.chasingUs && !chasing.has(id) && !burst.has(id)) {
+            // Chasing us last frame and not now: prediction ended it (or a snapshot said it was gone),
+            // unless it is now contested, and drawn behind instead.
+            if (was.chasingUs && !chasing.has(id) && !burst.has(id) && !predictor.contested.has(id)) {
                 const end = this.missileTracks.get(id)?.end;
                 this.addBurst(id, was.x, was.y, end?.why ?? MissileEnd.Ship);
             }
@@ -409,4 +435,16 @@ function find(list: readonly MissileState[] | undefined, id: number): MissileSta
     if (!list) return undefined;
     for (const m of list) if (m.id === id) return m;
     return undefined;
+}
+
+/** Squared distance from (px, py) to the segment from (ax, ay) to (bx, by). */
+function segmentDist2(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    let u = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+    u = Math.max(0, Math.min(1, u));
+    const ex = px - ax - u * dx;
+    const ey = py - ay - u * dy;
+    return ex * ex + ey * ey;
 }

@@ -188,6 +188,11 @@ export class Predictor {
     missileMispredictions = 0;
     /** The missiles chasing us after the last tick stepped. */
     readonly missiles: MissileState[] = [];
+    /**
+     * Missiles chasing us that we don't run forward, by id (Session sets it): another ship is near
+     * their path and may take them first, which we can't see ahead. Their hit waits for the server.
+     */
+    readonly contested = new Set<number>();
     private readonly replayMissiles: MissileState[] = [];
     private readonly seedMissiles: MissileState[] = [];
     private readonly rockContact: RockContact = { rock: -1, u: -1 };
@@ -438,6 +443,7 @@ export class Predictor {
         if (!this.predictMissiles || !this.life) return out;
         const you = this.life.id;
         for (const m of snap.missiles) {
+            if (this.contested.has(m.id)) continue;
             if (m.target === you || (m.target === 0 && had?.some((h) => h.id === m.id))) out.push(m);
         }
         return out;

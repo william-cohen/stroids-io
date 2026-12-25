@@ -586,6 +586,9 @@ export class World {
             has: (ship) => this.everyone.has(ship as Player),
             lockedBy: (bot) => this.combat.lockerOf(bot),
             canFire: (bot, t) => this.combat.locked(bot, t) && this.combat.lockOf(bot).kind === LockKind.Ship && t >= this.combat.laserReady(bot),
+            canFireMissile: (bot, t) => bot.ship.missile && this.combat.locked(bot, t) && this.combat.lockOf(bot).kind === LockKind.Ship
+                && t >= this.missiles.missileReady(bot),
+            missileChasing: (bot) => this.missiles.chasing(bot),
         };
     }
 
