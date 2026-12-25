@@ -23,7 +23,7 @@ import {
     type ShipState,
 } from '@stroids/shared';
 import { BOT_TARGET, Bots, type BotHost } from './bots';
-import { Combat } from './Combat';
+import { Combat, type CombatStats } from './Combat';
 import { Lives, type LivesStats } from './lives';
 import { Samples, type Summary } from './samples';
 import { ShipGrid } from './ShipGrid';
@@ -156,7 +156,7 @@ export interface Bot extends Player {
 }
 
 /** Counters for tests and the debug overlay; not part of the game. */
-export interface WorldStats extends LivesStats {
+export interface WorldStats extends LivesStats, CombatStats {
     /** People, not bots. */
     players: number;
     bots: number;
@@ -257,7 +257,7 @@ export class World {
     private combat!: Combat<Player>;
     /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
     private readonly devSpawn = new Map<WebSocket, { x: number; y: number }>();
-    private readonly stats: Omit<WorldStats, 'players' | 'bots' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats> = {
+    private readonly stats: Omit<WorldStats, 'players' | 'bots' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats | keyof CombatStats> = {
         loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, kicked: 0,
         snapshotsSent: 0, snapshotBytes: 0, othersSent: 0, enters: 0, leaves: 0,
     };
@@ -409,6 +409,7 @@ export class World {
         return {
             ...this.stats,
             ...this.lives.stats,
+            ...this.combat.stats,
             players: this.players.size,
             bots: this.bots.size,
             sockets: this.ctx.getWebSockets().length,
