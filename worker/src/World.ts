@@ -10,6 +10,7 @@ import {
     VIEW_LEAVE_MARGIN,
     VIEW_RADIUS,
     EffectKind,
+    LockKind,
     LifeEvent,
     Upgrade,
     applyUpgrade,
@@ -575,6 +576,7 @@ export class World {
             respawn: (bot, t, at) => this.lives.respawn(bot, t, at),
             has: (ship) => this.everyone.has(ship as Player),
             lockedBy: (bot) => this.combat.lockerOf(bot),
+            canFire: (bot, t) => this.combat.locked(bot, t) && this.combat.lockOf(bot).kind === LockKind.Ship && t >= this.combat.laserReady(bot),
         };
     }
 
