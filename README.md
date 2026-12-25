@@ -30,7 +30,8 @@ after it. You score 10 points a second alive, 250 for a kill and 100 for a Point
 - A shield bubble: it takes a bolt, then is down for 3 s.
 - A missile launcher: E fires a missile at the ship you have locked (13 s between missiles). It homes, but slowly,
   and a ship at full speed can outrun it; a rock stops it, and it goes through a bubble. MISSILE INBOUND means one is
-  after you.
+  after you. E with no launcher says NO MISSILE; E without a ship locked says NO LOCK (a missile needs a ship, not
+  a rock).
 - Points: 100. An upgrade you already have the most of is worth 100 points instead.
 
 The how-to card says the short version the first time you play (and once more for anyone who closed the old card).
@@ -176,7 +177,10 @@ workerd (a golden-hash test checks this).
   any other ship, from the snapshot, under a `[bot] Name`; nothing about a bot is predicted, so nothing in the netcode
   changes. They exist only while a person is connected (the first Hello adds them, the last leave removes them, so an
   empty world still sleeps), 16 of them, one fewer for each person past the fourth. `BOTS=n` overrides the 16; tests and
-  load runs use `BOTS=0`. They never count toward `MAX_PLAYERS`.
+  load runs use `BOTS=0`. They never count toward `MAX_PLAYERS`. How hard they fight is two numbers side by side in
+  `bots.ts`: `BOT_FIRE_PAUSE` (the ticks a bot waits after a shot, on top of its aim) and
+  `FIGHT_CHANCE_BASE`/`FIGHT_CHANCE_AGGRESSION` (how often one picks a fight); `worker/test/balance.test.ts`
+  measures a change (`BAL_WORLDS=48 BAL_SECONDS=300 npx vitest run test/balance.test.ts` in `worker/`).
 - **Locks** are the server's (`worker/src/Combat.ts`): hold a ship or a special rock in your 60° arc within 600
   for 2 s. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
   and the server tests ship targets where your screen drew them, from a 16-tick history of positions, up to
