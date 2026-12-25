@@ -133,8 +133,14 @@ export class Threats {
             m.ptrArc.draw(`${p}`, (gg) => arc(gg, 0, 0, sz + 8, -Math.PI / 2, -Math.PI / 2 + TAU * Math.max(0.02, p), 3, col, 1)).position.set(e.x, e.y);
         } else m.ptrArc.hide();
         const cs = Math.cos(e.a), side = Math.abs(cs) > 0.5;
-        m.name.set(namePieces(k.name, col), { size: 13, ax: side ? (cs > 0 ? 1 : 0) : 0.5, ls: 0.5, st: 4 },
-            side ? e.x - cs * (sz + 12) : clamp(e.x, 70, w - 70), side ? e.y : e.y - Math.sin(e.a) * (sz + 16));
+        if (phone && side) {
+            // A phone is too narrow for the name beside the arrow (it would run over your own ship):
+            // under it, flush with the screen's edge.
+            m.name.set(namePieces(k.name, col), { size: 13, ax: cs > 0 ? 1 : 0, ls: 0.5, st: 4, maxW: w / 2 - 70 }, cs > 0 ? w - 8 : 8, e.y + sz + 14);
+        } else {
+            m.name.set(namePieces(k.name, col), { size: 13, ax: side ? (cs > 0 ? 1 : 0) : 0.5, ls: 0.5, st: 4 },
+                side ? e.x - cs * (sz + 12) : clamp(e.x, 70, w - 70), side ? e.y : e.y - Math.sin(e.a) * (sz + 16));
+        }
     }
 
     private drawWarning(ts: readonly HudThreat[], inbound: boolean, w: number, h: number): void {

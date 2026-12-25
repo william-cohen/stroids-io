@@ -55,6 +55,8 @@ export class BoltView {
     private readonly p: Point = { x: 0, y: 0 };
     /** What has been shown, for scripts (window.__stroids). */
     readonly shown = { bolts: 0, hits: 0, wide: 0, rocks: 0, breaks: 0, late: 0 };
+    /** One of our own bolts has landed, on the frame it is drawn landing (its word goes in the HUD). */
+    onLanded: (shot: Shot) => void = () => {};
 
     constructor(camera: Container) {
         camera.addChild(this.g);
@@ -129,6 +131,7 @@ export class BoltView {
         }
         if (f.landedMs < 0) {
             f.landedMs = 0;
+            if (shot.shooter === scene.you) this.onLanded(shot);
             if (shot.result === ShotResult.Ship) {
                 this.bursts.push({ x: f.to.x, y: f.to.y, ageMs: 0, lifeMs: SPARK_MS, color, rock: false, seed: shot.fireTick });
                 this.shown.hits++;

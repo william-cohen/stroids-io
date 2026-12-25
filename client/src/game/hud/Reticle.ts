@@ -72,7 +72,8 @@ export class Reticle {
         const on = at.x > 24 && at.x < w - 24 && at.y > 24 && at.y < h - bottom;
         if (!on) {
             this.hideOnTarget();
-            this.drawEdge(lock, at, w, h, isPhone(w) ? 150 : 34);
+            // A target that is also locking you has its red pointer at the edge: ours sits inside it.
+            this.drawEdge(lock, at, w, h, isPhone(w) ? 150 : 34, shared ? 80 : 34);
             return;
         }
         this.edgeArrow.hide();
@@ -109,7 +110,8 @@ export class Reticle {
         const tx = clamp(x, 64, w - 64);
         if (lock.name) this.name.set(namePieces(lock.name, A), { size: 13, ax: 0.5, ls: 0.5, a: 0.9 }, tx, y - (shared ? 70 : r + 16));
         else this.name.hide();
-        const ty = y + (shared ? 50 : r) + 22;
+        // Kept on screen: a target near the bottom still shows its chance.
+        const ty = Math.min(y + (shared ? 50 : r) + 22, isPhone(w) ? h - 190 : h - 46);
         if (lock.locked && armed) {
             const al = 0.7 + 0.3 * pulse(t, 1.5);
             const g = this.fire.draw('box', (gg) => boxS(gg, -52, -12, 104, 24, 2, A, 1));
@@ -124,8 +126,8 @@ export class Reticle {
     }
 
     /** The arrow at the screen's edge for a target off screen, with its fill and the hit chance. */
-    private drawEdge(lock: HudLock, at: { x: number; y: number }, w: number, h: number, bottom: number): void {
-        const e = edgePoint(w, h, at.x, at.y, 34, bottom);
+    private drawEdge(lock: HudLock, at: { x: number; y: number }, w: number, h: number, bottom: number, inset: number): void {
+        const e = edgePoint(w, h, at.x, at.y, inset, bottom + inset - 34);
         const col = lock.locked ? A : PALETTE.white, sz = 11;
         const tri = xf([sz, 0, -sz * 0.7, -sz * 0.85, -sz * 0.7, sz * 0.85], 0, 0);
         const g = this.edgeArrow.draw(lock.locked ? 1 : 0, (gg) => {
