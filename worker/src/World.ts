@@ -14,7 +14,6 @@ import {
     Upgrade,
     applyUpgrade,
     createShip,
-    killingHit,
     decodeHello,
     decodeInput,
     encodeEnter,
@@ -612,7 +611,7 @@ export class World {
             }
             const effects = combat.effectsOf(p);
             const e = this.lives.step(p, p.lastBits, t, effects);
-            if (e === LifeEvent.Killed) combat.killed(killingHit(effects)!.value, t, this.players, this.trySendTo);
+            if (e === LifeEvent.Killed) combat.killed(this.lives.killer, t, this.players, this.trySendTo);
             if ((e === LifeEvent.Died || e === LifeEvent.Killed) && p.loadout) {
                 // Dev only: the loadout again at the respawn, telegraphed like any upgrade.
                 for (const u of p.loadout) combat.telegraph(p, p.ship.respawnTick, { kind: EffectKind.Upgrade, value: u }, this.trySendTo);

@@ -11,13 +11,14 @@
  * The order effects arrive in never matters: a step applies them by kind (upgrades, then points,
  * then hits), and within a kind they commute.
  */
+import { TICK_RATE } from '../constants';
 import { MAX_LASERS, MAX_THRUSTERS, type ShipState } from './ship';
 
 /** How far ahead the server announces a decision: a bolt's flight, 0.5 s. */
 export const TELEGRAPH_TICKS = 15;
 
 export const EffectKind = {
-    /** A laser bolt lands. One kills, unless a bubble takes it (#78). `value`: the shooter's id. */
+    /** A laser bolt lands. One kills, unless a bubble that is up takes it (#78). `value`: the shooter's id. */
     Bolt: 1,
     /** A hit the bubble doesn't stop (a missile, #79). `value`: the shooter's id. */
     Pierce: 2,
@@ -69,16 +70,64 @@ export function applyGains(s: ShipState, effects: readonly Effect[]): void {
     for (const e of effects) if (e.kind === EffectKind.Points) s.score += e.value;
 }
 
+/** The bubble is down this long (3 s) from the hit it took, then it blocks again. */
+export const BUBBLE_RECHARGE_TICKS = 3 * TICK_RATE;
+
+/** Whether `s`'s bubble blocks a bolt landing on `tick`: owned, and past its recharge (the tick it returns on counts). */
+export function bubbleUp(s: ShipState, tick: number): boolean {
+    return s.bubble && tick >= s.bubbleReadyTick;
+}
+
 /**
- * The hit that kills, of those landing together on one tick: the one from the lowest shooter id,
- * so server and client agree whatever order they heard of them in. (#78 skips the bolt a bubble
- * takes; a Pierce is never taken.) Undefined when there is no hit.
+ * Whether `s`'s bubble blocks on `tick` once `effects` have been applied to it: what `stepPlayer`
+ * sees when the hits come, since upgrades land first. For a caller that must ask before the step
+ * (the server, to credit the killer of a ship the step will reset).
  */
-export function killingHit(effects: readonly Effect[]): Effect | undefined {
-    let best: Effect | undefined;
-    for (const e of effects) {
-        if (!isHit(e)) continue;
-        if (!best || e.value < best.value || (e.value === best.value && e.kind < best.kind)) best = e;
+export function bubbleUpWith(s: ShipState, tick: number, effects: readonly Effect[]): boolean {
+    if (s.bubble) return tick >= s.bubbleReadyTick;
+    for (const e of effects) if (e.kind === EffectKind.Upgrade && e.value === Upgrade.Bubble) return true;
+    return false;
+}
+
+/** Whether `a` comes before `b` for the credit: the lower shooter id, then the Bolt before the Pierce. */
+function earlier(a: Effect, b: Effect): boolean {
+    return a.value < b.value || (a.value === b.value && a.kind < b.kind);
+}
+
+/** The index of the first hit in `effects` that is the earliest by `earlier`, among Bolts only if `boltsOnly`; -1 if none. */
+function firstHit(effects: readonly Effect[], boltsOnly: boolean, skip: number): number {
+    let best = -1;
+    for (let i = 0; i < effects.length; i++) {
+        const e = effects[i];
+        if (i === skip || (boltsOnly ? e.kind !== EffectKind.Bolt : !isHit(e))) continue;
+        if (best < 0 || earlier(e, effects[best])) best = i;
     }
     return best;
+}
+
+/**
+ * The bolt a bubble that is up takes, of those landing together on one tick: the one from the
+ * lowest shooter id, so server and client agree whatever order they heard of them in. A Pierce is
+ * never taken, and a bubble takes one bolt only. Undefined if there is none.
+ */
+export function absorbedBolt(effects: readonly Effect[]): Effect | undefined {
+    const i = firstHit(effects, true, -1);
+    return i < 0 ? undefined : effects[i];
+}
+
+/**
+ * The hit that kills, of those landing together on one tick: the one from the lowest shooter id,
+ * so server and client agree whatever order they heard of them in. If the ship's bubble is up
+ * (`bubble`) it first takes `absorbedBolt`, and that one doesn't count. Undefined when nothing
+ * kills (no hit, or only the one the bubble took).
+ */
+export function killingHit(effects: readonly Effect[], bubble = false): Effect | undefined {
+    const skip = bubble ? firstHit(effects, true, -1) : -1;
+    const i = firstHit(effects, false, skip);
+    return i < 0 ? undefined : effects[i];
+}
+
+/** Whether a bolt that landed on `tick` was taken by `s`'s bubble: its recharge began on that tick. */
+export function tookBolt(s: ShipState, tick: number): boolean {
+    return s.bubble && s.bubbleReadyTick === tick + BUBBLE_RECHARGE_TICKS;
 }
