@@ -55,7 +55,7 @@ export interface BotHost<H extends BotShip> {
     /** Whether the bot has the launcher, a complete lock on a ship and its missile ready at tick `t` (#79). */
     canFireMissile?(bot: H, t: number): boolean;
     /** The nearest missile chasing the bot, if any (#79): it runs from it. */
-    missileChasing?(bot: H): { x: number; y: number } | undefined;
+    missileChasing?(bot: H): { id: number; born: number; x: number; y: number } | undefined;
     /** Bring the dead bot back at `at` on tick `t`, as `Lives.step` would at a point of its own. */
     respawn(bot: H, t: number, at: { x: number; y: number }): void;
     /** Whether this ship is still in the world: one that left is no target, whatever its frozen ship says. */
@@ -92,6 +92,12 @@ const SCAN_RADIUS = 1400;
 const MAX_ROCKS = 48;
 /** A rock this near can hide a bot from a missile chasing it (#79); farther, it just runs. */
 const FLEE_ROCK_RANGE = 450;
+/**
+ * A bot notices a missile chasing it this many ticks after launch, or up to MISSILE_NOTICE_SPREAD
+ * more (0.3 to 1.3 s), rolled for each missile: noticed at once, flat out it would always get away.
+ */
+export const MISSILE_NOTICE_TICKS = 9;
+export const MISSILE_NOTICE_SPREAD = 30;
 /** The headings tried when the intended one is blocked: every 15 degrees. */
 const PLAN_STEP = ANGLE_UNITS / 24;
 
@@ -176,6 +182,8 @@ interface Rec<H extends BotShip> {
     fireAt: number;
     /** The same for its missile, if it has the launcher. */
     missileAt: number;
+    /** The last missile seen chasing it, and the tick it notices that one. */
+    missileSeen: { id: number; at: number } | undefined;
     /** The last think, for the scripts that ask why a bot died. */
     last: { t: number; worst: number; soonest: number; lapsed: boolean; mode: Mode };
 }
@@ -261,7 +269,7 @@ export class Bots<H extends BotShip> {
             h, name, rand, temper, mode: 'wander', target: undefined, until: 0, calmUntil: this.host.tick + 60 + Math.floor(rand() * 150),
             wx: at.x, wy: at.y, waypointUntil: 0, aim: h.ship.angle, thrust: false, cone: 600,
             nextThink: this.host.tick + Math.floor(rand() * temper.react), coastUntil: 0, side: rand() < 0.5 ? 1 : -1,
-            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity, missileAt: Infinity,
+            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity, missileAt: Infinity, missileSeen: undefined,
             last: { t: 0, worst: 0, soonest: Infinity, lapsed: false, mode: 'wander' },
         };
         h.ship.angle = wrapAngle(Math.floor(rand() * ANGLE_UNITS));
@@ -430,7 +438,11 @@ export class Bots<H extends BotShip> {
         let aim = s.angle;
         let thrust = false;
         let cone = 600;
-        const missile = this.host.missileChasing?.(rec.h);
+        let missile = this.host.missileChasing?.(rec.h);
+        if (missile && rec.missileSeen?.id !== missile.id) {
+            rec.missileSeen = { id: missile.id, at: missile.born + MISSILE_NOTICE_TICKS + Math.floor(rec.rand() * MISSILE_NOTICE_SPREAD) };
+        }
+        if (missile && t < rec.missileSeen!.at) missile = undefined;
         const locker = missile ? undefined : this.host.lockedBy?.(rec.h);
         if (missile) {
             // A missile is chasing it: run, behind a rock if one is near enough, else flat out away.

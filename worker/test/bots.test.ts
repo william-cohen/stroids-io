@@ -273,6 +273,27 @@ describe('the bots in a World', () => {
         expect(firstViews).toBeGreaterThanOrEqual(3);
     });
 
+    it('with the launcher (#79) they fire missiles on a lock, and one chased runs, behind a rock when there is one', async () => {
+        vi.useRealTimers();
+        const s = await setup({}, 11);
+        const missiles = (s.w as unknown as { missiles: { stats: Record<string, number> } }).missiles;
+        const a = s.join();
+        const me = a.ship()!;
+        for (let t = 1; t <= 30 * 240; t++) {
+            for (const b of s.w.bots) (b.ship as { missile?: boolean }).missile = true;
+            s.step();
+            me.alive = true; me.x = 5000; me.y = 5000; // a ghost that stays put
+        }
+        const { fired, ships, rocks } = missiles.stats;
+        const { flights, shelters } = s.w.brains.stats;
+        process.stdout.write(`${JSON.stringify({ fired, ships, rocks, flights, shelters })}\n`);
+        expect(fired).toBeGreaterThan(5);
+        expect(ships).toBeGreaterThan(0); // they hit
+        expect(ships).toBeLessThan(fired); // and they escape some
+        expect(flights).toBeGreaterThan(0);
+        expect(shelters).toBeGreaterThan(0);
+    });
+
     it('with BOTS=0 a World is exactly as before: nobody extra in the snapshots, and the stats say so', async () => {
         const s = await setup({ BOTS: 0, MAX_PLAYERS: MAX_PLAYERS });
         const a = s.join();
