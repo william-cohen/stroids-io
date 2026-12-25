@@ -12,13 +12,16 @@ export const isPhone = (w: number): boolean => w < PHONE_WIDTH;
  * Where the warning's first line sits: slot 0 at the top, or slot 1 lower down, where it goes
  * while a ship is in slot 0 (so the words never run through one).
  */
-export const warnY = (w: number, h: number, slot = 0): number => (isPhone(w) ? 112 : Math.round(h * 0.12)) + slot * 130;
+export const warnY = (w: number, h: number, slot = 0): number => (isPhone(w) ? 112 : Math.round(h * 0.12)) + slot * (isPhone(w) ? 150 : 130);
 
 /** The warning's words, round its first line at `y`: half as wide as it may grow, and its two lines. */
 export const warnRect = (w: number, y: number): Rect => (isPhone(w) ? [20, y - 22, w - 20, y + 50] : [w / 2 - 330, y - 30, w / 2 + 330, y + 56]);
 
 /** The desktop corner block: name, score, the weapon rows, thrusters. */
-export const cornerRect = (h: number): Rect => [0, h - M - KEY - 64 - 60, 400, h];
+export const cornerRect = (h: number): Rect => [0, h - M - KEY - 64 - 46, 400, h];
+
+/** The desktop top 3: title, three rows and your own. */
+export const top3Rect = (w: number): Rect => [w - M - 290, 0, w, 156];
 
 /** Whether a circle at (x, y) of radius r touches rectangle `b`. */
 export function circleInRect(b: Rect, x: number, y: number, r: number): boolean {
@@ -84,6 +87,8 @@ export function phoneButtons(w: number, h: number): Record<'laser' | 'missile' |
 /** How far in from each screen edge an edge pointer sits (more at the bottom of a phone, over the buttons). */
 /** A phone's top edge pointers sit below the corner, the leader line and the warning. */
 export const PHONE_TOP = 170;
+/** A phone's bottom edge pointers, and the lowest a ring is drawn on its ship, sit this far up: clear of the buttons. */
+export const PHONE_BOTTOM = 185;
 
 /**
  * Where a pointer to screen point (tx, ty) sits on the screen's edge, inset, on the line from the

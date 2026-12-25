@@ -1,7 +1,7 @@
 import type { Container } from 'pixi.js';
 import type { HudThreat } from './HudState';
 import { Label, Line, Shape, TAU, arc, boxS, clamp, inward, ln, namePieces, poly, polyF, pulse, ring, xf } from './draw';
-import { edgePoint, isPhone, PHONE_TOP, warnY } from './layout';
+import { edgePoint, isPhone, PHONE_BOTTOM, PHONE_TOP, warnY } from './layout';
 import { PALETTE } from './palette';
 
 const { red: RED, amber: AMBER } = PALETTE;
@@ -97,7 +97,7 @@ export class Threats {
     private drawAttacker(k: HudThreat, at: { x: number; y: number }, me: { x: number; y: number }, w: number, h: number): void {
         const m = this.mark(k.id), col = colOf(k), r = 50;
         const phone = isPhone(w);
-        const e = edgePoint(w, h, at.x, at.y, 34, phone ? 150 : 34, phone ? PHONE_TOP : 34);
+        const e = edgePoint(w, h, at.x, at.y, 34, phone ? PHONE_BOTTOM : 34, phone ? PHONE_TOP : 34);
         if (e.inside) {
             m.ptr.hide();
             m.ptrArc.hide();
@@ -149,7 +149,9 @@ export class Threats {
         if (side) {
             // Under the arrow, flush with the screen's edge: beside it, the name would run over your
             // own ship on a phone, and over your own pointer's hit chance when you lock them back.
-            m.name.set(namePieces(k.name, col), { size: 13, ax: cs > 0 ? 1 : 0, ls: 0.5, st: 4, maxW: w / 2 - 70 }, cs > 0 ? w - 8 : 8, e.y + sz + 14 + room);
+            // Over it instead where under it would reach a phone's buttons or the screen's bottom.
+            const below = e.y + sz + 14 + room, ny = below > (phone ? h - 150 : h - 12) ? e.y - sz - 14 - room : below;
+            m.name.set(namePieces(k.name, col), { size: 13, ax: cs > 0 ? 1 : 0, ls: 0.5, st: 4, maxW: w / 2 - 70 }, cs > 0 ? w - 8 : 8, ny);
         } else {
             m.name.set(namePieces(k.name, col), { size: 13, ax: side ? (cs > 0 ? 1 : 0) : 0.5, ls: 0.5, st: 4 },
                 side ? e.x - cs * (sz + 12) : clamp(e.x, 70, w - 70), side ? e.y : e.y - Math.sin(e.a) * (sz + 16 + room));

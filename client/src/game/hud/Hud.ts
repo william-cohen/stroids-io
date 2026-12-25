@@ -6,7 +6,7 @@ import { Corner } from './Corner';
 import { Reticle } from './Reticle';
 import { Threats } from './Threats';
 import { Shape } from './draw';
-import { circleInRect, cornerRect, isPhone, quietRects, rockAlpha, warnRect, warnY } from './layout';
+import { circleInRect, cornerRect, isPhone, quietRects, rockAlpha, top3Rect, warnRect, warnY, type Rect } from './layout';
 
 /**
  * The HUD (#73, BC1 "Cone"), drawn over the game with no panels: the lock cone round your ship
@@ -36,6 +36,7 @@ export class Hud {
     private slot = 0;
     private dead = false;
     private cornerFade = 1;
+    private topFade = 1;
 
     /** `world` is the camera (the cone goes in it at index `underIndex`); `screen` a container over everything. */
     constructor(world: Container, underIndex: number, screen: Container) {
@@ -85,19 +86,19 @@ export class Hud {
         this.reticle.draw(lock, at, armed, shared, s.nowMs, w, h, shared ? this.threats.pointers.get(lock!.id) : undefined, this.slot);
         this.tags.draw(s.ships, me, lock?.kind === 'ship' ? lock.id : undefined, this.attackers, toScreen, w, h);
         this.notes.draw(s.notes, mine, s.nowMs);
-        // Your target, or a ship locking you, down in the corner block: the block steps back to 30%.
-        let behind = false;
-        if (mine && !isPhone(w)) {
-            const box = cornerRect(h);
-            if (at && lock) behind = circleInRect(box, at.x, at.y, 44);
-            for (const t of s.threats) if (!behind) {
+        // Your target, or a ship locking you, behind the corner block or the top 3: that text steps back to 30%.
+        const behind = (box: Rect): boolean => {
+            if (!mine || isPhone(w)) return false;
+            if (at && lock && circleInRect(box, at.x, at.y, 44)) return true;
+            return s.threats.some((t) => {
                 const p = toScreen(t.x, t.y);
-                behind = circleInRect(box, p.x, p.y, 50);
-            }
-        }
-        this.cornerFade += ((behind ? 0.3 : 1) - this.cornerFade) * 0.25;
+                return circleInRect(box, p.x, p.y, 46);
+            });
+        };
+        this.cornerFade += ((behind(cornerRect(h)) ? 0.3 : 1) - this.cornerFade) * 0.25;
+        this.topFade += ((behind(top3Rect(w)) ? 0.3 : 1) - this.topFade) * 0.25;
         this.corner.draw(s, this.cornerFade);
-        this.top3.draw(s.top, w);
+        this.top3.draw(s.top, w, this.topFade);
         this.death.draw(s);
     }
 
@@ -111,7 +112,8 @@ export class Hud {
             const box = warnRect(w, warnY(w, h, slot));
             return s.ships.some((sh) => {
                 const p = toScreen(sh.x, sh.y);
-                return circleInRect(box, p.x, p.y, 56 + margin);
+                // Its ring (50) and the name tag under it.
+                return circleInRect(box, p.x, p.y, 72 + margin);
             });
         };
         if (this.slot === 0) return onSlot(0, 0) && !onSlot(1, 0) ? 1 : 0;

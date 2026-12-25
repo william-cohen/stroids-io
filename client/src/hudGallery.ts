@@ -124,6 +124,12 @@ const PRESETS: Record<string, Scene> = {
         ships: [{ ...vega, x: -500, y: 280 }], rocks: ROCKS,
         state: (s) => { s.me.angle = toward(-500, 280); s.candidate = true; lock(s, { ...vega, x: -500, y: 280 }, 1.5, 80); },
     },
+    /** Your target up behind the top 3, at the top edge (seen live). */
+    topright: {
+        far: true,
+        ships: [{ ...vega, x: 520, y: -320 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = toward(520, -320); s.candidate = true; lock(s, { ...vega, x: 520, y: -320 }, 0.6, 80); s.laser.left = 3; },
+    },
     /** Someone locking you from near the top centre, where the warning sits (seen live, #72). */
     topship: {
         far: true,
@@ -147,6 +153,15 @@ const PRESETS: Record<string, Scene> = {
             { x: -140, y: 90, k: 2 }, { x: -60, y: 100, k: 1, special: true }, { x: 40, y: 110, k: 3 }, { x: 140, y: 90, k: 1, special: true },
         ],
         state: (s) => { s.me.angle = -Math.PI / 2; },
+    },
+    /** On a phone: your target low on the screen, and an attacker off the bottom-left, both by the buttons (seen live). */
+    low: {
+        far: true,
+        ships: [{ ...vega, x: 60, y: 300 }, { ...orion, x: -330, y: 520 }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = toward(60, 300); s.candidate = true; lock(s, { ...vega, x: 60, y: 300 }, 1.5, 52);
+            s.threats = [{ id: orion.id, name: orion.name, x: -330, y: 520, progress: 0.5, locked: false, since: 100 }];
+        },
     },
     /** Hit a rock that is still on your ship's spot, a big one, with a violet one by it. */
     rockdeath: {

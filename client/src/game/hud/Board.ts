@@ -1,4 +1,4 @@
-import type { Container } from 'pixi.js';
+import { Container } from 'pixi.js';
 import type { HudDeath, HudNote, HudShip, HudState, HudTopRow } from './HudState';
 import { Label, Line, Shape, TAU, arc, clamp, easeOut, fmt, measureText, namePieces, ring, sat } from './draw';
 import { M, isPhone } from './layout';
@@ -9,18 +9,22 @@ import { PALETTE as P } from './palette';
  * green, and your own row under them if you are outside. On a phone, one line: the leader.
  */
 export class Top3 {
+    private readonly parent = new Container();
     private readonly title: Label;
     private readonly rows: Array<{ rank: Label; name: Line; score: Label }> = [];
     private readonly lead: Line;
     /** One digit's width at the row size, measured once the font is in. */
     private digit = 0;
 
-    constructor(private readonly parent: Container) {
-        this.title = new Label(parent, 1, 0);
-        this.lead = new Line(parent, 0);
+    constructor(parent: Container) {
+        parent.addChild(this.parent);
+        this.title = new Label(this.parent, 1, 0);
+        this.lead = new Line(this.parent, 0);
     }
 
-    draw(top: readonly HudTopRow[], w: number): void {
+    /** `fade` dims the desktop rows (something you are fighting is behind them). */
+    draw(top: readonly HudTopRow[], w: number, fade = 1): void {
+        this.parent.alpha = isPhone(w) ? 1 : fade;
         if (isPhone(w)) {
             this.title.hide();
             for (const r of this.rows) this.hideRow(r);

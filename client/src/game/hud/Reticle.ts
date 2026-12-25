@@ -1,7 +1,7 @@
 import type { Container } from 'pixi.js';
 import type { HudLock } from './HudState';
 import { Label, Line, Shape, TAU, arc, boxS, clamp, dashRing, disc, easeOut, lerp, ln, namePieces, poly, polyF, pulse, ring, sat, xf } from './draw';
-import { KEY, M, PHONE_TOP, edgePoint, isPhone, warnY } from './layout';
+import { KEY, M, PHONE_BOTTOM, PHONE_TOP, edgePoint, isPhone, warnY } from './layout';
 import { PALETTE } from './palette';
 
 const A = PALETTE.green;
@@ -71,12 +71,12 @@ export class Reticle {
         if (lock.locked && this.lockedAtMs < 0) this.lockedAtMs = nowMs;
         if (!lock.locked) this.lockedAtMs = -1;
 
-        const bottom = isPhone(w) ? 150 : 24;
+        const bottom = isPhone(w) ? PHONE_BOTTOM : 24;
         const on = at.x > 24 && at.x < w - 24 && at.y > 24 && at.y < h - bottom;
         if (!on) {
             this.hideOnTarget();
             // A target that is also locking you has its red pointer at the edge: ours sits inside it.
-            this.drawEdge(lock, at, w, h, isPhone(w) ? 150 : 34, shared ? 80 : 34, ptr, slot);
+            this.drawEdge(lock, at, w, h, isPhone(w) ? PHONE_BOTTOM : 34, shared ? 80 : 34, ptr, slot);
             return;
         }
         this.edgeArrow.hide();
@@ -114,12 +114,15 @@ export class Reticle {
         // Kept on screen: a target near the bottom still shows its chance. On a desktop, when the
         // words below would land on the corner block's rows, they and the name stack above instead.
         let ty = Math.min(y + (shared ? 50 : r) + 22, isPhone(w) ? h - 190 : h - 46), ny = top, hy = ty + 34;
-        if (!isPhone(w) && tx < 440 + 60 && ty + 44 > h - M - KEY - 104) {
+        // On a phone, words that would reach the buttons do the same.
+        if (isPhone(w) ? y + r + 22 + 44 > h - 150 : tx < 440 + 60 && ty + 44 > h - M - KEY - 104) {
             // All three above the ring, the chance nearest it (the corner block fades under the ring).
             hy = top - 4;
             ty = hy - 30;
             ny = ty - 28;
         }
+        // No room above a target at the top edge: its name goes under the words instead.
+        if (ny < 14) ny = hy + 26;
         if (lock.name) this.name.set(namePieces(lock.name, A), { size: 13, ax: 0.5, ls: 0.5, a: 0.9 }, tx, ny);
         else this.name.hide();
         if (lock.locked && armed) {
@@ -146,8 +149,9 @@ export class Reticle {
                 ring(gg, 0, 0, R, 1.5, col, 0.35);
                 arc(gg, 0, 0, R, -Math.PI / 2, -Math.PI / 2 + TAU * p, 3, col, 1);
             }).position.set(ptr.x, ptr.y);
-            const side = Math.abs(Math.cos(ptr.a)) > 0.5;
-            const tx = side ? ptr.x - Math.cos(ptr.a) * (R + 26) : ptr.x, ty = side ? ptr.y : ptr.y - Math.sin(ptr.a) * (R + 16);
+            // Inward of a side pointer; beside one at the top or bottom (its name is under or over it).
+            const side = Math.abs(Math.cos(ptr.a)) > 0.5, right = ptr.x < w / 2;
+            const tx = side ? ptr.x - Math.cos(ptr.a) * (R + 26) : ptr.x + (right ? 1 : -1) * (R + 24), ty = ptr.y;
             this.edgeText.set(`${lock.hit}%`, { size: 17, fill: col, ls: 1, st: 3 }, clamp(tx, 28, w - 28), clamp(ty, 40, h - bottom - 6));
             return;
         }
