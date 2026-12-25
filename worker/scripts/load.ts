@@ -50,10 +50,13 @@ import type { Pose } from '../../client/src/predict/Predictor';
 // ---------------------------------------------------------------- options
 
 const argv = new Map<string, string>();
-for (let i = 2; i < process.argv.length; i += 2) {
+for (let i = 2; i < process.argv.length; i++) {
     const k = process.argv[i];
-    if (!k.startsWith('--') || process.argv[i + 1] === undefined) throw new Error(`bad argument ${k}; see the header of load.ts`);
-    argv.set(k.slice(2), process.argv[i + 1]);
+    if (!k.startsWith('--')) throw new Error(`bad argument ${k}; see the header of load.ts`);
+    // A flag with no value (--abort-on-link, --estimate) is true.
+    const next = process.argv[i + 1];
+    if (next === undefined || next.startsWith('--')) argv.set(k.slice(2), 'true');
+    else argv.set(k.slice(2), process.argv[++i]);
 }
 const num = (k: string, d: number) => {
     const v = Number(argv.get(k) ?? d);
