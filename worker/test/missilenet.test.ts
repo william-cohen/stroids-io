@@ -5,7 +5,9 @@
  * short of the victim's ship the missile is drawn at that moment.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INPUT_THRUST, MISSILE_RADIUS, SHIP_RADIUS, createShip, type ShipState } from '@stroids/shared';
+import { DropKind, INPUT_THRUST, LockKind, MISSILE_RADIUS, MISSILE_SPEED, SHIP_RADIUS, ShotResult, TELEGRAPH_TICKS, createShip, type ShipState } from '@stroids/shared';
+import type { Combat, Send } from '../src/Combat';
+import type { Drops } from '../src/Drops';
 import type { Missiles } from '../src/Missiles';
 import { startSim, type NetOptions, type SimClient } from './netsim';
 
@@ -13,7 +15,63 @@ beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 interface WP { id: number; ship: ShipState; visible: Set<WP>; lastBits: number }
-interface Inside { players: Map<WebSocket, WP>; missiles: Missiles<WP>; tick: number }
+interface Inside {
+    players: Map<WebSocket, WP>; missiles: Missiles<WP>; combat: Combat<WP>; drops: Drops<WP>; tick: number; trySendTo: Send<WP>;
+}
+
+/**
+ * The two shots of #79's attack, on top of the missiles: every second a Shield drop where each ship
+ * without a bubble will be in two ticks, so it really picks one up (a Pierce goes through it); and a
+ * decided bolt (Combat.shoot, from a ship not in the world) at a missile's target when the missile is
+ * 15 ticks of flight from it, so bolt and missile land on it within a few ticks of each other.
+ */
+function twoShots(world: unknown, opts: { bubbles: boolean; bolts: boolean }) {
+    const w = world as Inside;
+    const counts = { drops: 0, bolts: 0, throughBubble: 0, together: 0 };
+    // Where each shot lands, by ship: to count missiles that met a bubble that was up, and bolt-missile pairs within 3 ticks.
+    const pierces: Array<{ id: number; tick: number }> = [];
+    const boltLands: Array<{ id: number; tick: number }> = [];
+    const pair = (a: { id: number; tick: number }, list: typeof pierces) => {
+        if (list.some((b) => b.id === a.id && Math.abs(b.tick - a.tick) <= 3)) counts.together++;
+    };
+    const strike = w.combat.strike.bind(w.combat);
+    w.combat.strike = (p, tick, effect) => {
+        if (p.ship.bubble && p.ship.bubbleReadyTick <= tick) counts.throughBubble++;
+        const at = { id: p.id, tick };
+        pair(at, boltLands);
+        pierces.push(at);
+        strike(p, tick, effect);
+    };
+    const boltFrom: WP = { id: 65001, ship: createShip(0, 0), visible: new Set(), lastBits: 0 };
+    const bolted = new Set<number>();
+    const timer = opts.bubbles ? setInterval(() => {
+        for (const p of w.players.values()) {
+            if (!p.ship.alive || p.ship.bubble) continue;
+            w.drops.make(DropKind.Shield, p.ship.x + 2 * p.ship.vx, p.ship.y + 2 * p.ship.vy, w.tick + 1, w.players, w.trySendTo);
+            counts.drops++;
+        }
+    }, 1000) : undefined;
+    if (opts.bolts) {
+        const step = w.missiles.step.bind(w.missiles);
+        w.missiles.step = (players, t, send) => {
+            step(players, t, send);
+            for (const m of w.missiles.all()) {
+                if (bolted.has(m.id) || !m.target) continue;
+                const target = [...w.players.values()].find((q) => q.id === m.target);
+                if (!target?.ship.alive) continue;
+                const d = Math.hypot(target.ship.x - m.x, target.ship.y - m.y) - SHIP_RADIUS - MISSILE_RADIUS;
+                if (d > MISSILE_SPEED * TELEGRAPH_TICKS) continue;
+                bolted.add(m.id);
+                w.combat.shoot(boltFrom, { aim: { kind: LockKind.Ship, id: target.id, since: 0 }, target, result: ShotResult.Ship, struck: target.id }, t, w.players, w.trySendTo);
+                counts.bolts++;
+                const at = { id: target.id, tick: t + TELEGRAPH_TICKS };
+                pair(at, pierces);
+                boltLands.push(at);
+            }
+        };
+    }
+    return { counts, stop: () => clearInterval(timer) };
+}
 
 function rng(seed: number): () => number {
     let a = seed >>> 0;
@@ -79,8 +137,8 @@ function watch(c: SimClient) {
     return shown;
 }
 
-async function run(net: NetOptions, opts: { seconds?: number; players?: number; seed?: number } = {}) {
-    const { seconds = 60, players = 6, seed = 1 } = opts;
+async function run(net: NetOptions, opts: { seconds?: number; players?: number; seed?: number; bubbles?: boolean; bolts?: boolean } = {}) {
+    const { seconds = 60, players = 6, seed = 1, bubbles = false, bolts = false } = opts;
     const sim = await startSim();
     const cs = Array.from({ length: players }, (_, i) => sim.join({ ...net, seed: 20 + i }));
     cs.forEach((c, i) => sim.wander(c, 200 + i + seed * 37));
@@ -89,19 +147,29 @@ async function run(net: NetOptions, opts: { seconds?: number; players?: number; 
     const from = sim.stats().tick;
     const mis0 = cs.map((c) => c.session.predictor.lifeMispredictions);
     const ref = referee(sim.world, seed, 400);
+    const two = twoShots(sim.world, { bubbles, bolts });
     await sim.run(seconds * 1000);
     ref.stop();
+    two.stop();
     await sim.run(6000);
     const w = sim.world as unknown as Inside;
     const deaths: Shown[] = [];
     let phantom = 0;
+    let moved = 0;
     let missed = 0;
     for (const [i, c] of cs.entries()) {
         const last = c.session.latest!.tick;
         const server = new Set(c.session.serverDeaths.filter((t) => t > from && t <= last));
         const predicted = new Set(c.session.predictor.predictedDeaths.filter((t) => t > from && t <= last));
         const late = new Set(c.session.predictor.lateDeaths);
-        for (const t of predicted) if (!server.has(t)) phantom++;
+        // As in the exhaustive model: a death shown with no death on the server near it is a phantom;
+        // one shown a few ticks from the server's (a bolt we knew of, behind a missile we didn't) moved.
+        for (const t of predicted) {
+            if (server.has(t)) continue;
+            const near = [...server].filter((s) => Math.abs(s - t) <= TELEGRAPH_TICKS);
+            if (!near.length) phantom++;
+            else moved = Math.max(moved, Math.min(...near.map((s) => Math.abs(s - t))));
+        }
         for (const t of server) if (!predicted.has(t) && !late.has(t) && !c.session.predictor.heldDeaths.includes(t)) missed++;
         for (const { tick: d, id } of c.session.missileDeaths) {
             if (d <= from || d > last || !server.has(d)) continue;
@@ -119,7 +187,7 @@ async function run(net: NetOptions, opts: { seconds?: number; players?: number; 
     return {
         net: `${net.lagMs}/${net.jitterMs}`,
         fired: w.missiles.stats.fired, hitShips: w.missiles.stats.ships, rocks: w.missiles.stats.rocks,
-        missileDeaths: deaths.length, phantom, missed,
+        missileDeaths: deaths.length, phantom, moved, missed,
         lifeMispredictions: cs.reduce((a, c, i) => a + c.session.predictor.lifeMispredictions - mis0[i], 0),
         missileMispredictions: cs.reduce((a, c) => a + c.session.predictor.missileMispredictions, 0),
         lateTicks: { median: q(lates, 0.5), p90: q(lates, 0.9), max: lates.at(-1) ?? NaN },
@@ -127,6 +195,7 @@ async function run(net: NetOptions, opts: { seconds?: number; players?: number; 
         /** From the missile's last drawn frame to the death drawn. */
         ms: { median: q(mss, 0.5), p90: q(mss, 0.9), max: +(mss.at(-1) ?? NaN).toFixed(1) },
         noMissileDrawn: deaths.filter((d) => !Number.isFinite(d.gap)).length,
+        ...(bubbles || bolts ? { two: two.counts } : {}),
     };
 }
 
@@ -143,12 +212,27 @@ describe('missiles over a simulated network (real World, real client Sessions)',
         process.stdout.write(`${JSON.stringify(r)}\n`);
         expect(r.missileDeaths).toBeGreaterThan(25);
         expect(r.phantom).toBe(0);
+        expect(r.moved).toBe(0);
         expect(r.missed).toBe(0);
         expect(r.lifeMispredictions).toBe(0);
         // Most on the tick itself; a missile fired close by that hits before we hear of it shows late.
         expect(r.lateTicks.median).toBe(0);
         // The killer, as last drawn, touching our ship as drawn (within one tick of its flight).
         expect(r.gap.p90).toBeLessThan(12);
+    });
+
+    it.for(NETS)('two shots: missiles through picked-up bubbles, and a bolt landing within a few ticks of a missile, at $lagMs ms', { timeout: 120_000 }, async (net) => {
+        const r = await run(net, { bubbles: true, bolts: true });
+        process.stdout.write(`${JSON.stringify(r)}\n`);
+        expect(r.two!.drops).toBeGreaterThan(0);
+        expect(r.two!.throughBubble).toBeGreaterThan(10);
+        expect(r.two!.together).toBeGreaterThan(10);
+        expect(r.missileDeaths).toBeGreaterThan(10);
+        expect(r.phantom).toBe(0);
+        // A bolt we heard of, landing just behind a missile we couldn't run (contested), shows first.
+        expect(r.moved).toBeLessThanOrEqual(3);
+        expect(r.missed).toBe(0);
+        expect(r.lifeMispredictions).toBe(0);
     });
 });
 

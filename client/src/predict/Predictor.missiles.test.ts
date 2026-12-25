@@ -53,8 +53,12 @@ function launcher(x: number, y: number, dist: number, a: number): ShipState {
     return l;
 }
 
-/** How a missile from `l` at a still ship `s` ends, flown alone on the server's rule. */
+/** How a missile from `l` at a still ship `s` ends, flown alone on the server's rule, and on what tick. */
 function trial(field: AsteroidField, s0: ShipState, l: ShipState): End {
+    return flight(field, s0, l).end;
+}
+
+function flight(field: AsteroidField, s0: ShipState, l: ShipState): { end: End; tick: number } {
     const index = makeNearIndex(field);
     const s = copyShip(s0, createShip(0, 0));
     const m = launchMissile(MID, SHOOTER, l, YOU, LAUNCH);
@@ -62,9 +66,9 @@ function trial(field: AsteroidField, s0: ShipState, l: ShipState): End {
     for (let t = LAUNCH + 1; t < LAUNCH + MISSILE_LIFE_TICKS + 1; t++) {
         stepPlayer(s, 0, t, index, YOU, NO_EFFECTS);
         const r = fly(m, s, index, t, c);
-        if (r.end !== 'none') return r.end;
+        if (r.end !== 'none') return { end: r.end, tick: t };
     }
-    return 'none';
+    return { end: 'none', tick: -1 };
 }
 
 /** A still ship no rock reaches over the whole run, and a launcher whose missile a rock stops. */
@@ -88,13 +92,24 @@ function shelteredScene(field: AsteroidField): { ship: ShipState; from: ShipStat
     throw new Error('no sheltered scene');
 }
 
-interface Script { name: string; rocks: boolean; bubble?: boolean; takenAt?: number }
+/**
+ * `bolt`: a laser bolt (from ship 9, telegraphed 15 ticks as Combat does) landing this many ticks
+ * after the missile's Pierce does (negative: before it). The two shots of #79's attack: a bolt and a
+ * missile on one ship within a few ticks, with and without a bubble, which takes the bolt and not the missile.
+ */
+interface Script { name: string; rocks: boolean; bubble?: boolean; takenAt?: number; bolt?: number }
 
 const SCRIPTS: Script[] = [
     { name: 'a missile hits a still ship', rocks: false },
     { name: 'a missile hits a ship in its bubble', rocks: false, bubble: true },
     { name: 'a rock stops the missile first', rocks: true },
     { name: 'a third ship takes it (contested)', rocks: false, takenAt: LAUNCH + 12 },
+    { name: 'a bolt lands 2 ticks before the missile', rocks: false, bolt: -2 },
+    { name: 'a bolt lands on the missile\'s tick', rocks: false, bolt: 0 },
+    { name: 'a bolt lands 2 ticks after the missile', rocks: false, bolt: 2 },
+    { name: 'in a bubble: a bolt 2 ticks before the missile (the bubble takes it)', rocks: false, bubble: true, bolt: -2 },
+    { name: 'in a bubble: a bolt on the missile\'s tick', rocks: false, bubble: true, bolt: 0 },
+    { name: 'in a bubble: a bolt 1 tick after the missile', rocks: false, bubble: true, bolt: 1 },
 ];
 
 function runOne(script: Script, D: number, A: number, deliverFirst: boolean, held: boolean, listen = true, see = true) {
@@ -110,6 +125,10 @@ function runOne(script: Script, D: number, A: number, deliverFirst: boolean, hel
     if (script.bubble) { start.bubble = true; start.bubbleReadyTick = 0; }
     const sIndex = makeNearIndex(sField);
     const effects = new Map<number, Effect[]>();
+    // The bolt: on its landing tick for the server, and its news on its decide tick (landing - 15).
+    const boltAt = script.bolt === undefined ? -1 : flight(sField, start, from).tick + 1 + script.bolt;
+    const bolt: Effect = { kind: EffectKind.Bolt, value: 9 };
+    if (boltAt > 0) effects.set(boltAt, [bolt]);
     const srv = new Map<number, ShipState>();
     const deaths: number[] = [];
     const s = copyShip(start, createShip(0, 0));
@@ -125,6 +144,7 @@ function runOne(script: Script, D: number, A: number, deliverFirst: boolean, hel
     const contact: RockContact = { rock: -1, u: 2 };
     let ended: End = 'none';
     for (let w = 101; w <= N; w++) {
+        if (w === boltAt - TELEGRAPH_TICKS) inbox.push({ at: w + D, run: () => { if (listen) pr.addEffect(boltAt, bolt); } });
         const wasAlive = s.alive;
         stepPlayer(s, 0, w, sIndex, YOU, effects.get(w) ?? NO_EFFECTS);
         if (wasAlive && !s.alive) deaths.push(w);
@@ -157,9 +177,13 @@ function runOne(script: Script, D: number, A: number, deliverFirst: boolean, hel
         const f = frame(t);
         if (f && !sameShip(f.state, srv.get(t)!)) wrong.push(t);
     }
-    // Every death the client showed, on time or late, that the server never had.
-    const phantom = [...pr.predictedDeaths, ...pr.lateDeaths].filter((t) => t <= N - D && !deaths.includes(t));
-    return { ended, deaths, wrong, phantom, lifeMispredictions: pr.lifeMispredictions, corrections: pr.corrections, predicted: [...pr.predictedDeaths] };
+    // Every death the client showed, on time or late, that the server never had. One shown a tick or two
+    // off the server's (a bolt heard late moving a missile's death, say) is the same death, and counts in
+    // \`moved\`: a phantom has no server death within the telegraph of it.
+    const shown = [...pr.predictedDeaths, ...pr.lateDeaths].filter((t) => t <= N - D);
+    const phantom = shown.filter((t) => !deaths.some((d) => Math.abs(d - t) <= TELEGRAPH_TICKS));
+    const moved = Math.max(0, ...shown.map((t) => Math.min(...deaths.map((d) => Math.abs(d - t)))));
+    return { ended, deaths, wrong, phantom, moved, lifeMispredictions: pr.lifeMispredictions, corrections: pr.corrections, predicted: [...pr.predictedDeaths] };
 }
 
 describe('the Predictor against the server\'s missile rule, every delay, lead and order', () => {
@@ -167,6 +191,7 @@ describe('the Predictor against the server\'s missile rule, every delay, lead an
         let runs = 0;
         const bad: unknown[] = [];
         let onTime = 0;
+        let movedMax = 0;
         let first: ReturnType<typeof runOne> | undefined;
         for (let D = 0; D <= 12; D++) {
             for (let A = D; A <= D + 20; A++) {
@@ -176,16 +201,21 @@ describe('the Predictor against the server\'s missile rule, every delay, lead an
                         const r = runOne(script, D, A, deliverFirst, held);
                         first ??= r;
                         if (r.deaths.length && r.predicted.includes(r.deaths[0])) onTime++;
-                        if (r.wrong.length || r.phantom.length || r.lifeMispredictions || r.corrections) bad.push({ D, A, deliverFirst, held, ...r, wrong: r.wrong.slice(0, 5) });
+                        movedMax = Math.max(movedMax, r.moved);
+                        // News in time (both shots heard before the client reaches them): the death shows where the server has it.
+                        const inTime = D + A < 12 && !held;
+                        if (r.wrong.length || r.phantom.length || r.lifeMispredictions || r.corrections || (inTime && r.moved)) bad.push({ D, A, deliverFirst, held, ...r, wrong: r.wrong.slice(0, 5) });
                     }
                 }
             }
         }
         expect(bad, JSON.stringify(bad.slice(0, 3))).toEqual([]);
         expect(runs).toBe(13 * 21 * 2 * 2);
-        // The scene is what its name says.
+        if (movedMax) process.stdout.write(`${JSON.stringify({ script: script.name, movedMax })}\n`);
+        // The scene is what its name says: one death, by the missile unless a bolt got there first (then it flies on).
         const hits = script.takenAt === undefined && !script.rocks;
-        expect(first!.ended).toBe(hits ? 'ship' : script.rocks ? 'rock' : 'other');
+        const boltFirst = script.bolt !== undefined && script.bolt < 0 && !script.bubble;
+        expect(first!.ended).toBe(boltFirst ? 'none' : hits ? 'ship' : script.rocks ? 'rock' : 'other');
         expect(first!.deaths.length).toBe(hits ? 1 : 0);
         // A hit is predicted on its tick wherever the launch is heard in time, held deaths aside.
         if (hits) expect(onTime).toBeGreaterThan(0);
