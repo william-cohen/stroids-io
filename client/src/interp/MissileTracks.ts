@@ -20,6 +20,8 @@ export class MissileTrack {
     shooter = 0;
     target = 0;
     born = 0;
+    /** Ours only: how far its drawing has moved from our tick to the interp tick, 0 to 1, never back (Session). */
+    blend = 0;
     private readonly ticks = new Float64Array(KEEP);
     private readonly xs = new Float64Array(KEEP);
     private readonly ys = new Float64Array(KEEP);
@@ -31,6 +33,19 @@ export class MissileTrack {
 
     get newestTick(): number {
         return this.count ? this.ticks[(this.head + this.count - 1) % KEEP] : -Infinity;
+    }
+
+    /** Its newest snapshot into `into` (none: left as it is). */
+    newest(into: MissileState): void {
+        if (!this.count) return;
+        const a = (this.head + this.count - 1) % KEEP;
+        into.id = this.id;
+        into.shooter = this.shooter;
+        into.target = this.target;
+        into.born = this.born;
+        into.x = this.xs[a];
+        into.y = this.ys[a];
+        into.angle = this.angles[a];
     }
 
     push(tick: number, m: MissileState): void {
