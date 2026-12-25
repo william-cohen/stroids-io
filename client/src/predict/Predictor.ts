@@ -177,7 +177,7 @@ export class Predictor {
                 this.record(t, sent.seq, sent.bits);
                 continue;
             }
-            const use = this.decide(t, bits);
+            const use = this.decide(t, bits, t === target);
             this.held = false;
             if (this.step(this.state, use, t) === LifeEvent.Died) keep(this.predictedDeaths, t);
             else if (this.held) keep(this.heldDeaths, t);
@@ -186,15 +186,21 @@ export class Predictor {
         }
     }
 
-    /** Send `bits` for new tick `t` if they are due and the cap allows; return the bits the server will step `t` with. */
-    private decide(t: number, bits: InputBits): InputBits {
+    /**
+     * Send `bits` for new tick `t` if they are due and the cap allows; return the bits the server will step `t` with.
+     * Only the live tick (`live`: the one the clock is at) sends. The ticks stepped to catch up
+     * (from the first snapshot's tick, or after a restart) are already past on the server by the time
+     * an input stamped for them arrives, so it would drop them as late (#64), and its lead would
+     * make the clock jump forward for no reason.
+     */
+    private decide(t: number, bits: InputBits, live: boolean): InputBits {
         if (this.nowMs > this.tokensAt) {
             this.sendTokens = Math.min(SEND_BURST, this.sendTokens + ((this.nowMs - this.tokensAt) * SEND_RATE) / 1000);
             this.tokensAt = this.nowMs;
         }
         const beat = this.fastHeartbeat ? FAST_HEARTBEAT_TICKS : HEARTBEAT_TICKS;
         const due = bits !== this.heldBits || this.sendNow || this.sendEveryTick || t - this.lastSendTick >= beat;
-        if (!due || this.sendTokens < 1) return this.heldBits;
+        if (!live || !due || this.sendTokens < 1) return this.heldBits;
         this.sendTokens--;
         this.sendNow = false;
         this.lastSendTick = t;
