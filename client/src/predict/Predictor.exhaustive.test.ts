@@ -76,6 +76,18 @@ const SCRIPTS: Script[] = [
     { name: 'bubble picked up, popped, a second bolt kills', rocks: false, news: () => [{ tick: 130, effect: upgrade(Upgrade.Bubble) }, { tick: 135, effect: bolt(9) }, { tick: 150, effect: bolt(9) }] },
     { name: 'bubble: a pierce kills through it', rocks: false, bubble: true, news: () => [{ tick: 130, effect: pierce(9) }] },
     { name: 'bubble: points then a bolt taken, then a bolt that kills', rocks: false, bubble: true, news: () => [{ tick: 130, effect: points(250) }, { tick: 131, effect: bolt(9) }, { tick: 150, effect: bolt(9) }] },
+    // Several things landing within a few ticks of each other (#90's attack, with #86 and #87).
+    { name: 'bubble, second shield pickup (points) on the tick of a bolt', rocks: false, bubble: true, news: () => [{ tick: 130, effect: upgrade(Upgrade.Bubble) }, { tick: 130, effect: bolt(9) }] },
+    { name: 'bubble down, second shield pickup (points), then a bolt kills', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 133, effect: upgrade(Upgrade.Bubble) }, { tick: 136, effect: bolt(9) }] },
+    { name: 'bubble, volley of three 5 apart with a pierce between', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 133, effect: pierce(4) }, { tick: 135, effect: bolt(9) }, { tick: 140, effect: bolt(9) }] },
+    { name: 'bubble, two bolts and a pierce on one tick', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 130, effect: bolt(4) }, { tick: 130, effect: pierce(2) }] },
+    { name: 'bubble pickup and a pierce on one tick', rocks: false, news: () => [{ tick: 130, effect: upgrade(Upgrade.Bubble) }, { tick: 130, effect: pierce(9) }] },
+    { name: 'pierce, then a bolt and points on the dead ship', rocks: false, news: () => [{ tick: 130, effect: pierce(9) }, { tick: 131, effect: bolt(4) }, { tick: 131, effect: points(250) }] },
+    { name: 'bubble back on the tick of a pickup and a bolt', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: BACK, effect: upgrade(Upgrade.Bubble) }, { tick: BACK, effect: bolt(4) }] },
+    { name: 'upgrade, bolt and points on the respawn tick', rocks: false, news: () => [{ tick: 130, effect: pierce(9) }, { tick: 220, effect: upgrade(Upgrade.Bubble) }, { tick: 220, effect: bolt(4) }, { tick: 220, effect: points(100) }] },
+    { name: 'volley of three on a bubble that is picked up between bolts', rocks: false, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 133, effect: upgrade(Upgrade.Bubble) }, { tick: 135, effect: bolt(9) }, { tick: 140, effect: bolt(9) }] },
+    { name: 'rock death tick with a pierce and a pickup', rocks: true, news: (d) => [{ tick: d, effect: pierce(9) }, { tick: d, effect: upgrade(Upgrade.Bubble) }] },
+    { name: 'rock broken the tick a pierce lands', rocks: true, news: (d, r) => [{ tick: d, rock: r }, { tick: d, effect: pierce(9) }] },
     { name: 'bolt on the rock-death tick', rocks: true, news: (d) => [{ tick: d, effect: bolt(9) }] },
     { name: 'bolt after the rock death', rocks: true, news: (d) => [{ tick: d + 3, effect: bolt(9) }] },
     { name: 'rock broken under the ship, then a bolt', rocks: true, news: (d, r) => [{ tick: d - 2, rock: r }, { tick: d + 5, effect: bolt(9) }] },
@@ -158,7 +170,8 @@ describe('the Predictor against the server rule, every delay, lead and order', (
                 if (r.wrong.length || r.lifeMispredictions || r.corrections) { broken.push(script.name); break; }
             }
         }
-        // A bolt on or after the tick a rock kills changes nothing (the rock comes first), so missing it is harmless.
-        expect(broken).toEqual(SCRIPTS.map((x) => x.name).filter((n) => n !== 'bolt on the rock-death tick' && n !== 'bolt after the rock death' && n !== 'upgrade on the rock-death tick'));
+        // A bolt on or after the tick a rock kills changes nothing (the rock comes first), so missing it is harmless;
+        // so is a rock broken on the tick a pierce kills (the ship dies on that tick either way).
+        expect(broken).toEqual(SCRIPTS.map((x) => x.name).filter((n) => n !== 'bolt on the rock-death tick' && n !== 'bolt after the rock death' && n !== 'upgrade on the rock-death tick' && n !== 'rock death tick with a pierce and a pickup' && n !== 'rock broken the tick a pierce lands'));
     });
 });
