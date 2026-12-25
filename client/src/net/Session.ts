@@ -42,6 +42,9 @@ export const MISSILE_BLEND_TICKS = 30;
  * drawn behind like any other, and the server's word settles whether it hits us.
  */
 export const MISSILE_CONTEST_RANGE = 150;
+// Known limit (#90's attack): a ship outside this range in every snapshot heard in time may still cross 40-90 ahead and take it;
+// our wrong death is undone within the lead (5 ticks at 200 ms, 8 at 300; missilecross.test.ts), and 0 in ~7,500 bot-fight missiles.
+// A range wider by the lead draws 4-7 in 100 hits late at 200 ms; reach by each ship's velocity and thrust costs least (#90's table).
 export const MISSILE_BLEND_FAR = 400;
 export const MISSILE_BLEND_NEAR = 60;
 
@@ -376,14 +379,18 @@ export class Session {
         this.maxAngleError = Math.max(this.maxAngleError, this.predictor.lastAngleError);
     }
 
-    /** Mark the missiles chasing us that another ship is near the path of (see MISSILE_CONTEST_RANGE). Once marked, for good. */
+    /**
+     * Mark the missiles chasing us that another ship is near the path of (see MISSILE_CONTEST_RANGE).
+     * Once marked, for good. A missile prediction has already run into us is left alone: our death is
+     * drawn, and contesting it for an old snapshot would draw us alive again until the server's word.
+     */
     private noteContested(snap: Snapshot): void {
-        const { contested } = this.predictor;
+        const { contested, missileEnds } = this.predictor;
         const you = this.welcome!.you;
         for (const id of contested) if (!snap.missiles.some((m) => m.id === id)) contested.delete(id);
         const r2 = MISSILE_CONTEST_RANGE * MISSILE_CONTEST_RANGE;
         for (const m of snap.missiles) {
-            if (m.target !== you || contested.has(m.id)) continue;
+            if (m.target !== you || contested.has(m.id) || missileEnds.get(m.id) === MissileEnd.Ship) continue;
             for (const o of snap.others) {
                 if (o.id === m.shooter || !o.ship.alive || o.ship.shielded) continue;
                 if (segmentDist2(o.ship.x, o.ship.y, m.x, m.y, snap.you.x, snap.you.y) <= r2) {

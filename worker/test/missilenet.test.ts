@@ -10,6 +10,7 @@ import type { Combat, Send } from '../src/Combat';
 import type { Drops } from '../src/Drops';
 import type { Missiles } from '../src/Missiles';
 import { startSim, type NetOptions, type SimClient } from './netsim';
+import { scoreShown, sumShown, watchShown } from './shownDeaths';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -143,6 +144,7 @@ async function run(net: NetOptions, opts: { seconds?: number; players?: number; 
     const cs = Array.from({ length: players }, (_, i) => sim.join({ ...net, seed: 20 + i }));
     cs.forEach((c, i) => sim.wander(c, 200 + i + seed * 37));
     const shownBy = cs.map(watch);
+    const drawn = cs.map(watchShown);
     await sim.run(5000);
     const from = sim.stats().tick;
     const mis0 = cs.map((c) => c.session.predictor.lifeMispredictions);
@@ -180,6 +182,7 @@ async function run(net: NetOptions, opts: { seconds?: number; players?: number; 
             deaths.push({ tick: d, lateTicks: s.tick - d, gap: k ? k.gap : Infinity, ms: k ? s.at - k.at : Infinity });
         }
     }
+    const screen = sumShown(cs.map((c, i) => scoreShown(c, drawn[i], from, c.session.latest!.tick)));
     const lates = deaths.map((d) => d.lateTicks).sort((a, b) => a - b);
     const gaps = deaths.map((d) => d.gap).filter(Number.isFinite).sort((a, b) => a - b);
     const mss = deaths.map((d) => d.ms).filter(Number.isFinite).sort((a, b) => a - b);
@@ -196,7 +199,23 @@ async function run(net: NetOptions, opts: { seconds?: number; players?: number; 
         ms: { median: q(mss, 0.5), p90: q(mss, 0.9), max: +(mss.at(-1) ?? NaN).toFixed(1) },
         noMissileDrawn: deaths.filter((d) => !Number.isFinite(d.gap)).length,
         ...(bubbles || bolts ? { two: two.counts } : {}),
+        /** What the clients drew of their own deaths (shownDeaths.ts). */
+        screen,
     };
+}
+
+/**
+ * What the clients drew: no death taken back, none without a server death, none early, and one
+ * heard of late shown late by at most the client's lead (how far its prediction ran ahead of the
+ * snapshot it had then).
+ */
+function drawnRight(screen: ReturnType<typeof sumShown>): void {
+    expect(screen.takenBack).toBe(0);
+    expect(screen.phantom).toBe(0);
+    expect(screen.early).toBe(0);
+    expect(screen.overLead).toBe(0);
+    expect(screen.missed).toBe(0);
+    expect(screen.jumps).toBe(0);
 }
 
 const NETS: NetOptions[] = [
@@ -215,6 +234,7 @@ describe('missiles over a simulated network (real World, real client Sessions)',
         expect(r.moved).toBe(0);
         expect(r.missed).toBe(0);
         expect(r.lifeMispredictions).toBe(0);
+        drawnRight(r.screen);
         // Most on the tick itself; a missile fired close by that hits before we hear of it shows late.
         expect(r.lateTicks.median).toBe(0);
         // The killer, as last drawn, touching our ship as drawn (within one tick of its flight).
@@ -229,10 +249,11 @@ describe('missiles over a simulated network (real World, real client Sessions)',
         expect(r.two!.together).toBeGreaterThan(10);
         expect(r.missileDeaths).toBeGreaterThan(10);
         expect(r.phantom).toBe(0);
-        // A bolt we heard of, landing just behind a missile we couldn't run (contested), shows first.
-        expect(r.moved).toBeLessThanOrEqual(3);
+        // A bolt we heard of, landing just behind a missile we couldn't run (contested), shows first:
+        // late, by at most the client's lead, and never early (drawnRight).
         expect(r.missed).toBe(0);
         expect(r.lifeMispredictions).toBe(0);
+        drawnRight(r.screen);
     });
 });
 
