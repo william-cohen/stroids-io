@@ -434,6 +434,8 @@ class Game {
                 leader: () => session.leaderNow(),
                 hud: () => ui.texts(),
                 explosions: () => explosions.size,
+                /** The asteroid field, for scripts that steer at special rocks. */
+                field: () => session.field,
                 /** What we own (as predicted), and the drops about and what drawing them did this frame. */
                 loadout: () => {
                     const { lasers, thrusters, missile, bubble, score } = session.predictor.state;
