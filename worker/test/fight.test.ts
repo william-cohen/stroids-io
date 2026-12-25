@@ -15,8 +15,8 @@ import { startSim, type NetOptions, type SimClient } from './netsim';
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-interface WP { id: number; ship: ShipState; ws: WebSocket }
-interface Inside { players: Map<WebSocket, WP>; combat: Combat<never> }
+interface WP { id: number; ship: ShipState; ws?: WebSocket }
+interface Inside { players: Map<WebSocket, WP>; everyone: Set<WP>; combat: Combat<never> }
 
 /**
  * Fly at the nearest live enemy (as the server has it: a test brain may cheat to find one) with Q
@@ -29,7 +29,7 @@ function brain(c: SimClient, world: unknown) {
         if (!c.session.predictor.started || !me.alive) { c.bits = 0; return; }
         let best: ShipState | undefined;
         let bestD = Infinity;
-        for (const p of w.players.values()) {
+        for (const p of w.everyone) {
             if (p.ws === c.ws || !p.ship.alive) continue;
             const d = Math.hypot(p.ship.x - me.x, p.ship.y - me.y);
             if (d < bestD) { bestD = d; best = p.ship; }
@@ -57,8 +57,8 @@ function tally(c: SimClient, fromTick: number) {
     return { server: s.size, missed, phantom, held, late };
 }
 
-async function fight(net: NetOptions, seed: number | undefined, players = 6, seconds = 60) {
-    const sim = await startSim({ seed });
+async function fight(net: NetOptions, seed: number | undefined, players = 6, seconds = 60, bots = 0) {
+    const sim = await startSim({ seed, bots });
     const cs = Array.from({ length: players }, (_, i) => sim.join({ ...net, seed: 10 + i }));
     // Three lasers each (the dev loadout, at every spawn): more bolts, so more rocks break near ships.
     const loadouts = (sim.world as unknown as { devLoadout: Map<WebSocket, Upgrade[]> }).devLoadout;
@@ -101,6 +101,16 @@ describe('ships that fight, over a simulated network (real World, real client Se
         console.log(JSON.stringify(r));
         expect(r.kills).toBeGreaterThan(10);
         // Rocks broken right by ships are proved in landings.test.ts (a referee aims for them); here they are what the fight gives.
+        expect(r.missed + r.phantom + r.late).toBe(0);
+        expect(r.lifeMispredictions).toBe(0);
+        expect(r.maxError).toBe(0);
+    });
+
+    it.for(NETS)('among 16 bots that fire back, at $lagMs ms lag and $jitterMs ms jitter, every death is predicted on its tick', { timeout: 120_000 }, async (net) => {
+        const r = await fight(net, undefined, 2, 60, 16);
+        console.log(JSON.stringify(r));
+        expect(r.kills).toBeGreaterThan(10);
+        expect(r.serverDeaths).toBeGreaterThan(0);
         expect(r.missed + r.phantom + r.late).toBe(0);
         expect(r.lifeMispredictions).toBe(0);
         expect(r.maxError).toBe(0);
