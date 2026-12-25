@@ -1,7 +1,7 @@
 import type { Container } from 'pixi.js';
 import type { HudLock } from './HudState';
 import { Label, Line, Shape, TAU, arc, boxS, clamp, dashRing, disc, easeOut, lerp, ln, namePieces, poly, polyF, pulse, ring, sat, xf } from './draw';
-import { KEY, M, PHONE_BOTTOM, PHONE_TOP, edgePoint, isPhone, warnY } from './layout';
+import { KEY, M, PHONE_BOTTOM, PHONE_TOP, edgePoint, isPhone, warnY, type Rect } from './layout';
 import { PALETTE } from './palette';
 
 const A = PALETTE.green;
@@ -50,10 +50,10 @@ export class Reticle {
      * `at` is the target's screen position (undefined: no lock), `armed` the laser ready and the
      * target in the cone (only then does a shot go), `shared` the target also locking you (its own ring sits outside ours),
      * `ptr` that attacker's pointer at the edge, if it has one (ours then goes round it: one pointer, not two side by side),
-     * `slot` the warning's.
+     * `slot` the warning's, `warn` its words' box while one shows (the name keeps off it).
      */
     draw(lock: HudLock | undefined, at: { x: number; y: number } | undefined, armed: boolean, shared: boolean, nowMs: number, w: number, h: number,
-        ptr?: { x: number; y: number; a: number; sz: number }, slot = 0): void {
+        ptr?: { x: number; y: number; a: number; sz: number }, slot = 0, warn?: Rect): void {
         const t = nowMs / 1000;
         if (!lock || !at) {
             if (this.last) {
@@ -125,14 +125,16 @@ export class Reticle {
         }
         // No room above a target at the top edge: its name goes under the words instead. On a phone,
         // under the score and the top row, beside the ring, so the stack stays short (the warning is under it).
+        // A name on the warning's words (both slots had something of yours on them) does the same.
         let nx = tx, nax = 0.5;
-        if (isPhone(w) && ny < 70) {
+        const onWarn = !!warn && tx + 60 > warn[0] && tx - 60 < warn[2] && ny + 6 > warn[1] && ny - 10 < warn[3];
+        if (isPhone(w) && (ny < 70 || onWarn)) {
             ny = y;
             nax = x > w / 2 ? 1 : 0;
             // Clear of the attacker's red ring (50) too, when the target is locking us.
             const gap = shared ? 64 : r + 16;
             nx = x > w / 2 ? x - gap : x + gap;
-        } else if (ny < 14) ny = hy + 26;
+        } else if (ny < 14 || onWarn) ny = hy + 26;
         if (lock.name) this.name.set(namePieces(lock.name, A), { size: 13, ax: nax, ls: 0.5, a: 0.9 }, nx, ny);
         else this.name.hide();
         if (lock.locked && armed) {

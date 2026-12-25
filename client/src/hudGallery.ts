@@ -196,6 +196,16 @@ const PRESETS: Record<string, Scene> = {
             s.threats = [{ id: orion.id, name: orion.name, x: 40, y: -300, progress: 1, locked: true, since: 100 }];
         },
     },
+    /** The live phone fight: the ship you lock back is under the top slot and a passer-by under the lower one, so the name steps aside. */
+    sharedp: {
+        far: true,
+        ships: [{ ...orion, x: 70, y: -190, angle: Math.PI / 2 }, { ...lyra, x: 10, y: 110 }], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = -1.2; s.candidate = true; s.missileInbound = true; s.bubble = true;
+            s.lock = { kind: 'ship', id: orion.id, x: 70, y: -190, name: orion.name, progress: 1, locked: true, inCone: true, hit: 80 };
+            s.threats = [{ id: orion.id, name: orion.name, x: 70, y: -190, progress: 1, locked: true, since: 100 }];
+        },
+    },
     /** Locked by a ship whose centre is just past the left edge (#90's shots: its name twice, pointer and tag). */
     offleft: {
         ships: [{ ...orion, x: -655, y: 40, angle: 0 }], rocks: ROCKS,
