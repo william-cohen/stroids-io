@@ -79,21 +79,11 @@ function watch(c: SimClient) {
     return shown;
 }
 
-async function run(net: NetOptions, opts: { predict?: boolean; seconds?: number; players?: number; seed?: number } = {}) {
-    const { predict = true, seconds = 60, players = 6, seed = 1 } = opts;
+async function run(net: NetOptions, opts: { seconds?: number; players?: number; seed?: number } = {}) {
+    const { seconds = 60, players = 6, seed = 1 } = opts;
     const sim = await startSim();
     const cs = Array.from({ length: players }, (_, i) => sim.join({ ...net, seed: 20 + i }));
     cs.forEach((c, i) => sim.wander(c, 200 + i + seed * 37));
-    for (const c of cs) c.session.predictor.predictMissiles = predict;
-    if (process.env.DEBUG_MISSED) for (const [i, c] of cs.entries()) {
-        const gone = c.session.onMissileGone.bind(c.session);
-        c.session.onMissileGone = (g) => {
-            const p = c.session.predictor as unknown as { tick: number; deathsHeld: boolean; state: ShipState; lateDeaths: number[]; predictedDeaths: number[]; heldDeaths: number[] };
-            const before = { tick: p.tick, held: p.deathsHeld, alive: p.state.alive, shielded: p.state.shielded };
-            gone(g);
-            if (g.why === 1 && g.struck === c.session.welcome?.you) console.log('gone', i, g.tick, JSON.stringify(before), 'after alive', p.state.alive, 'late', p.lateDeaths.slice(-2), 'pred', p.predictedDeaths.slice(-2), 'held', p.heldDeaths.slice(-2));
-        };
-    }
     const shownBy = cs.map(watch);
     await sim.run(5000);
     const from = sim.stats().tick;
@@ -111,17 +101,8 @@ async function run(net: NetOptions, opts: { predict?: boolean; seconds?: number;
         const server = new Set(c.session.serverDeaths.filter((t) => t > from && t <= last));
         const predicted = new Set(c.session.predictor.predictedDeaths.filter((t) => t > from && t <= last));
         const late = new Set(c.session.predictor.lateDeaths);
-        for (const t of predicted) {
-            if (server.has(t)) continue;
-            phantom++;
-            if (process.env.DEBUG_MISSED) console.log('phantom', i, t, 'server near', [...server].filter((x) => Math.abs(x - t) < 40), 'missile deaths near', c.session.missileDeaths.filter((d) => Math.abs(d.tick - t) < 40));
-        }
-        for (const t of server) {
-            if (!predicted.has(t) && !late.has(t) && !c.session.predictor.heldDeaths.includes(t)) {
-                missed++;
-                if (process.env.DEBUG_MISSED) console.log('missed', i, t, 'missile?', c.session.missileDeaths.some((d) => d.tick === t), 'predicted near', [...predicted].filter((p) => Math.abs(p - t) < 40));
-            }
-        }
+        for (const t of predicted) if (!server.has(t)) phantom++;
+        for (const t of server) if (!predicted.has(t) && !late.has(t) && !c.session.predictor.heldDeaths.includes(t)) missed++;
         for (const { tick: d, id } of c.session.missileDeaths) {
             if (d <= from || d > last || !server.has(d)) continue;
             const s = shownBy[i].find((x) => x.tick >= d && x.tick <= d + 60);
@@ -136,7 +117,7 @@ async function run(net: NetOptions, opts: { predict?: boolean; seconds?: number;
     const mss = deaths.map((d) => d.ms).filter(Number.isFinite).sort((a, b) => a - b);
     const q = (xs: number[], p: number) => (xs.length ? +xs[Math.min(xs.length - 1, Math.floor(p * xs.length))].toFixed(1) : NaN);
     return {
-        net: `${net.lagMs}/${net.jitterMs}`, predict,
+        net: `${net.lagMs}/${net.jitterMs}`,
         fired: w.missiles.stats.fired, hitShips: w.missiles.stats.ships, rocks: w.missiles.stats.rocks,
         missileDeaths: deaths.length, phantom, missed,
         lifeMispredictions: cs.reduce((a, c, i) => a + c.session.predictor.lifeMispredictions - mis0[i], 0),
@@ -168,18 +149,6 @@ describe('missiles over a simulated network (real World, real client Sessions)',
         expect(r.lateTicks.median).toBe(0);
         // The killer, as last drawn, touching our ship as drawn (within one tick of its flight).
         expect(r.gap.p90).toBeLessThan(12);
-    });
-
-    it.for(NETS.slice(1))('red: drawn behind and heard late, a death shows late and far short of the missile, at $lagMs ms', { timeout: 120_000 }, async (net) => {
-        const r = await run(net, { predict: false });
-        process.stdout.write(`${JSON.stringify(r)}\n`);
-        expect(r.missileDeaths).toBeGreaterThan(25);
-        expect(r.missed).toBe(0);
-        // Never a missile's phantom; but a ship that has died and doesn't know it yet can fly on into a
-        // rock, a death the server never has (at most one a run here).
-        expect(r.phantom).toBeLessThanOrEqual(1);
-        expect(r.lateTicks.median).toBeGreaterThan(2);
-        expect(r.gap.median).toBeGreaterThan(20);
     });
 });
 
@@ -219,5 +188,49 @@ describe('a third ship takes the missile', () => {
         expect(r.vServerDeaths).toBe(0);
         expect(r.vPredictedDeaths).toBe(0);
         expect(r.undone).toBe(0);
+    });
+});
+
+describe('fired too close to hear of', () => {
+    /**
+     * A still victim and a missile launched `range` away (shooter to victim, centre to centre). A hit
+     * sooner than the victim's client hears of the launch can't be predicted: it shows late, by about
+     * the round trip and buffer less the flight. How late, by range and latency.
+     */
+    async function close(lagMs: number, range: number) {
+        const sim = await startSim({ asteroids: 0 });
+        const v = sim.join({ lagMs, jitterMs: 0, seed: 1 });
+        await sim.run(3000);
+        v.bits = INPUT_THRUST;
+        await sim.run(1500);
+        v.bits = 0;
+        await sim.run(1500);
+        sim.place(v, 5000, 5000);
+        await sim.run(2000);
+        const w = sim.world as unknown as Inside;
+        const vp = [...w.players.values()][0];
+        const launcher: WP = { id: 65000, ship: createShip(5000 - range, 5000), visible: new Set(), lastBits: 0 };
+        w.missiles.launch(launcher, vp, w.tick);
+        await sim.run(3000);
+        const death = v.session.serverDeaths.at(-1)!;
+        const predicted = v.session.predictor.predictedDeaths.includes(death);
+        const late = v.session.predictor.lateDeaths.includes(death);
+        return { death, predicted, late, phantom: v.session.predictor.predictedDeaths.filter((t) => t !== death).length };
+    }
+
+    const RANGES = [60, 100, 125, 150, 175, 200, 250, 300, 400];
+    it.for([100, 200, 300])('at %i ms: the range below which a death shows late', { timeout: 120_000 }, async (lagMs) => {
+        const rows: string[] = [];
+        let onTimeFrom = Infinity;
+        for (const range of [...RANGES].reverse()) {
+            const r = await close(lagMs, range);
+            rows.push(`${range}:${r.predicted ? 'on time' : r.late ? 'late' : '?'}`);
+            expect(r.phantom).toBe(0);
+            expect(r.predicted || r.late).toBe(true);
+            if (r.predicted) onTimeFrom = range;
+        }
+        process.stdout.write(`${JSON.stringify({ lagMs, rows, onTimeFrom })}\n`);
+        // Beyond the round trip's flight, always on time.
+        expect(onTimeFrom).toBeLessThanOrEqual(300);
     });
 });

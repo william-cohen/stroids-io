@@ -1,5 +1,5 @@
 import {
-    EffectKind, LOCK_TICKS, MISSILE_SPEED, MissileEnd, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, Threat, angleDelta, asteroidAt,
+    EffectKind, LOCK_TICKS, MISSILE_COOLDOWN_TICKS, MISSILE_SPEED, MissileEnd, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, TICK_RATE, Threat, angleDelta, asteroidAt,
     breakRock, cosA, makeField, makeNearIndex, sinA,
     type AsteroidField, type Died, type EffectAt, type Enter, type InputBits, type Leader, type Leave, type MissileGone, type MissileState,
     type RockBreak, type Shot, type Snapshot, type Welcome,
@@ -50,12 +50,22 @@ export interface DrawnMissile {
     y: number;
     /** Binary angle, fractional. */
     angle: number;
-    /** It is chasing us (drawn at our tick). */
+    /** It is chasing us and run forward with us (drawn at our tick). One another ship may take first is chasing us too, with `target`, but drawn behind. */
     chasingUs: boolean;
 }
 
+/**
+ * The missile's numbers for the HUD (#83), in one place: seconds until it can fire again (0 when
+ * ready), the whole cooldown, and the nearest missile chasing us as drawn, if any.
+ */
+export interface MissileHud {
+    left: number;
+    cooldown: number;
+    inbound: { id: number; x: number; y: number; shooter: number } | undefined;
+}
+
 /** Where a missile ended on screen, for the drawing's burst. */
-export interface MissileBurst { id: number; x: number; y: number; why: MissileEnd }
+export interface MissileBurst { id: number; target: number; x: number; y: number; why: MissileEnd }
 
 /**
  * One connection's netcode, without the socket or the screen: the server clock, the
@@ -201,6 +211,26 @@ export class Session {
             if (this.missileDeaths.length > 64) this.missileDeaths.shift();
             this.predictor.addEffect(g.tick + 1, { kind: EffectKind.Pierce, value: g.shooter });
         }
+    }
+
+    /**
+     * The missile's HUD numbers at predicted tick `tick` (see MissileHud); `own` is where our ship is
+     * drawn, to pick the nearest missile chasing us.
+     */
+    missileHud(tick: number, own: { x: number; y: number }): MissileHud {
+        const ready = this.latest?.missileReady ?? 0;
+        let inbound: MissileHud['inbound'];
+        let best = Infinity;
+        const you = this.welcome?.you;
+        for (const m of this.missiles) {
+            if (!m.chasingUs && m.target !== you) continue;
+            const d = (m.x - own.x) ** 2 + (m.y - own.y) ** 2;
+            if (d < best) {
+                best = d;
+                inbound = { id: m.id, x: m.x, y: m.y, shooter: m.shooter };
+            }
+        }
+        return { left: Math.max(0, (ready - tick) / TICK_RATE), cooldown: MISSILE_COOLDOWN_TICKS / TICK_RATE, inbound };
     }
 
     /** Hand every missile end the drawing reached since the last call to `visit`. */
@@ -384,7 +414,7 @@ export class Session {
             // unless it is now contested, and drawn behind instead.
             if (was.chasingUs && !chasing.has(id) && !burst.has(id) && !predictor.contested.has(id)) {
                 const end = this.missileTracks.get(id)?.end;
-                this.addBurst(id, was.x, was.y, end?.why ?? MissileEnd.Ship);
+                this.addBurst(id, was.target, was.x, was.y, end?.why ?? MissileEnd.Ship);
             }
         }
         this.missileTracks.update(interpTick, (t) => {
@@ -396,7 +426,7 @@ export class Session {
                 x = p.x;
                 y = p.y;
             }
-            this.addBurst(t.id, x, y, t.end.why);
+            this.addBurst(t.id, t.target, x, y, t.end.why);
         });
         for (const t of this.missileTracks.values()) {
             if (chasing.has(t.id) || burst.has(t.id) || !t.drawn) continue;
@@ -404,11 +434,11 @@ export class Session {
         }
     }
 
-    private addBurst(id: number, x: number, y: number, why: MissileEnd): void {
+    private addBurst(id: number, target: number, x: number, y: number, why: MissileEnd): void {
         this.burst.add(id);
         // Ids come round again after 65,535 missiles; keep only the recent ones.
         if (this.burst.size > 256) this.burst.delete(this.burst.values().next().value!);
-        this.bursts.push({ id, x, y, why });
+        this.bursts.push({ id, target, x, y, why });
         if (this.bursts.length > 64) this.bursts.shift();
     }
 

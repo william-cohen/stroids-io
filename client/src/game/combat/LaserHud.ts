@@ -28,7 +28,7 @@ export class LaserHud {
      * `tick` is the predicted tick; `laserReady` from the latest snapshot. With a complete lock, the
      * chance a bolt fired now hits, counting the rocks between our ship and the target as drawn.
      */
-    draw(own: Point & { alive: boolean }, lock: LockView, laserReady: number, target: Point | undefined, field: AsteroidField, tick: number): void {
+    draw(own: Point & { alive: boolean }, lock: LockView, laserReady: number, target: Point | undefined, field: AsteroidField, tick: number, missile = ''): void {
         if (!own.alive) return this.clear();
         const left = (laserReady - tick) / TICK_RATE;
         let line = left > 0 ? `LASER ${left.toFixed(1)}s` : 'LASER READY';
@@ -37,6 +37,7 @@ export class LaserHud {
             const n = rocksInTheWay(this.index, tick, own.x, own.y, target.x, target.y, this.way, lock.kind === LockKind.Rock ? lock.id : -1);
             line += `   HIT ${Math.round(hitChance(n) * 100)}%`;
         }
+        line += missile;
         if (line !== this.shown) this.text.text = this.shown = line;
     }
 }

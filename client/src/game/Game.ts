@@ -21,6 +21,7 @@ import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
 import { CombatView } from './combat/CombatView';
 import { BoltView, type Scene } from './combat/BoltView';
+import { MissileView } from './combat/MissileView';
 import { LaserHud } from './combat/LaserHud';
 import { checkProtocol } from '../net/protocol';
 import { makeHowto, type Howto } from '../howto/Howto';
@@ -110,6 +111,7 @@ class Game {
         let asteroids: AsteroidField | undefined;
         let combat: CombatView;
         let bolts: BoltView;
+        let missileView: MissileView;
         let laserHud: LaserHud;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
@@ -143,6 +145,7 @@ class Game {
             ui?.clearDeath();
             combat?.clear();
             bolts?.clear();
+            missileView?.clear();
             laserHud?.clear();
             for (const e of explosions) e.destroy();
             explosions.clear();
@@ -268,6 +271,7 @@ class Game {
             const you = session.welcome?.you;
             if (!live || !field || you === undefined || !session.latest) {
                 bolts.clear();
+                missileView.clear();
                 laserHud.clear();
                 return;
             }
@@ -275,8 +279,14 @@ class Game {
             session.takeShots((s) => bolts.addShot(s, scene));
             session.takeBreaks((b) => bolts.addBreak(b, scene));
             bolts.update(dt, scene);
+            session.takeBursts((b) => missileView.burst(b, you));
+            missileView.update(dt, you, session.missiles);
             const lock = session.latest.lock;
-            laserHud.draw(pose, lock, session.latest.laserReady, combat.targetAt(lock.kind, lock.id, session.interp, field, tick), field, tick);
+            // Until the new HUD (#83) shows them: the missile's numbers on the laser's line.
+            const m = session.missileHud(tick, pose);
+            const owned = session.predictor.state.missile;
+            const missile = (owned ? (m.left > 0 ? `   MISSILE ${m.left.toFixed(1)}s` : '   MISSILE READY') : '') + (m.inbound ? '   MISSILE INBOUND' : '');
+            laserHud.draw(pose, lock, session.latest.laserReady, combat.targetAt(lock.kind, lock.id, session.interp, field, tick), field, tick, missile);
         }
 
         function frame(): void {
@@ -375,6 +385,7 @@ class Game {
             ui.insertInto(gui);
             combat = new CombatView(camera, gui, CANVAS_WIDTH);
             bolts = new BoltView(camera);
+            missileView = new MissileView(camera);
             laserHud = new LaserHud(gui, 16, CANVAS_HEIGHT - (IS_MOBILE ? 200 : 16));
             ui.setScore('-');
             ui.setLeaderText('');
@@ -425,6 +436,14 @@ class Game {
                 /** Our lock and who is locking us, as the server last said and as drawn this frame. */
                 /** Bolts and rock breaks drawn so far, and the laser's line. */
                 bolts: () => ({ ...bolts.shown, laser: laserHud.shown }),
+                /** Missiles drawn so far and this frame, and the HUD's missile numbers (#83). */
+                missiles: () => ({
+                    ...missileView.shown,
+                    now: session.missiles.map((m) => ({ ...m })),
+                    hud: session.missileHud(session.clock.currentTick(), pose),
+                    predicted: session.predictor.missiles.length,
+                    contested: [...session.predictor.contested],
+                }),
                 lock: () => ({
                     server: session.latest?.lock,
                     threats: [...session.threats].map(([id, t]) => ({ id, ...t })),

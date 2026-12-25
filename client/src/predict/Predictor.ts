@@ -181,9 +181,8 @@ export class Predictor {
      * Run the missiles chasing us forward with our ship (#79): from each snapshot's, the same flight
      * the server will give them, since where they go depends only on where we go. They are drawn at
      * our tick, where they really are relative to us, and a hit is predicted on its tick like a rock's
-     * (but not while deaths are held). Off: they are only drawn behind, and a hit is heard late.
+     * (but not while deaths are held). See `seeds`.
      */
-    predictMissiles = true;
     /** Snapshots whose missiles chasing us differed from our prediction at that tick (another ship took one, say). */
     missileMispredictions = 0;
     /** The missiles chasing us after the last tick stepped. */
@@ -440,7 +439,7 @@ export class Predictor {
     private seeds(snap: Snapshot, had: readonly MissileState[] | undefined): MissileState[] {
         const out = this.seedMissiles;
         out.length = 0;
-        if (!this.predictMissiles || !this.life) return out;
+        if (!this.life) return out;
         const you = this.life.id;
         for (const m of snap.missiles) {
             if (this.contested.has(m.id)) continue;
