@@ -5,7 +5,7 @@ import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
     ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
-    decodeDied, decodeEffect, decodeEnter, decodeRockBroken, decodeShot, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeRockBroken, decodeShot, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
 
@@ -18,9 +18,11 @@ import AsteroidField from './AsteroidField';
 import Star from './Star';
 import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
+import { DropsView } from './combat/DropsView';
 import { BubbleView } from './combat/Bubble';
 import { BoltView, type Scene } from './combat/BoltView';
 import { Hud } from './hud/Hud';
+import { addNote } from './hud/HudState';
 import { HudFeed } from './HudFeed';
 import { checkProtocol } from '../net/protocol';
 import { makeHowto, type Howto } from '../howto/Howto';
@@ -103,6 +105,7 @@ class Game {
         let stars: Star[];
         let asteroids: AsteroidField | undefined;
         let bubbles: BubbleView;
+        let dropsView: DropsView;
         let bolts: BoltView;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
@@ -136,6 +139,7 @@ class Game {
             ownDeath = undefined;
             feed.clear();
             bubbles?.clear();
+            dropsView?.clear();
             bolts?.clear();
             for (const e of explosions) e.destroy();
             explosions.clear();
@@ -187,6 +191,12 @@ class Game {
                 } else if (type === MsgType.Effect) {
                     const effect = decodeEffect(data);
                     if (effect) session.onEffect(effect);
+                } else if (type === MsgType.Drops) {
+                    const drops = decodeDrops(data);
+                    if (drops) session.onDrops(drops);
+                } else if (type === MsgType.DropTaken) {
+                    const taken = decodeDropTaken(data);
+                    if (taken) session.onDropTaken(taken);
                 }
             };
             c.onClose = () => reconnect();
@@ -308,8 +318,13 @@ class Game {
                     // Rocks at the predicted tick: the same moment the local ship is drawn at.
                     const tick = session.clock.currentTick();
                     asteroids?.update(tick, camera, rockAlpha, now);
-                    if (live && session.welcome) bubbles.draw(pose, session.welcome.you, session.interp, tick, session.clock.interpTick(now), now);
-                    else bubbles.clear();
+                    if (live && session.welcome) {
+                        bubbles.draw(pose, session.welcome.you, session.interp, tick, session.clock.interpTick(now), now);
+                        dropsView.draw(session, pose, session.welcome.you, session.interp, tick, session.clock.interpTick(now), now);
+                    } else {
+                        bubbles.clear();
+                        dropsView.clear();
+                    }
                     drawLaser(tick, now, dt);
                     drawHud(tick, now);
                 }
@@ -385,6 +400,7 @@ class Game {
             camera.addChild(graphics);
             camera.addChild(rockLayer);
             bubbles = new BubbleView(camera);
+            dropsView = new DropsView(camera, (text, color, nowMs) => addNote(feed.state, text, color, nowMs));
             bolts = new BoltView(camera);
             bolts.onLanded = (shot, absorbed) => feed.onLanded(shot, absorbed, performance.now());
 
@@ -436,6 +452,14 @@ class Game {
                 /** What the HUD shows, and the state it was drawn from. */
                 hud: () => ({ ...hud.shown(), state: feed.state }),
                 explosions: () => explosions.size,
+                /** The asteroid field, for scripts that steer at special rocks. */
+                field: () => session.field,
+                /** What we own (as predicted), and the drops about and what drawing them did this frame. */
+                loadout: () => {
+                    const { lasers, thrusters, missile, bubble, score } = session.predictor.state;
+                    return { lasers, thrusters, missile, bubble, score };
+                },
+                drops: () => ({ known: [...session.drops.values()], shown: dropsView.shown }),
                 /** Bolts and rock breaks drawn so far, and what the HUD says of the lock (status, hit chance). */
                 bolts: () => ({ ...bolts.shown, laser: hud.shown().lock }),
                 /** Our lock and who is locking us, as the server last said and as drawn this frame. */

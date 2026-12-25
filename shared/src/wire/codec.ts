@@ -21,6 +21,8 @@
  *                    [9] u32 fireTick  [13] u32 landTick                                          17 bytes
  *   RockBroken [0]=10 [1] u16 count  [3] count x (u16 index, u32 tick)
  *   Effect    [0]=11 [1] u32 tick  [5] u8 kind  [6] u16 value                                     8 bytes
+ *   Drops     [0]=12 [1] u16 count  [3] count x (u16 id, u8 kind, f32 x, f32 y, u32 openTick, u32 expiryTick)
+ *   DropTaken [0]=13 [1] u16 id  [3] u16 ship  [5] u32 tick                                       9 bytes
  *
  *   Ship (33 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
  *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace, bit 3 = shielded,
@@ -62,6 +64,12 @@
  * Effect is something landing on your own ship on `tick` (sim/effects.ts), sent only to you,
  * before that tick: a kill's points, an upgrade. A bolt on you comes as a Shot, not an Effect.
  *
+ * Drops (#77) announces drops to everyone: one when it is decided, and after Welcome the list of those
+ * still there (the open ones and the ones not open yet). A drop can be taken from `openTick` until
+ * `expiryTick`; kind is DropKind. It is announced before its openTick, so a client has it before its
+ * own prediction reaches that tick. DropTaken says who took drop `id` on `tick`: the drop is gone for
+ * everyone, and the upgrade it was lands on that ship 15 ticks later (an Effect, to that player).
+ *
  * Snapshot.laserReady is the tick your laser can fire again (at or before Snapshot.tick: ready).
  *
  * Snapshot.tick is the tick whose step produced `you`. Snapshot.ackSeq is the seq of
@@ -83,13 +91,14 @@ import { INPUT_MASK, MAX_LASERS, MAX_THRUSTERS } from '../sim/ship';
 import { SHIELD_LINGER_TICKS } from '../sim/collide';
 import { LockKind, Threat, type LockView } from '../sim/combat';
 import { DeathCause, EffectKind, type Effect } from '../sim/effects';
+import { DropKind, type Drop } from '../sim/drops';
 
 /**
  * Bumped by every change to the wire. A tab left open across a deploy meets a new one in the
  * Welcome and reloads, rather than reconnecting forever with frames it can't read.
- * 1: before #74 (no byte for it). 2: the lock (#74). 3: the laser (#76). 4: the top 3 (#83).
+ * 1: before #74 (no byte for it). 2: the lock (#74). 3: the laser (#76). 4: the top 3 (#83). 5: drops (#77).
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 export const MsgType = {
     Hello: 1,
@@ -103,6 +112,8 @@ export const MsgType = {
     Shot: 9,
     RockBroken: 10,
     Effect: 11,
+    Drops: 12,
+    DropTaken: 13,
 } as const;
 export type MsgType = (typeof MsgType)[keyof typeof MsgType];
 
@@ -120,6 +131,8 @@ export const SHIP_BYTES = 33;
 export const DIED_BYTES = 18;
 export const SHOT_BYTES = 17;
 export const EFFECT_BYTES = 8;
+export const DROP_BYTES = 19;
+export const DROP_TAKEN_BYTES = 9;
 /** The top 3: three rows of (u16 id, u32 score), then u16 yourRank. */
 export const TOP_ROWS = 3;
 const TOP_AT = 10;
@@ -165,6 +178,9 @@ export interface Shot {
 
 /** One rock breaking on `tick` (sim/asteroids.ts breakRock). */
 export interface RockBreak { index: number; tick: number }
+
+/** Drop `id` was taken by ship `ship` on `tick`. */
+export interface DropTaken { id: number; ship: number; tick: number }
 
 /** An Effect landing on your own ship on `tick`. */
 export interface EffectAt extends Effect { tick: number }
@@ -582,4 +598,56 @@ export function decodeEffect(data: ArrayBuffer | ArrayBufferView): EffectAt | nu
     const kind = v.getUint8(5);
     if (kind < EffectKind.Bolt || kind > EffectKind.Upgrade) return null;
     return { tick: v.getUint32(1, true), kind: kind as EffectKind, value: v.getUint16(6, true) };
+}
+
+// --- Drops / DropTaken ---
+
+export function encodeDrops(drops: ReadonlyArray<Drop>): ArrayBuffer {
+    const v = new DataView(new ArrayBuffer(3 + drops.length * DROP_BYTES));
+    v.setUint8(0, MsgType.Drops);
+    v.setUint16(1, drops.length, true);
+    let at = 3;
+    for (const d of drops) {
+        v.setUint16(at, d.id, true);
+        v.setUint8(at + 2, d.kind);
+        v.setFloat32(at + 3, d.x, true);
+        v.setFloat32(at + 7, d.y, true);
+        v.setUint32(at + 11, d.openTick, true);
+        v.setUint32(at + 15, d.expiryTick, true);
+        at += DROP_BYTES;
+    }
+    return v.buffer;
+}
+
+export function decodeDrops(data: ArrayBuffer | ArrayBufferView): Drop[] | null {
+    const v = view(data);
+    if (v.byteLength < 3 || v.getUint8(0) !== MsgType.Drops) return null;
+    const count = v.getUint16(1, true);
+    if (v.byteLength !== 3 + count * DROP_BYTES) return null;
+    const out: Drop[] = [];
+    for (let i = 0, at = 3; i < count; i++, at += DROP_BYTES) {
+        const kind = v.getUint8(at + 2);
+        const x = v.getFloat32(at + 3, true);
+        const y = v.getFloat32(at + 7, true);
+        const openTick = v.getUint32(at + 11, true);
+        const expiryTick = v.getUint32(at + 15, true);
+        if (kind < DropKind.Laser || kind > DropKind.Missile || !Number.isFinite(x + y) || expiryTick < openTick) return null;
+        out.push({ id: v.getUint16(at, true), kind: kind as DropKind, x, y, openTick, expiryTick });
+    }
+    return out;
+}
+
+export function encodeDropTaken(d: DropTaken): ArrayBuffer {
+    const v = new DataView(new ArrayBuffer(DROP_TAKEN_BYTES));
+    v.setUint8(0, MsgType.DropTaken);
+    v.setUint16(1, d.id, true);
+    v.setUint16(3, d.ship, true);
+    v.setUint32(5, d.tick, true);
+    return v.buffer;
+}
+
+export function decodeDropTaken(data: ArrayBuffer | ArrayBufferView): DropTaken | null {
+    const v = view(data);
+    if (v.byteLength !== DROP_TAKEN_BYTES || v.getUint8(0) !== MsgType.DropTaken) return null;
+    return { id: v.getUint16(1, true), ship: v.getUint16(3, true), tick: v.getUint32(5, true) };
 }

@@ -103,6 +103,7 @@ class ShipCard {
             <div class="title">HOW TO PLAY</div>
             ${controls}
             <div class="rule">Hold a ship in the green cone for ${LOCK_TICKS / TICK_RATE} s to lock on. One hit kills, rocks too.</div>
+            <div class="rule">Shoot a violet rock, then fly into its drop to take it.</div>
             <div class="go">thrust and you're off <span class="arrow">&gt;</span></div>
             <button class="x" aria-label="Close">x</button>`;
         const x = this.el.querySelector('.x') as HTMLButtonElement;

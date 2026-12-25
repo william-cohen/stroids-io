@@ -48,6 +48,7 @@ interface Script { name: string; rocks: boolean; /** The ship owns a bubble from
 
 const bolt = (v: number): Effect => ({ kind: EffectKind.Bolt, value: v });
 const points = (v: number): Effect => ({ kind: EffectKind.Points, value: v });
+const upgrade = (v: number): Effect => ({ kind: EffectKind.Upgrade, value: v });
 const pierce = (v: number): Effect => ({ kind: EffectKind.Pierce, value: v });
 /** The bubble popped by a bolt landing on tick 130 is back on this tick. */
 const BACK = 130 + BUBBLE_RECHARGE_TICKS;
@@ -57,10 +58,22 @@ const SCRIPTS: Script[] = [
     { name: 'two bolts one tick', rocks: false, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 130, effect: bolt(4) }] },
     { name: 'points then bolt', rocks: false, news: () => [{ tick: 130, effect: points(250) }, { tick: 131, effect: bolt(9) }] },
     { name: 'points on the respawn tick', rocks: false, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 220, effect: points(250) }] },
+    // Drops (#77): a pickup lands as an Effect 15 ticks after the claim, so it can fall beside anything else.
+    { name: 'upgrade alone', rocks: false, news: () => [{ tick: 130, effect: upgrade(Upgrade.Laser) }] },
+    { name: 'upgrade and a bolt on one tick', rocks: false, news: () => [{ tick: 130, effect: upgrade(Upgrade.Thrusters) }, { tick: 130, effect: bolt(9) }] },
+    { name: 'upgrade the tick before a bolt', rocks: false, news: () => [{ tick: 130, effect: upgrade(Upgrade.Laser) }, { tick: 131, effect: bolt(9) }] },
+    { name: 'bolt, then an upgrade on the dead ship', rocks: false, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 131, effect: upgrade(Upgrade.Laser) }] },
+    { name: 'two upgrades and points on one tick', rocks: false, news: () => [{ tick: 130, effect: upgrade(Upgrade.Laser) }, { tick: 130, effect: upgrade(Upgrade.Thrusters) }, { tick: 130, effect: points(100) }] },
+    { name: 'upgrade on the respawn tick', rocks: false, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 220, effect: upgrade(Upgrade.Laser) }] },
+    { name: 'upgrade on the rock-death tick', rocks: true, news: (d) => [{ tick: d, effect: upgrade(Upgrade.Laser) }] },
     { name: 'bubble: a bolt taken, then one that kills', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 145, effect: bolt(9) }] },
     { name: 'bubble: a bolt on the tick it comes back is taken', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: BACK, effect: bolt(9) }] },
     { name: 'bubble: a bolt the tick before it comes back kills', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: BACK - 1, effect: bolt(9) }] },
     { name: 'bubble: two bolts one tick, one taken and one kills', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 130, effect: bolt(4) }] },
+    // A bubble picked up (#77, #78): it lands as an Effect, so it can fall beside a bolt.
+    { name: 'bubble picked up, then a bolt it takes', rocks: false, news: () => [{ tick: 130, effect: upgrade(Upgrade.Bubble) }, { tick: 140, effect: bolt(9) }] },
+    { name: 'bubble picked up on the tick of a bolt', rocks: false, news: () => [{ tick: 130, effect: upgrade(Upgrade.Bubble) }, { tick: 130, effect: bolt(9) }] },
+    { name: 'bubble picked up, popped, a second bolt kills', rocks: false, news: () => [{ tick: 130, effect: upgrade(Upgrade.Bubble) }, { tick: 135, effect: bolt(9) }, { tick: 150, effect: bolt(9) }] },
     { name: 'bubble: a pierce kills through it', rocks: false, bubble: true, news: () => [{ tick: 130, effect: pierce(9) }] },
     { name: 'bubble: points then a bolt taken, then a bolt that kills', rocks: false, bubble: true, news: () => [{ tick: 130, effect: points(250) }, { tick: 131, effect: bolt(9) }, { tick: 150, effect: bolt(9) }] },
     { name: 'bolt on the rock-death tick', rocks: true, news: (d) => [{ tick: d, effect: bolt(9) }] },
@@ -146,6 +159,6 @@ describe('the Predictor against the server rule, every delay, lead and order', (
             }
         }
         // A bolt on or after the tick a rock kills changes nothing (the rock comes first), so missing it is harmless.
-        expect(broken).toEqual(SCRIPTS.map((x) => x.name).filter((n) => n !== 'bolt on the rock-death tick' && n !== 'bolt after the rock death'));
+        expect(broken).toEqual(SCRIPTS.map((x) => x.name).filter((n) => n !== 'bolt on the rock-death tick' && n !== 'bolt after the rock death' && n !== 'upgrade on the rock-death tick'));
     });
 });

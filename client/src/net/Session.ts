@@ -1,6 +1,6 @@
 import {
     EffectKind, LOCK_TICKS, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, TOP_ROWS, Threat, breakRock, makeField, makeNearIndex,
-    type AsteroidField, type Died, type EffectAt, type Enter, type InputBits, type Leave, type RockBreak, type Shot,
+    type AsteroidField, type Died, type Drop, type DropTaken, type EffectAt, type Enter, type InputBits, type Leave, type RockBreak, type Shot,
     type Snapshot, type Top, type Welcome,
 } from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
@@ -82,6 +82,10 @@ export class Session {
     private readonly shots: Shot[] = [];
     /** Rock breaks heard of and not yet taken by the drawing (`takeBreaks`), oldest first. */
     private readonly breaks: RockBreak[] = [];
+    /** The drops lying about, by id: told by the server, gone when taken or expired (#77). */
+    readonly drops = new Map<number, Drop>();
+    /** Drops taken, heard of and not yet taken by the drawing (`takeTaken`), oldest first. */
+    private readonly taken: Array<{ drop: Drop; ship: number; tick: number }> = [];
 
     /** `asteroidCount` is for tests (an empty sky); it must match the server's. */
     constructor(send: (seq: number, tick: number, bits: InputBits) => void, private readonly asteroidCount?: number) {
@@ -147,6 +151,33 @@ export class Session {
     onEffect(e: EffectAt): void {
         if (!this.welcome) return;
         this.predictor.addEffect(e.tick, { kind: e.kind, value: e.value });
+    }
+
+    /**
+     * Drops were announced: one just decided, or after Welcome the list of those still there. A drop
+     * is told before its open tick, so we hold it until our own tick gets there (DropsView draws it then).
+     */
+    onDrops(list: Drop[]): void {
+        if (!this.welcome) return;
+        for (const d of list) this.drops.set(d.id, d);
+    }
+
+    /**
+     * Ship `t.ship` took drop `t.id` on `t.tick`: it is gone from the ground. If it was ours the upgrade
+     * lands on 15 ticks later and arrives as an Effect (`onEffect`); this is for drawing the drop fly there.
+     */
+    onDropTaken(t: DropTaken): void {
+        if (!this.welcome) return;
+        const drop = this.drops.get(t.id);
+        if (!drop) return;
+        this.drops.delete(t.id);
+        this.taken.push({ drop, ship: t.ship, tick: t.tick });
+        if (this.taken.length > 64) this.taken.shift();
+    }
+
+    /** Hand every drop taken since the last call to `visit`, oldest first. */
+    takeTaken(visit: (t: { drop: Drop; ship: number; tick: number }) => void): void {
+        for (const t of this.taken.splice(0)) visit(t);
     }
 
     /** Hand every shot heard of since the last call to `visit`, oldest first. */
@@ -282,6 +313,7 @@ export class Session {
         this.holdDeaths(nowMs);
         this.interp.update(clock.interpTick(nowMs));
         const target = Math.floor(clock.tick);
+        for (const [id, d] of this.drops) if (d.expiryTick < target) this.drops.delete(id);
         if (!predictor.started || target - predictor.tick > MAX_CATCH_UP_TICKS) predictor.reset(this.latest);
         predictor.nowMs = nowMs;
         predictor.advanceTo(target, bits);

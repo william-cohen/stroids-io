@@ -296,7 +296,9 @@ describe('deaths over a simulated network (real World, real client Sessions)', (
             const seen = named(sock.received);
             expect(seen.snapshots).toBeGreaterThan(100);
             expect(seen.rows, 'someone ranked').toBeGreaterThan(0);
-            expect(seen.tops).toBeGreaterThan(1);
+            // The early socket sees the set change through the joins and leaves; the late one joined after most of that
+            // (whether the set changes again before the end depends on what the bots do), so it needs only the Top it was sent.
+            expect(seen.tops).toBeGreaterThan(sock === early ? 1 : 0);
         }
         // A Top is only sent when the set changed: no two in a row are the same set.
         const sets = early.received.filter((f) => messageType(f) === MsgType.Top).map((f) => decodeTop(f)!.entries.map((e) => e.id).sort((x, y) => x - y).join());

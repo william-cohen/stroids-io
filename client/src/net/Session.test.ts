@@ -116,6 +116,40 @@ describe('Session: other ships\' deaths', () => {
     });
 });
 
+describe('Session: drops (#77)', () => {
+    const drop = (id: number, openTick = 100, expiryTick = 700) => ({ id, kind: 1 as const, x: 500, y: 600, openTick, expiryTick });
+
+    it('holds the drops it is told of, takes one away when it is taken, and hands the take to the drawing once', () => {
+        const s = new Session(() => {});
+        s.onDrops([drop(1)]); // before Welcome: ignored
+        expect(s.drops.size).toBe(0);
+        s.onWelcome({ you: 1, tick: 50, epochMs: 0, seed: ASTEROID_SEED }, 100, 0);
+        s.onDrops([drop(1), drop(2)]);
+        expect([...s.drops.keys()]).toEqual([1, 2]);
+        s.onDropTaken({ id: 1, ship: 7, tick: 120 });
+        s.onDropTaken({ id: 9, ship: 7, tick: 120 }); // never heard of: nothing
+        expect([...s.drops.keys()]).toEqual([2]);
+        const seen: Array<[number, number, number]> = [];
+        s.takeTaken((t) => seen.push([t.drop.id, t.ship, t.tick]));
+        s.takeTaken((t) => seen.push([t.drop.id, t.ship, t.tick]));
+        expect(seen).toEqual([[1, 7, 120]]);
+    });
+
+    it('forgets a drop once its own tick is past expiry', () => {
+        const { ship } = parked();
+        const s = new Session(() => {});
+        s.onWelcome({ you: 1, tick: 50, epochMs: 0, seed: ASTEROID_SEED }, 100, 0);
+        const snap: Snapshot = { tick: 50, ackSeq: 0, inputLead: 3, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship, others: [] };
+        s.onSnapshot(snap, 0);
+        s.onDrops([drop(1, 40, 60)]);
+        const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false };
+        s.frame(16, 16, 0, pose);
+        expect(s.drops.has(1)).toBe(true);
+        for (let now = 32; now <= 1000; now += 16) s.frame(now, 16, 0, pose);
+        expect(s.drops.has(1)).toBe(false);
+    });
+});
+
 describe('Session: the top 3', () => {
     /** A session for ship 1, and a way to deliver snapshots naming `top` with `yourRank` (and our own score on our ship). */
     function setup() {
