@@ -1,8 +1,9 @@
 import {
+    INPUT_FIRE_LASER, LASER_ACCURACY, LASER_COOLDOWN_TICKS, LASER_PASS, LASER_VOLLEY_TICKS,
     EffectKind, KILL_POINTS, LOCK_GRACE_TICKS, LOCK_RANGE, LOCK_TICKS, LockKind, NO_EFFECTS, NO_LOCK, SNAPSHOT_EVERY, ShotResult,
     TELEGRAPH_TICKS, Threat,
-    asteroidsNear, breakRock, brokenRocks, encodeEffect, encodeRockBroken, encodeShot, inArc, inLockRange, insideWalls, isSpecial, noseCos,
-    type Effect, type LockView, type NearIndex, type ShipState, type Shot,
+    asteroidAt, asteroidsNear, breakRock, rockTaken, rocksInTheWay, brokenRocks, encodeEffect, encodeRockBroken, encodeShot, inArc, inLockRange, insideWalls, isSpecial, noseCos,
+    type Effect, type LockView, type NearIndex, type Point, type ShipState, type Shot,
 } from '@stroids/shared';
 import type { ShipGrid } from './ShipGrid';
 
@@ -12,6 +13,17 @@ export interface Fighter {
     readonly ship: ShipState;
     /** The players this one has in view (sent Enter, not yet Leave): who hears of its shots. */
     readonly visible: ReadonlySet<unknown>;
+    /** The keys it flies under this tick: INPUT_FIRE_LASER held fires when the lock and laser are ready. */
+    readonly lastBits: number;
+}
+
+/** One ship's laser: when it is ready, for which life, and the volley it is firing. */
+interface Laser<P> {
+    readyAt: number;
+    /** The ship's respawnTick when this was last looked at: a new life has its laser ready. */
+    life: number;
+    /** A volley (more than one laser): the lock it is on, the target ship, bolts left and the next one's tick. */
+    volley: { aim: LockView; target: P | undefined; left: number; next: number } | undefined;
 }
 
 /** Everyone in the world, iterable more than once (a Map or a Set works). */
@@ -83,9 +95,16 @@ export class Combat<P extends Fighter> {
     onRockBreak: ((index: number, landTick: number, players: Everyone<P>, send: Send<P>) => void) | undefined;
     /** Counters for tests and the overlay. */
     readonly stats = { shots: 0, hits: 0, rocks: 0, wide: 0, landed: 0, kills: 0 };
+    private readonly lasers = new Map<P, Laser<P>>();
+    // Scratch for deciding a bolt.
+    private readonly inTheWay: number[] = [];
+    private readonly rockAt: Point = { x: 0, y: 0 };
 
-    /** `index` is the World's own asteroid index (the one its tick steps with). */
-    constructor(private readonly index: NearIndex) {}
+    /**
+     * `index` is the World's own asteroid index (the one its tick steps with). `random` rolls the
+     * bolts (seeded in tests).
+     */
+    constructor(private readonly index: NearIndex, private readonly random: () => number = Math.random) {}
 
     /**
      * Update every lock for snapshot tick `t`. `players` is everyone who can lock or be locked,
@@ -190,10 +209,104 @@ export class Combat<P extends Fighter> {
     forget(p: P): void {
         this.locks.delete(p);
         for (const lock of this.locks.values()) if (lock.target === p) clear(lock);
+        this.lasers.delete(p);
+        for (const l of this.lasers.values()) if (l.volley?.target === p) l.volley = undefined;
         for (const list of this.queue.values()) {
             for (let i = list.length - 1; i >= 0; i--) if (list[i].victim === p) list.splice(i, 1);
         }
         this.due.delete(p);
+    }
+
+    // --- the laser ---
+
+    /** `p`'s laser, reset to ready if it is on a new life since last looked at. */
+    private laser(p: P): Laser<P> {
+        let l = this.lasers.get(p);
+        if (!l) this.lasers.set(p, (l = { readyAt: 0, life: p.ship.respawnTick, volley: undefined }));
+        if (l.life !== p.ship.respawnTick) {
+            // Died (respawnTick moves to the respawn) or came back: the laser is ready, and a volley stops.
+            l.life = p.ship.respawnTick;
+            l.readyAt = 0;
+            l.volley = undefined;
+        }
+        return l;
+    }
+
+    /** The tick `p`'s laser is ready (at or before now: ready), for its snapshot. */
+    laserReady(p: P): number {
+        return this.laser(p).readyAt;
+    }
+
+    /**
+     * After every ship has stepped tick `t`: fire. A live, unprotected ship holding INPUT_FIRE_LASER
+     * with a complete lock and its laser ready fires its first bolt now and the rest of its volley
+     * LASER_VOLLEY_TICKS apart (one per `lasers`), each rolled on its own as it goes. The laser is
+     * ready again LASER_COOLDOWN_TICKS after the first. A volley stops if the shooter dies or its
+     * target dies, leaves or is protected.
+     */
+    fire(players: Everyone<P>, t: number, send: Send<P>): void {
+        for (const p of players.values()) {
+            const s = p.ship;
+            if (!s.alive || s.shielded) continue;
+            const l = this.laser(p);
+            if (l.volley) {
+                if (t < l.volley.next) continue;
+                const v = l.volley;
+                const bolt = this.decide(p, v.aim, v.target, t);
+                if (!bolt) {
+                    l.volley = undefined;
+                    continue;
+                }
+                this.shoot(p, bolt, t, players, send);
+                if (--v.left > 0) v.next = t + LASER_VOLLEY_TICKS;
+                else l.volley = undefined;
+                continue;
+            }
+            if (!(p.lastBits & INPUT_FIRE_LASER) || t < l.readyAt || !this.locked(p, t)) continue;
+            const lock = this.locks.get(p)!;
+            const aim: LockView = { kind: lock.kind, id: lock.id, since: lock.since };
+            const target = lock.target as P | undefined;
+            const bolt = this.decide(p, aim, target, t);
+            if (!bolt) continue; // the target can't be shot right now; Q held fires once it can
+            l.readyAt = t + LASER_COOLDOWN_TICKS;
+            this.shoot(p, bolt, t, players, send);
+            if (s.lasers > 1) l.volley = { aim, target, left: s.lasers - 1, next: t + LASER_VOLLEY_TICKS };
+        }
+    }
+
+    /**
+     * Roll one bolt from `shooter` at `aim` on tick `t`, or undefined if the target can't be shot (a
+     * ship dead, gone or protected; a rock gone or already taken). Rocks in the way are counted from
+     * where things are at `t` (`rocksInTheWay`), n of them: the bolt gets past them all with chance
+     * LASER_PASS^n, else one of them, picked at random, takes it. Past the rocks it hits with
+     * LASER_ACCURACY, else it flies wide. Changes nothing: `shoot` sends and queues it.
+     */
+    decide(shooter: P, aim: LockView, target: P | undefined, t: number): Bolt<P> | undefined {
+        let tx: number;
+        let ty: number;
+        if (aim.kind === LockKind.Ship) {
+            // A target that left is cleared from every lock and volley (`forget`), so it is never here.
+            if (!target || !lockable(target)) return undefined;
+            tx = target.ship.x;
+            ty = target.ship.y;
+        } else {
+            if (rockTaken(this.index.field, aim.id, t)) return undefined;
+            asteroidAt(this.index.field, aim.id, t, this.rockAt);
+            tx = this.rockAt.x;
+            ty = this.rockAt.y;
+        }
+        const s = shooter.ship;
+        const skip = aim.kind === LockKind.Rock ? aim.id : -1;
+        const n = rocksInTheWay(this.index, t, s.x, s.y, tx, ty, this.inTheWay, skip);
+        let pass = 1;
+        for (let i = 0; i < n; i++) pass *= LASER_PASS;
+        if (n > 0 && this.random() >= pass) {
+            const rock = this.inTheWay[Math.min(n - 1, Math.floor(this.random() * n))];
+            return { aim, target, result: ShotResult.Rock, struck: rock };
+        }
+        if (this.random() >= LASER_ACCURACY) return { aim, target, result: ShotResult.Wide, struck: 0 };
+        if (aim.kind === LockKind.Rock) return { aim, target: undefined, result: ShotResult.Rock, struck: aim.id };
+        return { aim, target, result: ShotResult.Ship, struck: target!.id };
     }
 
     // --- landings ---

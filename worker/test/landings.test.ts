@@ -16,7 +16,7 @@ import { startSim, type NetOptions, type SimClient } from './netsim';
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-interface WP { id: number; ship: ShipState; visible: Set<WP> }
+interface WP { id: number; ship: ShipState; visible: Set<WP>; lastBits: number }
 interface Inside {
     players: Map<WebSocket, WP>;
     combat: Combat<WP>;

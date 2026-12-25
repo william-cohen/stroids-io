@@ -640,6 +640,8 @@ export class World {
             }
         }
         this.drops.step(t, this.players, this.trySendTo);
+        // Fire after everyone has flown this tick: a bolt is decided from where things are now.
+        combat.fire(this.players, t, this.trySendTo);
         this.lives.endTick(this.players, t, this.trySendTo);
         if (t % SNAPSHOT_EVERY === 0) {
             const snapshotStarted = performance.now();
@@ -709,7 +711,7 @@ export class World {
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
                     leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore,
-                    lock: this.combat.lockOf(p), laserReady: 0, you: p.ship,
+                    lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p), you: p.ship,
                 },
                 others,
                 this.snapshotBuf,
