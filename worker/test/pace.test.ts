@@ -49,6 +49,15 @@ function report(label: string, rs: WorldResult[]): Record<string, unknown> {
 }
 
 describe('the pace of drops (harness)', () => {
+    it('foragers stalk a special rock, shoot it, and fly to the drop and take it; a bot with no forager in it breaks no rock', { timeout: 120_000 }, async () => {
+        const fed = await runWorld({ seed: 11, seconds: 120, bots: 1, foragers: 'all' });
+        expect(fed.fromRocks).toBeGreaterThanOrEqual(3);
+        expect(fed.taken).toBeGreaterThanOrEqual(fed.fromRocks - 1);
+        expect(fed.lives.some((l) => l.first !== null)).toBe(true);
+        const none = await runWorld({ seed: 11, seconds: 120, bots: 1, foragers: 0, noForagers: true });
+        expect(none.fromRocks).toBe(0);
+    });
+
     it('runs a world: bots fly, shoot and die, and the numbers come out', { timeout: 120_000 }, async () => {
         const r = await runWorld({ seed: 7, seconds: 60, bots: 16, foragers: 0 });
         expect(r.lives.length).toBeGreaterThan(0);

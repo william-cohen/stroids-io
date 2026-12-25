@@ -63,6 +63,8 @@ export interface PaceOptions {
     bots: number;
     /** How many of the bots forage (hunt special rocks): a number, or 'all'. */
     foragers?: number | 'all';
+    /** Make no bot a forager, whatever its roll. */
+    noForagers?: boolean;
 }
 
 /** Run one world and measure it. */
@@ -91,6 +93,7 @@ export async function runWorld(opts: PaceOptions): Promise<WorldResult> {
         const forage = opts.foragers ?? 0;
         let n = 0;
         for (const b of w.bots) {
+            if (opts.noForagers) { const tp = w.brains.temperOf(b); if (tp) tp.forager = false; }
             if (forage === 'all' || n < forage) {
                 foragers.add(b);
                 const temper = w.brains.temperOf(b);
