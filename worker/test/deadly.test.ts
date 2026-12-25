@@ -401,6 +401,18 @@ describe('a stalled world, with real clients over the network', () => {
         const { held } = await stalled(ms, { lagMs: 260, jitterMs: 40 }, false, seed);
         expect(held).toBe(0);
     }, 60_000);
+
+    /**
+     * World seeds where, after a 10 s stall, a death the server ran was missed and a later one it
+     * never ran was predicted (#67). The stale snapshots that arrive when the stall ends are
+     * reconciled while deaths are still held, so the replay gives the ship grace through a rock
+     * that really kills it; the first live snapshot matched that replay at its own tick, so nothing
+     * stepped those frames again once the hold was off, and the graced ship flew on into another rock.
+     */
+    it.each([3770773659, 3526686823])('a 10 s stall on world seed %i: a death held in a replay is stepped again once deaths are not held', async (seed) => {
+        const { held } = await stalled(10_000, { lagMs: 260, jitterMs: 40 }, false, seed);
+        expect(held).toBe(0);
+    }, 60_000);
 });
 
 describe('the leader leaving', () => {
