@@ -13,6 +13,8 @@
  *
  * Skipped unless MEASURE=1 (it takes minutes and asserts nothing). From worker/:
  *   MEASURE=1 npx vitest run test/lockfair.measure.test.ts
+ * SEEDS=1,2 and SECONDS=120 make it shorter; LAGS=0,200 keeps only those jitter-30 networks;
+ * ONLY=pair runs only the pair, ONLY=lock everything but.
  * It prints Markdown tables. A seed makes a run repeatable.
  */
 import { afterEach, beforeEach, describe, it, vi } from 'vitest';
@@ -390,26 +392,36 @@ function mismatchRuns(cs: Check[]): number[] {
 
 interface Loss { lastSeen: number; lostAt: number; heldTicks: number; fair: boolean; outFrac: number }
 
+/** How the grace counts time out: `gap` (lost `g` ticks after the target was last seen) or `bucket` (the server's: see Combat's `away`). */
+type Rule = 'gap' | 'bucket';
+
 /**
- * The lock rule for one target at grace `g`: kept while the server sees it in arc and range, lost when more than
- * `g` ticks have passed since it last did (checked on snapshot ticks). Returns every loss and how many excursions
- * (out for at least one check, back before the loss) it forgave, with whether the screen showed them.
+ * The lock rule for one target at grace `g`: kept while the server sees it in arc and range, lost once it has been
+ * out for more than `g` ticks by `rule` (checked on snapshot ticks). Returns every loss and how many excursions
+ * (out for at least one check, back before the loss) it forgave, with whether the screen showed them. A loss is
+ * judged over the time since the grace last owed nothing (`lastSeen`: for the gap rule, the last sighting).
  */
-function lockMachine(r: RunResult, rec: Rec, cs: Check[], g: number): { losses: Loss[]; forgiven: number; forgivenVisible: number } {
+function lockMachine(r: RunResult, rec: Rec, cs: Check[], g: number, rule: Rule = 'bucket'): { losses: Loss[]; forgiven: number; forgivenVisible: number } {
     const losses: Loss[] = [];
     let forgiven = 0, forgivenVisible = 0;
-    let lock = false, since = 0, lastSeen = 0, outSince = -1;
+    let lock = false, since = 0, lastSeen = 0, outSince = -1, away = 0;
     for (const c of cs) {
-        if (c.srvIn[0]) {
-            if (!lock) { lock = true; since = c.t; }
-            else if (outSince >= 0) {
+        if (!lock) {
+            if (c.srvIn[0]) { lock = true; since = c.t; lastSeen = c.t; away = 0; outSince = -1; }
+            continue;
+        }
+        const seen = !!c.srvIn[0];
+        away = rule === 'gap' ? (seen ? 0 : c.t - lastSeen) : seen ? Math.max(0, away - SNAPSHOT_EVERY) : away + SNAPSHOT_EVERY;
+        if (seen) {
+            if (outSince >= 0) {
                 forgiven++;
-                if (drawnOutRun(rec, lastSeen, c.t)) forgivenVisible++;
+                if (drawnOutRun(rec, outSince - SNAPSHOT_EVERY, c.t)) forgivenVisible++;
             }
-            lastSeen = c.t; outSince = -1;
-        } else if (lock) {
+            outSince = -1;
+            if (away === 0) lastSeen = c.t;
+        } else {
             if (outSince < 0) outSince = c.t;
-            if (c.t - lastSeen > g) {
+            if (away > g) {
                 losses.push({ lastSeen, lostAt: c.t, heldTicks: lastSeen - since, fair: drawnOutRun(rec, lastSeen, c.t), outFrac: drawnOutFraction(rec, lastSeen, c.t) });
                 lock = false; outSince = -1;
             }
@@ -456,7 +468,7 @@ function pairPicks(r: RunResult, rec: Rec, cs: Check[], g: number): Pick {
     const p: Pick = { hypN: 0, hypDiffer: 0, hypByGap: new Map(), looseN: 0, looseDiffer: 0, acquisitions: 0, contested: 0, differ: 0, contestedNoDrawn: 0, byGap: new Map(), lockedTicks: 0, notSrvNearest: 0, notDrawnNearest: 0, wrongRuns: [], switches: 0, allDiffer: 0, all: 0 };
     const sh = r.hist.get(rec.shooterId)!;
     const th = rec.targetIds.map((id) => r.hist.get(id)!);
-    let lock = -1, lastSeen = 0, wrong = 0;
+    let lock = -1, away = 0, wrong = 0;
     let lastHolder = -1;
     const nearest = (ins: (boolean | null)[], cos: number[]): number => {
         let b = -1;
@@ -490,13 +502,13 @@ function pairPicks(r: RunResult, rec: Rec, cs: Check[], g: number): Pick {
             }
         }
         if (lock >= 0) {
-            if (c.srvIn[lock]) lastSeen = c.t;
-            else if (c.t - lastSeen > g) { lock = -1; if (wrong) p.wrongRuns.push(wrong * SNAPSHOT_EVERY); wrong = 0; }
+            away = c.srvIn[lock] ? Math.max(0, away - SNAPSHOT_EVERY) : away + SNAPSHOT_EVERY;
+            if (away > g) { lock = -1; if (wrong) p.wrongRuns.push(wrong * SNAPSHOT_EVERY); wrong = 0; }
         }
         if (lock < 0) {
             const k = nearest(c.srvIn, c.srvCos);
             if (k >= 0) {
-                lock = k; lastSeen = c.t; p.acquisitions++;
+                lock = k; away = 0; p.acquisitions++;
                 if (lastHolder >= 0 && lastHolder !== k) p.switches++;
                 lastHolder = k;
                 // The shooter's screen at this moment: which target is nearest the nose (any), and among those in arc and range.
@@ -537,13 +549,16 @@ function pairPicks(r: RunResult, rec: Rec, cs: Check[], g: number): Pick {
 
 // ---------------------------------------------------------------- the run
 
-const NETS: { name: string; net: NetOptions }[] = [
+const ALL_NETS: { name: string; net: NetOptions }[] = [
     { name: 'lag 0 / jitter 30', net: { lagMs: 0, jitterMs: 30 } },
     { name: 'lag 100 / jitter 30', net: { lagMs: 100, jitterMs: 30 } },
     { name: 'lag 200 / jitter 30', net: { lagMs: 200, jitterMs: 30 } },
     { name: 'lag 300 / jitter 30', net: { lagMs: 300, jitterMs: 30 } },
     { name: 'lag 200 / jitter 60', net: { lagMs: 200, jitterMs: 60 } },
 ];
+// LAGS=0,200 runs only the jitter-30 networks with those lags.
+const ONLY_LAGS = process.env.LAGS?.split(',').map(Number);
+const NETS = ALL_NETS.filter(({ net }) => !ONLY_LAGS || (net.jitterMs === 30 && ONLY_LAGS.includes(net.lagMs ?? 0)));
 const SCENARIOS: Scenario[] = ['chase-wander', 'chase-circle', 'dogfight'];
 const GRACES = [0, 6, 10, 14, 20, 30, 40];
 const SEEDS = (process.env.SEEDS ?? '1,2,3,4,5').split(',').map(Number);
@@ -560,6 +575,9 @@ describe.skipIf(!MEASURE)('lock fairness (MEASURE=1)', () => {
         const agg = new Map<string, Agg>();
         const REWINDS = [0, 4, 8, 12, 16];
         const comp = new Map<string, Map<number, { lost: number; unfair: number; minutes: number }>>();
+        // Unfair losses by rule, network and grace: the gap the PR first had against the bucket it has now.
+        const RULES: Rule[] = ['gap', 'bucket'];
+        const byRule = new Map<string, { lost: number; unfair: number; unfairFull: number; minutes: number }>();
         const get = (net: string, sc: string): Agg => {
             const k = `${net}|${sc}`;
             let a = agg.get(k);
@@ -588,6 +606,18 @@ describe.skipIf(!MEASURE)('lock fairness (MEASURE=1)', () => {
                         }
                     }
                     for (const rec of r.recs) {
+                        const cs = checkSeries(r, rec);
+                        for (const rule of RULES) for (const g of GRACES) {
+                            const m = lockMachine(r, rec, cs, g, rule);
+                            const key = `${name}|${rule}|${g}`;
+                            const e = byRule.get(key) ?? { lost: 0, unfair: 0, unfairFull: 0, minutes: 0 };
+                            e.lost += m.losses.length;
+                            for (const l of m.losses) if (!l.fair) { e.unfair++; if (l.heldTicks >= 60) e.unfairFull++; }
+                            e.minutes += (SECONDS - WARMUP_S) / 60;
+                            byRule.set(key, e);
+                        }
+                    }
+                    for (const rec of r.recs) {
                         for (const k of REWINDS) {
                             const m = lockMachine(r, rec, checkSeries(r, rec, k), LOCK_GRACE_TICKS);
                             let byK = comp.get(name);
@@ -602,6 +632,21 @@ describe.skipIf(!MEASURE)('lock fairness (MEASURE=1)', () => {
                 }
             }
         }
+
+        // ---- the grace's rule
+        out('## 0. Gap against leaky bucket: losses and unfair losses per 5 min of lock-holding pursuit, all scenarios');
+        out();
+        out('| network | grace (ticks) | gap: lost | gap: unfair | gap: unfair after full lock | bucket: lost | bucket: unfair | bucket: unfair after full lock |');
+        out('|---|---:|---:|---:|---:|---:|---:|---:|');
+        for (const { name } of NETS) for (const g of GRACES) {
+            const cell = (rule: Rule) => {
+                const e = byRule.get(`${name}|${rule}|${g}`)!;
+                const per5 = (n: number) => f2((n / e.minutes) * 5);
+                return `${per5(e.lost)} | ${per5(e.unfair)} | ${per5(e.unfairFull)}`;
+            };
+            out(`| ${name} | ${g} | ${cell('gap')} | ${cell('bucket')} |`);
+        }
+        out();
 
         // ---- Q1a
         out('## 1a. Off-nose angle error: drawn vs the server at the same predicted tick (degrees)');
@@ -675,7 +720,7 @@ describe.skipIf(!MEASURE)('lock fairness (MEASURE=1)', () => {
         out();
         out('## 2. Two targets 60–150 apart, both 300–550 from the shooter');
         out();
-        const PAIR_NETS = NETS;
+        const PAIR_NETS = process.env.ONLY === 'lock' ? [] : NETS;
         const pairAgg = new Map<string, Pick[]>();
         for (const { name, net } of PAIR_NETS) {
             const picks: Pick[] = [];
