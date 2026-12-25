@@ -6,3 +6,4 @@ export * from './wire/codec';
 export * from './sim/rng';
 export * from './sim/asteroids';
 export * from './sim/collide';
+export * from './sim/combat';
