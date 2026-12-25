@@ -4,6 +4,13 @@ import { INTERP_DELAY_TICKS, NO_INPUT_LEAD, TICK_MS } from '@stroids/shared';
 export const TARGET_LEAD = 1.5;
 /** On a jittery link the buffer grows to cover about two deviations of the lead, up to this. */
 export const MAX_TARGET_LEAD = 6;
+/**
+ * The clock starts this much further ahead than its first estimate says, so the first inputs
+ * (stamped from one Hello round trip, which jitter can understate by a tick or two) still arrive
+ * before the server steps them. The first leads then pull it down, by the usual 5% nudge: about
+ * a second for one tick. See #64: with none, 1 join in 3 dropped an input at lag 260 to 400.
+ */
+export const START_MARGIN_TICKS = 1;
 /** The clock never runs more than this much faster or slower than real time. */
 export const MAX_RATE_NUDGE = 0.05;
 /**
@@ -124,7 +131,7 @@ export class ServerClock {
     start(serverTick: number, rttMs: number, nowMs: number): void {
         this.atMs = nowMs;
         this.rttMs = rttMs;
-        this.tick = serverTick + rttMs / TICK_MS + TARGET_LEAD;
+        this.tick = serverTick + rttMs / TICK_MS + TARGET_LEAD + START_MARGIN_TICKS;
         this.lead = TARGET_LEAD;
         this.leadDev = 0;
         this.target = TARGET_LEAD;

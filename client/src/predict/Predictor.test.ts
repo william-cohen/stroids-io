@@ -103,12 +103,12 @@ describe('Predictor: sending only on change', () => {
     it('sends on a restart, when the keys change and every 2 s, and nothing else', () => {
         const { pr, sent } = flying();
         pr.advanceTo(130, 0);
-        expect(sent.map((m) => m.tick)).toEqual([101]); // the restart's, for the clock
+        expect(sent.map((m) => m.tick)).toEqual([130]); // the restart's, for the clock: stamped for the live tick, not 101 (see below)
         pr.advanceTo(131, INPUT_THRUST);
         pr.advanceTo(131 + HEARTBEAT_TICKS - 1, INPUT_THRUST);
-        expect(sent.map((m) => m.tick)).toEqual([101, 131]);
+        expect(sent.map((m) => m.tick)).toEqual([130, 131]);
         pr.advanceTo(131 + HEARTBEAT_TICKS, INPUT_THRUST);
-        expect(sent.map((m) => m.tick)).toEqual([101, 131, 131 + HEARTBEAT_TICKS]);
+        expect(sent.map((m) => m.tick)).toEqual([130, 131, 131 + HEARTBEAT_TICKS]);
         expect(pr.messagesSent).toBe(3);
     });
 
@@ -139,10 +139,21 @@ describe('Predictor: sending only on change', () => {
         expect(sent.length).toBeLessThanOrEqual(150 + SEND_BURST);
     });
 
+    it('stepping many ticks to catch up sends only for the last: the earlier ones are past on the server (#64)', () => {
+        const pr = new Predictor((seq, tick, bits) => sent.push({ seq, tick, bits }));
+        const sent: { seq: number; tick: number; bits: InputBits }[] = [];
+        pr.reset(snap(100)); // the first snapshot: the clock is a round trip ahead of it
+        pr.advanceTo(113, INPUT_THRUST);
+        expect(sent).toEqual([{ seq: 1, tick: 113, bits: INPUT_THRUST }]);
+        // The ticks stepped on the way held the keys the server would, none, and the later ones held the sent keys.
+        pr.advanceTo(114, INPUT_THRUST);
+        expect(sent.length).toBe(1);
+    });
+
     it('a change dropped as late is found by the snapshot past its tick: replayed as the server ran it, and sent again', () => {
         const { pr, sent, start } = flying();
         pr.advanceTo(110, 0);
-        pr.advanceTo(120, INPUT_THRUST); // sends THRUST for 111...
+        for (let t = 111; t <= 120; t++) pr.advanceTo(t, INPUT_THRUST); // sends THRUST for 111...
         const lost = sent.find((m) => m.tick === 111)!;
         const server = serverRun(start, sent, 115, new Set([lost.seq])); // ...which the server dropped
         pr.onSnapshot({ ...snap(115, server.ship), ackSeq: server.ack });

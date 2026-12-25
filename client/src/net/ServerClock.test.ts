@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { INTERP_DELAY_TICKS, NO_INPUT_LEAD, TICK_MS } from '@stroids/shared';
-import { MAX_INTERP_DELAY, MIN_INTERP_DELAY, ServerClock } from './ServerClock';
+import { MAX_INTERP_DELAY, MIN_INTERP_DELAY, START_MARGIN_TICKS, ServerClock, TARGET_LEAD } from './ServerClock';
 
 /** Feed a snapshot that the server stamped `tick`, arriving at `nowMs` (the inputs side doesn't matter here). */
 function snap(clock: ServerClock, tick: number, nowMs: number): void {
@@ -124,5 +124,13 @@ describe('ServerClock prediction clock', () => {
         for (let t = wall - 30; t <= wall; t += 2) clock.onSnapshot({ tick: t, inputLead: NO_INPUT_LEAD, ackSeq: 0 }, 0, now);
         expect(clock.resyncs).toBe(resyncs);
         expect(clock.tick - serverAt(now)).toBeCloseTo(before, 0);
+    });
+});
+
+describe('ServerClock start', () => {
+    it('starts START_MARGIN_TICKS past the first estimate, so jitter in the Hello round trip does not make the first inputs late (#64)', () => {
+        const clock = new ServerClock();
+        clock.start(100, 200, 10_000);
+        expect(clock.tick).toBeCloseTo(100 + 200 / TICK_MS + TARGET_LEAD + START_MARGIN_TICKS, 9);
     });
 });
