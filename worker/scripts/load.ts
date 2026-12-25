@@ -75,6 +75,8 @@ const wsUrl = new URL(argv.get('url') ?? 'ws://localhost:8787/ws');
 if (wsUrl.protocol === 'http:') wsUrl.protocol = 'ws:';
 if (wsUrl.protocol === 'https:') wsUrl.protocol = 'wss:';
 if (wsUrl.pathname === '/') wsUrl.pathname = '/ws';
+// "localhost" goes through a name lookup on every connection, which sometimes stalls here: use the address.
+if (wsUrl.hostname === 'localhost') wsUrl.hostname = '127.0.0.1';
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(wsUrl.hostname);
 const maxBots = Math.max(1, Math.floor(num('max-bots', 100)));
 const stepSeconds = num('step-seconds', 30);
@@ -120,6 +122,7 @@ function rng(seed: number): () => number {
 
 // ---------------------------------------------------------------- bots
 
+const JOIN_TIMEOUT_MS = 10_000;
 const WORLD_CENTER = 5000;
 /** Clumped bots hover in a disc this wide: every one is in every other's view (VIEW_RADIUS 1000). */
 const CLUMP_RADIUS = 350;
@@ -202,6 +205,10 @@ class Bot {
         }
         this.ws = ws;
         ws.binaryType = 'arraybuffer';
+        // No Welcome in 10 s (a handshake that hangs, a World too busy to answer): drop the socket and try again.
+        setTimeout(() => {
+            if (ws === this.ws && !this.welcomed && !this.stopped) ws.close();
+        }, JOIN_TIMEOUT_MS);
         ws.onopen = () => {
             this.open = true;
             this.helloAt = performance.now();
