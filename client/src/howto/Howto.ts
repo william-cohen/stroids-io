@@ -1,6 +1,6 @@
 import { LOCK_TICKS, TICK_RATE, type InputBits } from '@stroids/shared';
 import { FONT } from '../game/font';
-import { isPhone } from '../game/hud/layout';
+import { isPhone, safe } from '../game/hud/layout';
 import { HowtoState } from './state';
 import './howto.css';
 
@@ -66,7 +66,7 @@ function reopenButton(ctx: HowtoContext, toggle: () => void): HTMLButtonElement 
     b.title = 'How to play (?)';
     b.setAttribute('aria-label', 'How to play');
     b.style.fontFamily = `"${FONT}", monospace`;
-    place(b, ctx.canvas, (r) => (isPhone(r.width) ? { left: r.right - 14 - 26, top: r.top + 38 } : { left: r.right - 50, top: r.bottom - 50 }));
+    place(b, ctx.canvas, (r) => (isPhone(r.width) ? { left: r.right - Math.max(14, safe.right) - 26, top: r.top + 38 } : { left: r.right - 50, top: r.bottom - 50 }));
     b.addEventListener('click', (e) => {
         e.stopPropagation();
         toggle();

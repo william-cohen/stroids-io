@@ -70,17 +70,21 @@ export function rockAlpha(rects: readonly Rect[], x: number, y: number, r: numbe
     return 0.4 + 0.6 * sat((m - 0.12) / 0.88);
 }
 
+/** A phone's notch and home bar, in CSS px (set by `readSafeArea`; 0 on a window with none). */
+export const safe = { top: 0, right: 0, bottom: 0, left: 0 };
+
 export interface ButtonRect { x: number; y: number; w: number; h: number }
 
 /** The phone's six touch buttons: two weapons above three movement buttons, 14 px margin. */
 export function phoneButtons(w: number, h: number): Record<'laser' | 'missile' | 'left' | 'right' | 'thrust', ButtonRect> {
-    const m = 14, bw = (w - 2 * m - 8) / 2;
+    // 14 px from the edge, or clear of the notch and the home bar where they are bigger.
+    const m = 14, l = Math.max(m, safe.left), r = Math.max(m, safe.right), b = Math.max(m, safe.bottom), bw = (w - l - r - 8) / 2;
     return {
-        laser: { x: m, y: h - m - 62 - 8 - 54, w: bw, h: 54 },
-        missile: { x: m + bw + 8, y: h - m - 62 - 8 - 54, w: bw, h: 54 },
-        left: { x: m, y: h - m - 62, w: 66, h: 62 },
-        right: { x: m + 74, y: h - m - 62, w: 66, h: 62 },
-        thrust: { x: w - m - 126, y: h - m - 62, w: 126, h: 62 },
+        laser: { x: l, y: h - b - 62 - 8 - 54, w: bw, h: 54 },
+        missile: { x: l + bw + 8, y: h - b - 62 - 8 - 54, w: bw, h: 54 },
+        left: { x: l, y: h - b - 62, w: 66, h: 62 },
+        right: { x: l + 74, y: h - b - 62, w: 66, h: 62 },
+        thrust: { x: w - r - 126, y: h - b - 62, w: 126, h: 62 },
     };
 }
 
