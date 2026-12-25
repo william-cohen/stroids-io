@@ -128,6 +128,6 @@ export function killingHit(effects: readonly Effect[], bubble = false): Effect |
 }
 
 /** Whether a bolt that landed on `tick` was taken by `s`'s bubble: its recharge began on that tick. */
-export function tookBolt(s: ShipState, tick: number): boolean {
+export function tookBolt(s: Pick<ShipState, 'bubble' | 'bubbleReadyTick'>, tick: number): boolean {
     return s.bubble && s.bubbleReadyTick === tick + BUBBLE_RECHARGE_TICKS;
 }

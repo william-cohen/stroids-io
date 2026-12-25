@@ -55,6 +55,20 @@ export class Lives<P extends Mortal> {
     }
 
     /**
+     * Bring a dead player back at `at` on tick `t`, by a path of its own (a bot's), counted like the
+     * respawn inside `step`: every respawn is noted in `respawned`, whoever's it is.
+     */
+    respawn(p: P, tick: number, at: { x: number; y: number }): void {
+        this.spawn(p, tick, at);
+        this.respawned(p);
+    }
+
+    /** A player came back (in `step`, or by `respawn`): the one place to hang anything that follows a respawn. */
+    private respawned(_p: P): void {
+        this.stats.respawns++;
+    }
+
+    /**
      * Step `p` through tick `t` under `bits`, with the effects landing on it this tick. Returns
      * what happened to its life; a Killed ship's killer is `killer`, the shooter whose hit got
      * through, which isn't the first one if a bubble took it.
@@ -69,7 +83,7 @@ export class Lives<P extends Mortal> {
                 const hit = killingHit(effects, bubble)!;
                 this.killer = hit.value;
                 this.died.push({ p, killer: hit.value, cause: hit.kind === EffectKind.Pierce ? DeathCause.Missile : DeathCause.Bolt });
-            } else if (e === LifeEvent.Respawned) this.stats.respawns++;
+            } else if (e === LifeEvent.Respawned) this.respawned(p);
             return e;
         } catch (err) {
             // Only a non-finite ship can throw here; don't let it stop the other players' step.

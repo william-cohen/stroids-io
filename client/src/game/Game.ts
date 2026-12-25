@@ -21,6 +21,8 @@ import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
 import { BubbleView } from './combat/Bubble';
 import { CombatView } from './combat/CombatView';
+import { BoltView, type Scene } from './combat/BoltView';
+import { LaserHud } from './combat/LaserHud';
 import { checkProtocol } from '../net/protocol';
 import { makeHowto, type Howto } from '../howto/Howto';
 import { Backoff } from '../net/Backoff';
@@ -109,6 +111,8 @@ class Game {
         let asteroids: AsteroidField | undefined;
         let combat: CombatView;
         let bubbles: BubbleView;
+        let bolts: BoltView;
+        let laserHud: LaserHud;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
 
@@ -131,7 +135,7 @@ class Game {
         let shownAt = 0;
 
         function connect(): void {
-            const c = Connection.sameOrigin(LAG, QUERY.get('spawn'));
+            const c = Connection.sameOrigin(LAG, QUERY.get('spawn'), QUERY.get('loadout'));
             conn = c;
             lastSnapshotAt = performance.now(); // the watchdog also covers a Welcome that never comes
             clearEnemies();
@@ -141,6 +145,8 @@ class Game {
             ui?.clearDeath();
             combat?.clear();
             bubbles?.clear();
+            bolts?.clear();
+            laserHud?.clear();
             for (const e of explosions) e.destroy();
             explosions.clear();
             let helloAt = 0;
@@ -256,6 +262,23 @@ class Game {
             });
         }
 
+        /** Bolts, rock breaks and the laser's line, once the session has a field. */
+        function drawLaser(tick: number, now: number, dt: number): void {
+            const field = session.field;
+            const you = session.welcome?.you;
+            if (!live || !field || you === undefined || !session.latest) {
+                bolts.clear();
+                laserHud.clear();
+                return;
+            }
+            const scene: Scene = { you, own: pose, tick, interpTick: session.clock.interpTick(now), interp: session.interp, field };
+            session.takeShots((s) => bolts.addShot(s, scene));
+            session.takeBreaks((b) => bolts.addBreak(b, scene));
+            bolts.update(dt, scene);
+            const lock = session.latest.lock;
+            laserHud.draw(pose, lock, session.latest.laserReady, combat.targetAt(lock.kind, lock.id, session.interp, field, tick), field, tick);
+        }
+
         function frame(): void {
             const dt = app.ticker.elapsedMS;
             const now = performance.now();
@@ -283,6 +306,7 @@ class Game {
                     else combat.clear();
                     if (live && session.welcome) bubbles.draw(pose, session.welcome.you, session.interp, tick, session.clock.interpTick(now), now);
                     else bubbles.clear();
+                    drawLaser(tick, now, dt);
                 }
             } catch (err) {
                 // One bad frame must not stop the game.
@@ -353,6 +377,8 @@ class Game {
             ui.insertInto(gui);
             bubbles = new BubbleView(camera);
             combat = new CombatView(camera, gui, CANVAS_WIDTH);
+            bolts = new BoltView(camera);
+            laserHud = new LaserHud(gui, 16, CANVAS_HEIGHT - (IS_MOBILE ? 200 : 16));
             ui.setScore('-');
             ui.setLeaderText('');
 
@@ -401,6 +427,8 @@ class Game {
                 hud: () => ui.texts(),
                 explosions: () => explosions.size,
                 /** Our lock and who is locking us, as the server last said and as drawn this frame. */
+                /** Bolts and rock breaks drawn so far, and the laser's line. */
+                bolts: () => ({ ...bolts.shown, laser: laserHud.shown }),
                 lock: () => ({
                     server: session.latest?.lock,
                     threats: [...session.threats].map(([id, t]) => ({ id, ...t })),

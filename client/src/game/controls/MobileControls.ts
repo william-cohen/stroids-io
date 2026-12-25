@@ -7,6 +7,7 @@ class MobileControls extends Controls {
     private upButton: Text;
     private leftButton: Text;
     private rightButton: Text;
+    private fireButton: Text;
 
     constructor(canvasWidth: number, canvasHeight: number) {
         super();
@@ -64,12 +65,29 @@ class MobileControls extends Controls {
             this.rightButton.style.fill = 'white';
             this.set('right', false);
         });
+
+        // Fire: plain until the new HUD (#73), between turn right and thrust, a little higher.
+        this.fireButton = new Text({ text: 'FIRE', style: new TextStyle({ fontFamily: FONT, fontSize: 40, fill: 'white', align: 'center' }) });
+        this.fireButton.anchor.set(0.5);
+        this.fireButton.position.set(6 * canvasWidth / 8, canvasHeight - 140);
+        this.fireButton.eventMode = 'static';
+        this.fireButton.on('pointerdown', () => {
+            this.fireButton.style.fill = 'red';
+            this.set('fire', true);
+        });
+        const release = () => {
+            this.fireButton.style.fill = 'white';
+            this.set('fire', false);
+        };
+        this.fireButton.on('pointerup', release);
+        this.fireButton.on('pointerupoutside', release);
     }
 
     insertInto(view: Viewport) {
         view.addChild(this.upButton);
         view.addChild(this.leftButton);
         view.addChild(this.rightButton);
+        view.addChild(this.fireButton);
     }
 }
 
