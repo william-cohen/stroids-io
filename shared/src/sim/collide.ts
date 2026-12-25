@@ -11,7 +11,7 @@ import { GAME_SIZE, TICK_RATE } from '../constants';
 import { asteroidsNear, type NearIndex } from './asteroids';
 import { mix32, mulberry32 } from './rng';
 import { INPUT_THRUST, resetLoadout, stepShip, type InputBits, type ShipState } from './ship';
-import { NO_EFFECTS, applyGains, killingHit, type Effect } from './effects';
+import { BUBBLE_RECHARGE_TICKS, NO_EFFECTS, absorbedBolt, applyGains, bubbleUp, killingHit, type Effect } from './effects';
 
 /** The ship's collision circle (2019: `Player.SIZE` 20). */
 export const SHIP_RADIUS = 20;
@@ -111,7 +111,8 @@ export function killShip(s: ShipState, tick: number): void {
  *
  * `effects` are what lands on the ship this tick (see effects.ts). A live ship takes them after it
  * has flown and met the rocks: upgrades, then points, then hits. A hit kills (Killed), whatever
- * grace says, unless the ship is spawn-protected. A dead ship ignores them, but on its respawn tick
+ * grace says, unless the ship is spawn-protected or the hit is the one bolt its bubble takes (see
+ * effects.ts). A dead ship ignores them, but on its respawn tick
  * it spawns and then takes its upgrades and points.
  */
 export function stepPlayer(
@@ -145,10 +146,15 @@ export function stepPlayer(
     if (!s.shielded && (tick - s.respawnTick) % SCORE_EVERY_TICKS === 0) s.score++;
     if (effects.length === 0) return LifeEvent.None;
     applyGains(s, effects);
-    // #78: a bubble that is up takes one Bolt here, and is down until tick + its recharge.
-    if (!s.shielded && killingHit(effects)) {
+    // A spawn-protected ship takes no hit, and its bubble none either. Otherwise a bubble that is up
+    // takes one Bolt (never a Pierce) and is down until BUBBLE_RECHARGE_TICKS from this tick; the
+    // other hits land as they would.
+    if (s.shielded) return LifeEvent.None;
+    const up = bubbleUp(s, tick);
+    if (killingHit(effects, up)) {
         killShip(s, tick);
         return LifeEvent.Killed;
     }
+    if (up && absorbedBolt(effects)) s.bubbleReadyTick = tick + BUBBLE_RECHARGE_TICKS;
     return LifeEvent.None;
 }

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
     ASTEROID_SEED, DROP_BLINK_TICKS, DROP_LIFE_TICKS, DROP_MARGIN, DROP_POINTS, DropKind, EffectKind, GAME_SIZE, INPUT_THRUST,
     KILL_DROP_DELAY, LifeEvent, LockKind, MAX_LASERS, MAX_THRUSTERS, MsgType, PICKUP_RADIUS, RESPAWN_TICKS, ShotResult,
-    SPARE_UPGRADE_POINTS, TELEGRAPH_TICKS, Upgrade, applyGains, asteroidAt, copyShip, createShip, decodeDropTaken, decodeDrops, decodeEffect,
+    BUBBLE_RECHARGE_TICKS, SPARE_UPGRADE_POINTS, TELEGRAPH_TICKS, Upgrade, applyGains, asteroidAt, copyShip, createShip, decodeDropTaken, decodeDrops, decodeEffect,
     encodeDrops, heldUpgrades, isSpecial, makeField, makeNearIndex, messageType, spawnShip, stepPlayer, rockGone,
     type Drop, type Effect, type InputBits, type Point, type ShipState,
 } from '@stroids/shared';
@@ -392,7 +392,7 @@ describe('a drop from a rock', () => {
     });
 
     it('rolls only the kinds that are out until the others are, and with their odds', () => {
-        expect(LIVE_KINDS).toEqual([DropKind.Laser, DropKind.Thrusters, DropKind.Points]);
+        expect(LIVE_KINDS).toEqual([DropKind.Laser, DropKind.Thrusters, DropKind.Points, DropKind.Shield]);
         const a = ship(1, 100, 100);
         const w = world([a], { field, rand: seeded(5) });
         const kinds = new Map<number, number>();
@@ -401,9 +401,9 @@ describe('a drop from a rock', () => {
             kinds.set(d.kind, (kinds.get(d.kind) ?? 0) + 1);
             (w.drops.list as Drop[]).length = 0;
         }
-        expect(kinds.get(DropKind.Shield) ?? 0).toBe(0);
         expect(kinds.get(DropKind.Missile) ?? 0).toBe(0);
-        expect((kinds.get(DropKind.Laser) ?? 0) / 6000).toBeCloseTo(25 / 65, 1);
+        expect((kinds.get(DropKind.Laser) ?? 0) / 6000).toBeCloseTo(25 / 85, 1);
+        expect((kinds.get(DropKind.Shield) ?? 0) / 6000).toBeCloseTo(20 / 85, 1);
     });
 
     it('is the same drops for the same seed: a test can seed the roll', () => {
@@ -456,5 +456,70 @@ describe('the effect a claim sends is the one stepPlayer applies', () => {
                 lasers: expected.lasers, thrusters: expected.thrusters, bubble: expected.bubble, missile: expected.missile,
             });
         }
+    });
+});
+
+describe('a picked-up shield (#78)', () => {
+    /** A bolt from ship 9 that lands on `a` on tick `landTick`. */
+    function bolt(w: ReturnType<typeof world>, a: P, landTick: number): void {
+        w.combat.shoot(ship(9, 0, 0), {
+            aim: { kind: LockKind.Ship, id: a.id, since: 0 }, target: a, result: ShotResult.Ship, struck: a.id,
+        } satisfies Bolt<P>, landTick - TELEGRAPH_TICKS, { values: () => [a] }, w.send);
+    }
+    /** Ship `a` takes a Shield drop; returns once it has landed. */
+    function shielded() {
+        const a = ship(1, 3000, 3000);
+        const w = world([a]);
+        w.make(DropKind.Shield, 3000, 3000);
+        w.run(1 + TELEGRAPH_TICKS);
+        expect(a.ship.bubble).toBe(true);
+        return { a, w };
+    }
+
+    it('takes the bolt that would have killed, and is down for 3 s from it', () => {
+        const { a, w } = shielded();
+        bolt(w, a, w.t + 10);
+        w.run(10);
+        expect(a.ship.alive).toBe(true);
+        expect(w.events.map((e) => e.event)).not.toContain(LifeEvent.Killed);
+        expect(a.ship.bubble).toBe(true);
+        expect(a.ship.bubbleReadyTick).toBe(w.t + BUBBLE_RECHARGE_TICKS);
+        expect(BUBBLE_RECHARGE_TICKS).toBe(90);
+    });
+
+    it('does not block a bolt that lands the tick before it is back, and blocks one that lands on the tick it returns', () => {
+        const down = shielded();
+        const landed = down.w.t + 10;
+        bolt(down.w, down.a, landed);
+        bolt(down.w, down.a, landed + BUBBLE_RECHARGE_TICKS - 1);
+        down.w.run(10 + BUBBLE_RECHARGE_TICKS);
+        expect(down.w.events.map((e) => e.event)).toContain(LifeEvent.Killed);
+
+        const back = shielded();
+        const first = back.w.t + 10;
+        bolt(back.w, back.a, first);
+        bolt(back.w, back.a, first + BUBBLE_RECHARGE_TICKS);
+        back.w.run(10 + BUBBLE_RECHARGE_TICKS);
+        expect(back.a.ship.alive).toBe(true);
+        expect(back.w.events.map((e) => e.event)).not.toContain(LifeEvent.Killed);
+    });
+
+    it('is lost with the life: a ship that dies respawns with no bubble', () => {
+        const { a, w } = shielded();
+        bolt(w, a, w.t + 5);
+        bolt(w, a, w.t + 6); // while the bubble is down
+        w.run(6);
+        expect(a.ship.alive).toBe(false);
+        w.run(RESPAWN_TICKS + 5);
+        expect(a.ship).toMatchObject({ alive: true, bubble: false });
+    });
+
+    it('a ship that already has one gets the spare points instead', () => {
+        const { a, w } = shielded();
+        const before = a.ship.score;
+        w.make(DropKind.Shield, 3000, 3000);
+        w.run(1 + TELEGRAPH_TICKS);
+        expect(a.ship.bubble).toBe(true);
+        expect(a.ship.score - before).toBeGreaterThanOrEqual(SPARE_UPGRADE_POINTS);
     });
 });

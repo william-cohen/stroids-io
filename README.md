@@ -187,5 +187,5 @@ nearby-only snapshots, name lookups, clock sync) but uses better algorithms.
 
 ### Fonts
 
-The HUD font is VT323 (SIL OFL 1.1), self-hosted from
-`client/public/assets/fonts/vt323/` with its `OFL.txt`.
+The HUD font is Share Tech Mono (SIL OFL 1.1), self-hosted from
+`client/public/assets/fonts/share-tech-mono/` with its `OFL.txt`.

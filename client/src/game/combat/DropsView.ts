@@ -2,17 +2,14 @@ import { Graphics, Text, TextStyle, type Container } from 'pixi.js';
 import { DROP_BLINK_TICKS, DropKind, KILL_POINTS, TELEGRAPH_TICKS, type Drop, type ShipState } from '@stroids/shared';
 import type { Interpolator } from '../../interp/Interpolator';
 import type { Session } from '../../net/Session';
-import { FONT, SIZE } from '../font';
-import { COLORS, ICON_R, LABEL, LABEL_DY, LABEL_RANGE, drawDropIcon } from './DropIcon';
+import { FONT } from '../font';
+import { PALETTE } from '../hud/palette';
+import { COLORS, LABEL, LABEL_DY, LABEL_RANGE, drawDropIcon } from './DropIcon';
 
 /** A drop that opens emerges over this many ticks (0.4 s): it takes the place of an explosion or a breaking rock, so it must not pop. */
 const GROW_TICKS = 12;
-/** How long a pickup note rises and fades (ms). */
-const NOTE_MS = 1400;
-const NOTE_RISE = 46;
-/** The name under a drop: Share Tech Mono once the HUD brings it, the game's own font until then. */
-const LABEL_STYLE = new TextStyle({ fontFamily: ['Share Tech Mono', FONT], fontSize: 12, fill: 0xffffff, align: 'center', letterSpacing: 1, stroke: { color: 0x000000, width: 3 } });
-const NOTE_STYLE = new TextStyle({ fontFamily: FONT, fontSize: SIZE.leader, fill: 0xffffff, align: 'center', stroke: { color: 0x000000, width: 3 } });
+/** The name under a drop. */
+const LABEL_STYLE = new TextStyle({ fontFamily: FONT, fontSize: 12, fill: 0xffffff, align: 'center', letterSpacing: 1, stroke: { color: 0x000000, width: 3 } });
 
 /** Where a ship is drawn right now, for the pickup flight to land on. */
 interface Own { x: number; y: number; alive: boolean }
@@ -24,8 +21,6 @@ interface Flight {
     /** The tick it was taken on: the flight takes TELEGRAPH_TICKS from there. */
     tick: number;
 }
-
-interface Note { text: Text; at: number; x: number; y: number }
 
 /** What we own, as a note needs to tell what just changed. */
 interface Gear { lasers: number; thrusters: number; bubble: boolean; missile: boolean; score: number }
@@ -50,13 +45,15 @@ function gearOf(s: ShipState): Gear {
 export class DropsView {
     private readonly g = new Graphics();
     private readonly flights: Flight[] = [];
-    private readonly notes: Note[] = [];
+    /** The words said lately, for scripts. */
+    private readonly noted: string[] = [];
     private readonly labels = new Map<number, Text>();
     private gear: Gear | undefined;
     /** What the last frame showed, for scripts (window.__stroids). */
     shown: { drops: Array<{ id: number; kind: number; blinking: boolean }>; flights: number; notes: string[] } = { drops: [], flights: 0, notes: [] };
 
-    constructor(private readonly camera: Container) {
+    /** `addNote` puts a pickup word in the HUD's feedback slot (see `note`). */
+    constructor(private readonly camera: Container, private readonly addNote: (text: string, color: number, nowMs: number) => void) {
         camera.addChild(this.g);
     }
 
@@ -64,8 +61,7 @@ export class DropsView {
     clear(): void {
         this.g.clear();
         this.flights.length = 0;
-        for (const n of this.notes) n.text.destroy();
-        this.notes.length = 0;
+        this.noted.length = 0;
         for (const t of this.labels.values()) t.destroy();
         this.labels.clear();
         this.gear = undefined;
@@ -126,8 +122,7 @@ export class DropsView {
         }
 
         this.noteChanges(session.predictor.state, own, nowMs);
-        this.drawNotes(nowMs);
-        this.shown = { drops: seen, flights: this.flights.length, notes: this.notes.map((n) => n.text.text) };
+        this.shown = { drops: seen, flights: this.flights.length, notes: [...this.noted] };
     }
 
     /** The name under drop `id`, made when the ship comes near and moved with the drop. */
@@ -149,36 +144,20 @@ export class DropsView {
         const now = gearOf(s);
         this.gear = now;
         if (!was || !s.alive || !own.alive) return;
-        if (now.lasers > was.lasers) this.note(`Laser x${now.lasers}`, COLORS[DropKind.Laser], own, nowMs);
-        else if (now.thrusters > was.thrusters) this.note(`Thrusters x${now.thrusters}`, COLORS[DropKind.Thrusters], own, nowMs);
-        else if (now.bubble && !was.bubble) this.note('Shield', COLORS[DropKind.Shield], own, nowMs);
-        else if (now.missile && !was.missile) this.note('Missile', COLORS[DropKind.Missile], own, nowMs);
-        else if (now.score - was.score >= 50) {
-            // Alive time scores a point every three ticks, so a jump this size is something landing.
-            const gain = now.score - was.score;
-            this.note(gain >= KILL_POINTS ? `Kill +${gain}` : `+${gain}`, COLORS[DropKind.Points], own, nowMs);
+        if (now.lasers > was.lasers) this.note(`LASER x${now.lasers}`, PALETTE.green, nowMs);
+        else if (now.thrusters > was.thrusters) this.note(`THRUSTERS x${now.thrusters}`, PALETTE.green, nowMs);
+        else if (now.bubble && !was.bubble) this.note('SHIELD', PALETTE.blue, nowMs);
+        else if (now.missile && !was.missile) this.note('MISSILE', PALETTE.green, nowMs);
+        else if (now.score - was.score >= 50 && now.score - was.score < KILL_POINTS) {
+            // Alive time scores a point every three ticks, so a jump this size is a drop's points. (A kill's 250 is the HUD's.)
+            this.note(`+${now.score - was.score}`, PALETTE.green, nowMs);
         }
     }
 
-    private note(text: string, color: number, own: Own, nowMs: number): void {
-        const t = new Text({ text, style: NOTE_STYLE });
-        t.anchor.set(0.5, 1);
-        t.tint = color;
-        this.camera.addChild(t);
-        this.notes.push({ text: t, at: nowMs, x: own.x, y: own.y - ICON_R - 12 });
-    }
-
-    private drawNotes(nowMs: number): void {
-        for (let i = this.notes.length - 1; i >= 0; i--) {
-            const n = this.notes[i];
-            const u = (nowMs - n.at) / NOTE_MS;
-            if (u >= 1) {
-                n.text.destroy();
-                this.notes.splice(i, 1);
-                continue;
-            }
-            n.text.position.set(n.x, n.y - NOTE_RISE * u);
-            n.text.alpha = u < 0.6 ? 1 : 1 - (u - 0.6) / 0.4;
-        }
+    /** The one place a pickup word goes: the HUD's feedback slot above our ship (#89), where MISS and KILL +250 go too. */
+    private note(text: string, color: number, nowMs: number): void {
+        this.addNote(text, color, nowMs);
+        this.noted.push(text);
+        if (this.noted.length > 4) this.noted.shift();
     }
 }
