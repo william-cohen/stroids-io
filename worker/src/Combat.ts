@@ -55,6 +55,11 @@ interface Lock extends LockView {
      * target out more often than in can't be held however short each absence is.
      */
     away: number;
+    /**
+     * Whether the target was in the arc and range at the last update. Grace keeps a lock while
+     * its target wobbles out; a bolt goes only at a target seen.
+     */
+    seen: boolean;
 }
 
 /** Counters for tests and the stats route. */
@@ -125,7 +130,7 @@ export class Combat<P extends Fighter> {
         for (const p of players) {
             let lock = this.locks.get(p);
             if (!lock) {
-                lock = { kind: LockKind.None, id: 0, since: 0, target: undefined, away: 0 };
+                lock = { kind: LockKind.None, id: 0, since: 0, target: undefined, away: 0, seen: false };
                 this.locks.set(p, lock);
             }
             try {
@@ -269,8 +274,10 @@ export class Combat<P extends Fighter> {
      * After every ship has stepped tick `t`: fire. A live, unprotected ship holding INPUT_FIRE_LASER
      * with a complete lock and its laser ready fires its first bolt now and the rest of its volley
      * LASER_VOLLEY_TICKS apart (one per `lasers`), each rolled on its own as it goes. The laser is
-     * ready again LASER_COOLDOWN_TICKS after the first. A volley stops if the shooter dies or its
-     * target dies, leaves or is protected.
+     * ready again LASER_COOLDOWN_TICKS after the first. A bolt goes only at a target in the arc
+     * and range at the last update: while grace holds a lock on one out of it, Q held and the
+     * volley wait. A volley stops if the shooter dies, its lock is lost, or its target dies,
+     * leaves or is protected.
      */
     fire(players: Everyone<P>, t: number, send: Send<P>): void {
         for (const p of players.values()) {
@@ -280,6 +287,12 @@ export class Combat<P extends Fighter> {
             if (l.volley) {
                 if (t < l.volley.next) continue;
                 const v = l.volley;
+                const held = this.locks.get(p);
+                if (!held || held.kind !== v.aim.kind || held.id !== v.aim.id || held.since !== v.aim.since) {
+                    l.volley = undefined; // the lock it was fired on is gone: so is the rest of it
+                    continue;
+                }
+                if (!held.seen) continue; // out of the cone: it waits while the lock holds
                 const bolt = this.decide(p, v.aim, v.target, t);
                 if (!bolt) {
                     l.volley = undefined;
@@ -292,6 +305,7 @@ export class Combat<P extends Fighter> {
             }
             if (!(p.lastBits & INPUT_FIRE_LASER) || t < l.readyAt || !this.locked(p, t)) continue;
             const lock = this.locks.get(p)!;
+            if (!lock.seen) continue; // grace holds the lock, not the aim: Q held fires once it is back in the cone
             const aim: LockView = { kind: lock.kind, id: lock.id, since: lock.since };
             const target = lock.target as P | undefined;
             const bolt = this.decide(p, aim, target, t);
@@ -446,6 +460,7 @@ function lockable(f: Fighter): boolean {
 
 /** Count this update into the lock's `away`; whether it is kept. */
 function keep(lock: Lock, seen: boolean): boolean {
+    lock.seen = seen;
     lock.away = seen ? Math.max(0, lock.away - SNAPSHOT_EVERY) : lock.away + SNAPSHOT_EVERY;
     return lock.away <= LOCK_GRACE_TICKS;
 }
@@ -456,6 +471,7 @@ function clear(lock: Lock): void {
     lock.since = 0;
     lock.target = undefined;
     lock.away = 0;
+    lock.seen = false;
 }
 
 function start(lock: Lock, kind: LockKind, id: number, target: Fighter | undefined, t: number): void {
@@ -464,4 +480,5 @@ function start(lock: Lock, kind: LockKind, id: number, target: Fighter | undefin
     lock.since = t;
     lock.target = target;
     lock.away = 0;
+    lock.seen = true;
 }
