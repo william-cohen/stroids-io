@@ -179,9 +179,9 @@ class Bot {
     /** A fresh session (a reconnect starts over, as the real client does) and a fresh socket. */
     connect(): void {
         if (this.stopped) return;
-        this.session = new Session((seq, tick, bits) => {
+        this.session = new Session((seq, tick, bits, viewLag) => {
             // 30hz mode sends its own input every tick (below); the session's on-change sends are dropped.
-            if (inputMode === 'on-change') this.send(encodeInput(seq, tick, bits));
+            if (inputMode === 'on-change') this.send(encodeInput(seq, tick, bits, viewLag));
         });
         this.seq = 0;
         this.lastSentTick = -1;

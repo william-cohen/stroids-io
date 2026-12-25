@@ -16,7 +16,10 @@ const ship = () => {
 describe('wire codec', () => {
     it('round-trips every message', () => {
         expect(decodeHello(encodeHello('Ada 🚀'))).toEqual({ name: 'Ada 🚀' });
-        expect(decodeInput(encodeInput(4_000_000_000, 123456, 5))).toEqual({ seq: 4_000_000_000, tick: 123456, bits: 5 });
+        expect(decodeInput(encodeInput(4_000_000_000, 123456, 5))).toEqual({ seq: 4_000_000_000, tick: 123456, bits: 5, viewLag: 0 });
+        expect(decodeInput(encodeInput(1, 2, 0, 7.4))?.viewLag).toBe(7);
+        // Any u8 goes on the wire (the server clamps); out of range or NaN is clamped to a u8 here.
+        expect([255, 300, -3, NaN].map((l) => decodeInput(encodeInput(1, 2, 0, l))?.viewLag)).toEqual([255, 255, 0, 0]);
         const w = { you: 65535, tick: 99, epochMs: 1766448000000.5, seed: 0xdeadbeef };
         expect(decodeWelcome(encodeWelcome(w))).toEqual(w);
         const dead = ship();
@@ -34,7 +37,7 @@ describe('wire codec', () => {
     });
 
     it('has the documented sizes', () => {
-        expect(encodeInput(1, 1, 1).byteLength).toBe(10);
+        expect(encodeInput(1, 1, 1).byteLength).toBe(11);
         expect(encodeWelcome({ you: 1, tick: 1, epochMs: 1, seed: 1 }).byteLength).toBe(20);
         // The header is 46 bytes before the lock, plus 7 for it; each other ship 30, plus 1 for its threat.
         expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you: ship() }, []).byteLength).toBe(53);

@@ -21,6 +21,12 @@ export const LOCK_ARC = Math.round(ANGLE_UNITS / 12);
  * loses it at once.
  */
 export const LOCK_GRACE_TICKS = 10;
+/**
+ * The server tests a ship target where the shooter's screen drew it: this many ticks back at
+ * most (0.5 s), whatever view lag the client reports (#88). So a client that lies gains at most
+ * half a second of the past.
+ */
+export const VIEW_LAG_MAX = 15;
 
 /** What a lock is on. On the wire as a u8. */
 export const LockKind = { None: 0, Ship: 1, Rock: 2 } as const;
