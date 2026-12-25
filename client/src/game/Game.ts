@@ -4,7 +4,7 @@ import { Viewport } from 'pixi-viewport';
 import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
-    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
+    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD, asteroidsNear, makeNearIndex,
     decodeDied, decodeEffect, decodeEnter, decodeMissileGone, decodeRockBroken, decodeShot, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
@@ -444,6 +444,14 @@ class Game {
                     predicted: session.predictor.missiles.length,
                     contested: [...session.predictor.contested],
                 }),
+                /** Rocks within `r` of our ship as drawn (index, centre, radius), for scripts. */
+                rocksNear: (r: number) => {
+                    const field = session.field;
+                    if (!field) return [];
+                    const out: Array<{ index: number; x: number; y: number; r: number }> = [];
+                    asteroidsNear(makeNearIndex(field), session.clock.currentTick(), pose.x, pose.y, r, (index, x, y) => out.push({ index, x, y, r: field.radius[index] }));
+                    return out;
+                },
                 lock: () => ({
                     server: session.latest?.lock,
                     threats: [...session.threats].map(([id, t]) => ({ id, ...t })),

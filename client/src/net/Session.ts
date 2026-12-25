@@ -28,17 +28,19 @@ const DEATH_WAIT_TICKS = 30;
 /**
  * A missile chasing us is drawn at our tick, where it really is relative to us; launched, it is
  * drawn at the interp tick, by its shooter as drawn. It moves from one to the other over its first
- * MISSILE_BLEND_TICKS of flight (1/3 s), or sooner as it nears us: from MISSILE_BLEND_FAR away to
+ * MISSILE_BLEND_TICKS of flight (1 s), or sooner as it nears us: from MISSILE_BLEND_FAR away to
  * MISSILE_BLEND_NEAR, so one launched close by is still where it really is before it can touch us.
+ * Eased at both ends: catching up the round trip (about 8 ticks of flight at 200 ms) it is drawn at
+ * most about 1.4 times its speed, with no sudden lunge (10 ticks, unbent, drew it at twice).
  */
-export const MISSILE_BLEND_TICKS = 10;
+export const MISSILE_BLEND_TICKS = 30;
 /**
  * Another ship this near a missile's path to us (from where it is to where we are, in a snapshot)
  * may take it first, which prediction can't see: from then on that missile isn't run forward but
  * drawn behind like any other, and the server's word settles whether it hits us.
  */
 export const MISSILE_CONTEST_RANGE = 150;
-export const MISSILE_BLEND_FAR = 300;
+export const MISSILE_BLEND_FAR = 400;
 export const MISSILE_BLEND_NEAR = 60;
 
 /** A missile as drawn this frame. */
@@ -384,7 +386,7 @@ export class Session {
         predictor.nowMs = nowMs;
         predictor.advanceTo(target, bits);
         predictor.pose(clock.tick - target, bits, dtMs, pose);
-        this.poseMissiles(clock.interpTick(nowMs), clock.currentTick());
+        this.poseMissiles(clock.interpTick(nowMs), clock.currentTick(), pose);
         return true;
     }
 
@@ -395,16 +397,18 @@ export class Session {
      * Every other is drawn behind, at `interpTick`, and bursts when that reaches its end: by the rock it
      * hit as drawn now (rocks are drawn at our tick), or where it ended.
      */
-    private poseMissiles(interpTick: number, tick: number): void {
+    private poseMissiles(interpTick: number, tick: number, own: Pose): void {
         const { predictor, missiles, burst } = this;
         const before = new Map(missiles.map((m) => [m.id, m]));
         missiles.length = 0;
         const chasing = new Set<number>();
-        const own = predictor.state;
         for (const m of predictor.missiles) {
             chasing.add(m.id);
-            const near = (MISSILE_BLEND_FAR - Math.hypot(m.x - own.x, m.y - own.y)) / (MISSILE_BLEND_FAR - MISSILE_BLEND_NEAR);
-            const k = Math.max(0, Math.min(1, Math.max(near, (interpTick - m.born) / MISSILE_BLEND_TICKS)));
+            // How near it really is, as our ship is drawn: smooth from frame to frame, unlike the last tick stepped.
+            const real = this.predictedMissileAt(m.id, tick) ?? m;
+            const near = (MISSILE_BLEND_FAR - Math.hypot(real.x - own.x, real.y - own.y)) / (MISSILE_BLEND_FAR - MISSILE_BLEND_NEAR);
+            const u = Math.max(0, Math.min(1, Math.max(near, (interpTick - m.born) / MISSILE_BLEND_TICKS)));
+            const k = u * u * (3 - 2 * u);
             const d = interpTick + (tick - interpTick) * k;
             const at = this.predictedMissileAt(m.id, d) ?? this.trackedMissileAt(m.id, d);
             if (at) missiles.push({ id: m.id, shooter: m.shooter, target: m.target, ...at, chasingUs: true });
@@ -414,7 +418,7 @@ export class Session {
             // unless it is now contested, and drawn behind instead.
             if (was.chasingUs && !chasing.has(id) && !burst.has(id) && !predictor.contested.has(id)) {
                 const end = this.missileTracks.get(id)?.end;
-                this.addBurst(id, was.target, was.x, was.y, end?.why ?? MissileEnd.Ship);
+                this.addBurst(id, was.target, was.x, was.y, end?.why ?? predictor.missileEnds.get(id) ?? MissileEnd.Ship);
             }
         }
         this.missileTracks.update(interpTick, (t) => {

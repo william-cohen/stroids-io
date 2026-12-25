@@ -1,5 +1,5 @@
 import {
-    EffectKind, INPUT_THRUST, LifeEvent, MISSILE_LIFE_TICKS, NO_EFFECTS, TICK_RATE, angleDelta, copyMissile, copyShip, createShip,
+    EffectKind, INPUT_THRUST, LifeEvent, MISSILE_LIFE_TICKS, MissileEnd, NO_EFFECTS, TICK_RATE, angleDelta, copyMissile, copyShip, createShip,
     moveMissile, outsideWalls, sameLoadout, sameShip, steerMissile, stepPlayer, stepShip, sweepRocks, sweepShip,
     type Effect, type InputBits, type MissileState, type NearIndex, type RockContact, type ShipState, type Snapshot,
 } from '@stroids/shared';
@@ -192,6 +192,8 @@ export class Predictor {
      * their path and may take them first, which we can't see ahead. Their hit waits for the server.
      */
     readonly contested = new Set<number>();
+    /** How prediction last saw each recent missile chasing us end, by id: for the drawing, before the server says. */
+    readonly missileEnds = new Map<number, MissileEnd>();
     private readonly replayMissiles: MissileState[] = [];
     private readonly seedMissiles: MissileState[] = [];
     private readonly rockContact: RockContact = { rock: -1, u: -1 };
@@ -541,17 +543,35 @@ export class Predictor {
             moveMissile(m);
             const shipU = s.alive && !s.shielded && m.shooter !== id ? sweepShip(px, py, m, s) : -1;
             const rock = sweepRocks(index, t, px, py, m, this.rockContact);
-            if (rock.rock >= 0 && (shipU < 0 || rock.u <= shipU)) continue;
-            if (shipU >= 0) {
-                if (!pierce || m.shooter < pierce) pierce = m.shooter;
+            if (rock.rock >= 0 && (shipU < 0 || rock.u <= shipU)) {
+                this.ended(m.id, MissileEnd.Rock);
                 continue;
             }
-            if (outsideWalls(m.x, m.y) || t - m.born >= MISSILE_LIFE_TICKS) continue;
+            if (shipU >= 0) {
+                if (!pierce || m.shooter < pierce) pierce = m.shooter;
+                this.ended(m.id, MissileEnd.Ship);
+                continue;
+            }
+            if (outsideWalls(m.x, m.y)) {
+                this.ended(m.id, MissileEnd.Wall);
+                continue;
+            }
+            if (t - m.born >= MISSILE_LIFE_TICKS) {
+                this.ended(m.id, MissileEnd.Expired);
+                continue;
+            }
             ms[w++] = m;
         }
         // Ended ones are dropped from the list; their objects are reused by the next copy.
         ms.length = w;
         return pierce;
+    }
+
+    private ended(id: number, why: MissileEnd): void {
+        const ends = this.missileEnds;
+        ends.delete(id);
+        ends.set(id, why);
+        if (ends.size > 64) ends.delete(ends.keys().next().value!);
     }
 
     /** The missiles chasing us as predicted after `tick` (one we have stepped), or undefined. */
