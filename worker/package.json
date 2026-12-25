@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "node -e \"require('fs').mkdirSync('../client/dist',{recursive:true})\" && wrangler dev --var ENV:development",
-    "typecheck": "tsc -p . && tsc -p test",
+    "typecheck": "tsc -p . && tsc -p test && tsc -p scripts",
+    "load": "tsx scripts/load.ts",
     "test": "vitest run",
     "bundle": "wrangler deploy --dry-run --outdir dist"
   },
