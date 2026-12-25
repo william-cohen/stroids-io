@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { NO_LOCK,
-    ASTEROID_SEED, INPUT_LEFT, INPUT_RIGHT, NO_INPUT_LEAD, asteroidAt, copyShip, createShip, makeField, makeNearIndex, shipHitsAsteroid,
-    type Point, type ShipState, type Snapshot,
+    ASTEROID_SEED, INPUT_LEFT, INPUT_RIGHT, NO_EFFECTS, NO_INPUT_LEAD, MissileEnd, asteroidAt, copyShip, createShip, launchMissile, makeField,
+    makeNearIndex, moveMissile, shipHitsAsteroid, steerMissile, stepPlayer, sweepRocks, sweepShip,
+    type Point, type RockContact, type ShipState, type Snapshot,
 } from '@stroids/shared';
 import { Session } from './Session';
 
@@ -273,5 +274,94 @@ describe('Session: the top 3', () => {
         snapshot([{ id: 5, score: 300 }], 5, 250);
         s.predictor.state.score = 280;
         expect(s.topNow()[1]).toMatchObject({ rank: 5, id: 1, score: 280, you: true });
+    });
+});
+
+/**
+ * #79's recheck: a missile prediction has already run into us, and a snapshot from before the hit
+ * then shows another ship near its path. Marking it contested then would drop it from the replay
+ * and draw us alive again until the server's word put the death back: a real death shown, taken
+ * back, shown again. Direct, with no world seed to find the case.
+ */
+describe('Session: a missile we have already died to', () => {
+    it('is not contested by an older snapshot: the death it drew stays', () => {
+        const index = makeNearIndex(field);
+        const YOU = 1, SHOOTER = 9, OTHER = 3, MID = 5;
+        // A still ship no rock touches for 4 s, and a launcher 320 off whose missile reaches it with no rock between.
+        const T0 = 2000, L = T0 + 4;
+        let ship: ShipState | undefined;
+        let from: ShipState | undefined;
+        let hitTick = -1;
+        search: for (let gx = 1500; gx < 8500; gx += 400) {
+            for (let gy = 1500; gy < 8500; gy += 400) {
+                const s = Object.assign(createShip(gx, gy), { respawnTick: T0 - 200 });
+                let clear = true;
+                for (let t = T0; t <= T0 + 120 && clear; t++) clear = !shipHitsAsteroid(s, index, t);
+                if (!clear) continue;
+                for (let k = 0; k < 8; k++) {
+                    const a = (k / 8) * 2 * Math.PI;
+                    const l = createShip(Math.fround(gx + 320 * Math.cos(a)), Math.fround(gy + 320 * Math.sin(a)));
+                    l.angle = (Math.round((Math.atan2(gy - l.y, gx - l.x) / (2 * Math.PI)) * 4096) + 4096) & 4095;
+                    const m = launchMissile(MID, SHOOTER, l, YOU, L);
+                    const c: RockContact = { rock: -1, u: 2 };
+                    for (let t = L + 1; t < L + 60; t++) {
+                        steerMissile(m, s.x, s.y);
+                        const px = m.x, py = m.y;
+                        moveMissile(m);
+                        if (sweepRocks(index, t, px, py, m, c).rock >= 0) break;
+                        if (sweepShip(px, py, m, s) >= 0) { hitTick = t; break; }
+                    }
+                    if (hitTick > 0) { ship = s; from = l; break search; }
+                }
+            }
+        }
+        expect(ship, 'a clear scene').toBeDefined();
+        // The server: our ship still (its score ticking up), the missile flown by Missiles' rule.
+        const you = (t: number) => {
+            const s = copyShip(ship!, createShip(0, 0));
+            for (let k = T0 + 1; k <= t; k++) stepPlayer(s, 0, k, index, YOU, NO_EFFECTS);
+            return s;
+        };
+        const missileAt = (t: number) => {
+            const m = launchMissile(MID, SHOOTER, from!, YOU, L);
+            for (let k = L + 1; k <= t; k++) { steerMissile(m, ship!.x, ship!.y); moveMissile(m); }
+            return m;
+        };
+        const sess = new Session(() => {});
+        const snapAt = (t: number, others: Snapshot['others']): Snapshot => ({
+            // Every input we sent applied in time: nothing for the Session to hold deaths for.
+            tick: t, ackSeq: sess.predictor.seq, inputLead: 3, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, missileReady: 0,
+            you: you(t), others, missiles: t >= L ? [missileAt(t)] : [],
+        });
+
+        const s = sess;
+        s.onWelcome({ you: YOU, tick: T0, epochMs: 0, seed: ASTEROID_SEED }, 60, 0);
+        s.onSnapshot(snapAt(T0, []), 0);
+        const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false };
+        let now = 0;
+        // Snapshots every 2 ticks, 3 behind our prediction, as the server's would come: none past the
+        // last before the hit, which is the one that meets another ship.
+        let next = T0 + 2;
+        const last = hitTick - 1 - ((hitTick - 1 - T0) % 2);
+        const until = (tick: number) => {
+            while (s.predictor.tick < tick) {
+                s.frame((now += 16), 16, 0, pose);
+                while (next < last && s.predictor.tick >= next + 3) { s.onSnapshot(snapAt(next, []), now); next += 2; }
+            }
+        };
+        until(hitTick + 1);
+        // Run forward from the launch, the missile has hit us: the death is drawn.
+        expect(s.predictor.missileEnds.get(MID)).toBe(MissileEnd.Ship);
+        expect(s.predictor.state.alive).toBe(false);
+        expect(next).toBe(last);
+        // Now the snapshot from before the hit, with another ship right on the missile's path.
+        const m = missileAt(last), y = you(last);
+        const other = copyShip(y, createShip(0, 0));
+        other.x = Math.fround((m.x + y.x) / 2);
+        other.y = Math.fround((m.y + y.y) / 2);
+        s.onSnapshot(snapAt(last, [{ id: OTHER, ship: other }]), now);
+        expect(s.predictor.contested.has(MID)).toBe(false);
+        expect(s.predictor.state.alive).toBe(false);
+        expect(s.predictor.lifeMispredictions).toBe(0);
     });
 });

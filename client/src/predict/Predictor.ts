@@ -195,7 +195,10 @@ export class Predictor {
      * their path and may take them first, which we can't see ahead. Their hit waits for the server.
      */
     readonly contested = new Set<number>();
-    /** How prediction last saw each recent missile chasing us end, by id: for the drawing, before the server says. */
+    /**
+     * How the latest prediction saw each recent missile chasing us end, by id: for the drawing, before the
+     * server says. A replay clears the ones it starts from, so an end it undid doesn't linger.
+     */
     readonly missileEnds = new Map<number, MissileEnd>();
     private readonly replayMissiles: MissileState[] = [];
     private readonly seedMissiles: MissileState[] = [];
@@ -463,6 +466,8 @@ export class Predictor {
         const replay = copyShip(start, this.scratch);
         const from = this.frame(tick);
         const ms = copyMissiles(from?.missiles ?? [], this.replayMissiles);
+        // How these end is this replay's to say: an end an earlier prediction saw (a hit undone, say) goes.
+        for (const m of ms) this.missileEnds.delete(m.id);
         this.pierce = from?.pierce ?? 0;
         for (let t = tick + 1; t <= this.tick; t++) {
             const f = this.frame(t)!;
