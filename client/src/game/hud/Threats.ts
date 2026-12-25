@@ -1,6 +1,6 @@
 import type { Container } from 'pixi.js';
 import type { HudThreat } from './HudState';
-import { Label, Line, Shape, TAU, arc, boxS, clamp, inward, ln, namePieces, poly, polyF, pulse, ring, xf } from './draw';
+import { Label, Line, Shape, TAU, arc, boxS, clamp, inward, ln, measureText, namePieces, poly, polyF, pulse, ring, xf } from './draw';
 import { edgePoint, isPhone, PHONE_TOP, warnY } from './layout';
 import { PALETTE } from './palette';
 
@@ -154,15 +154,18 @@ export class Threats {
             this.w2.hide();
             // Not a lock: framed, and flashing fast, so it reads apart from a steady LOCKED BY at a glance.
             const a = 0.45 + 0.55 * (pulse(t, 3) > 0.35 ? 1 : 0);
-            this.wm.set('MISSILE INBOUND', { size: ph ? 22 : 38, fill: RED, ls: ph ? 1.5 : 3, st: 5 }, cx, y0, a);
-            const bw = Math.round(this.wm.width + (ph ? 24 : 40)), bh = ph ? 34 : 56;
+            // Frame and all inside maxW, clear of the top 3, as the LOCKED BY it replaces: smaller on a narrow screen.
+            const size0 = ph ? 22 : 38, ls0 = ph ? 1.5 : 3, pad = ph ? 24 : 40;
+            const k = Math.min(1, (maxW - pad) / measureText('MISSILE INBOUND', size0, ls0));
+            this.wm.set('MISSILE INBOUND', { size: Math.floor(size0 * k), fill: RED, ls: ls0 * k, st: 5 }, cx, y0, a);
+            const bw = Math.round(this.wm.width + pad * k), bh = Math.round((ph ? 34 : 56) * k);
             const box = this.wmBox.draw(`${bw}|${bh}`, (g) => {
                 boxS(g, -bw / 2, -bh / 2, bw, bh, ph ? 2 : 3, RED);
                 boxS(g, -bw / 2 + (ph ? 4 : 6), -bh / 2 + (ph ? 4 : 6), bw - (ph ? 8 : 12), bh - (ph ? 8 : 12), 1, RED, 0.6);
             });
             box.position.set(Math.round(cx), Math.round(y0));
             box.alpha = a;
-            if (ts.length) this.wm2.set([['LOCKED BY ', RED], ...namePieces(ts[0].name, RED)], { size: ph ? 13 : 18, ax: 0.5, ls: 1, st: 4, maxW }, cx, y0 + (ph ? 30 : 44));
+            if (ts.length) this.wm2.set([['LOCKED BY ', RED], ...namePieces(ts[0].name, RED)], { size: ph ? 13 : 18, ax: 0.5, ls: 1, st: 4, maxW }, cx, y0 + bh / 2 + (ph ? 13 : 16));
             else this.wm2.hide();
             this.warning = 'MISSILE INBOUND' + (ts.length ? ` LOCKED BY ${ts[0].name}` : '');
             return;
