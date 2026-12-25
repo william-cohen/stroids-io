@@ -31,7 +31,7 @@ async function setup() {
         getWebSockets: () => [],
         acceptWebSocket: () => {},
     } as unknown as DurableObjectState;
-    const world = new World(ctx, {} as never);
+    const world = new World(ctx, { BOTS: 0 } as never);
     await vi.advanceTimersByTimeAsync(0);
     const internals = world as unknown as {
         players: Map<WebSocket, { id: number; ship: Guest['ship'] }>;
