@@ -23,6 +23,7 @@ import {
     type ShipState,
 } from '@stroids/shared';
 import { BOT_TARGET, Bots, type BotHost } from './bots';
+import { Combat, type CombatStats } from './Combat';
 import { Lives, type LivesStats } from './lives';
 import { Samples, type Summary } from './samples';
 import { ShipGrid } from './ShipGrid';
@@ -155,7 +156,7 @@ export interface Bot extends Player {
 }
 
 /** Counters for tests and the debug overlay; not part of the game. */
-export interface WorldStats extends LivesStats {
+export interface WorldStats extends LivesStats, CombatStats {
     /** People, not bots. */
     players: number;
     bots: number;
@@ -252,9 +253,11 @@ export class World {
     private bytesSent = 0;
     /** Collisions, score and the leader; made once the seed is known. */
     private lives!: Lives<Player>;
+    /** Locks (later, firing): updated on snapshot ticks, with the grid. */
+    private combat!: Combat<Player>;
     /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
     private readonly devSpawn = new Map<WebSocket, { x: number; y: number }>();
-    private readonly stats: Omit<WorldStats, 'players' | 'bots' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats> = {
+    private readonly stats: Omit<WorldStats, 'players' | 'bots' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats | keyof CombatStats> = {
         loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, kicked: 0,
         snapshotsSent: 0, snapshotBytes: 0, othersSent: 0, enters: 0, leaves: 0,
     };
@@ -293,6 +296,7 @@ export class World {
             this.epochMs = epochMs;
             this.seed = seed;
             this.lives = new Lives(seed, this.asteroidCount);
+            this.combat = new Combat(this.lives.index);
             this.brains = new Bots(this.botHost(), seed, this.botTarget);
             this.tick = this.tickAt(this.now());
         });
@@ -405,6 +409,7 @@ export class World {
         return {
             ...this.stats,
             ...this.lives.stats,
+            ...this.combat.stats,
             players: this.players.size,
             bots: this.bots.size,
             sockets: this.ctx.getWebSockets().length,
@@ -517,6 +522,7 @@ export class World {
 
     private removeShip(p: Player): void {
         this.lives.forget(p);
+        this.combat.forget(p);
         this.everyone.delete(p);
     }
 
@@ -551,6 +557,7 @@ export class World {
             removeBot: (bot) => this.removeBot(bot),
             respawn: (bot, t, at) => this.lives.respawn(bot, t, at),
             has: (ship) => this.everyone.has(ship as Player),
+            lockedBy: (bot) => this.combat.lockerOf(bot),
         };
     }
 
@@ -703,6 +710,7 @@ export class World {
         all.length = 0;
         for (const p of this.everyone) all.push(p);
         grid.build(all);
+        this.combat.update(all, grid, t);
         const enterR2 = VIEW_RADIUS * VIEW_RADIUS;
         const keepR = VIEW_RADIUS + VIEW_LEAVE_MARGIN;
         // Everyone is in the grid to be seen, but only people look: a bot is told nothing.
@@ -722,7 +730,7 @@ export class World {
                     entering.push(o);
                 }
                 o.seen = pass;
-                others.push({ id: o.id, ship: o.ship });
+                others.push({ id: o.id, ship: o.ship, threat: this.combat.threat(o, p, t) });
             }
             // Leave first, then Enter, then the snapshot that holds the new ships: the
             // socket keeps order, so the client has met every id before it sees its state.
@@ -741,7 +749,8 @@ export class World {
             const msg = encodeSnapshot(
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
-                    leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore, you: p.ship,
+                    leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore,
+                    lock: this.combat.lockOf(p), you: p.ship,
                 },
                 others,
                 this.snapshotBuf,

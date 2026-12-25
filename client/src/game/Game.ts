@@ -19,6 +19,8 @@ import AsteroidField from './AsteroidField';
 import Star from './Star';
 import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
+import { CombatView } from './combat/CombatView';
+import { checkProtocol } from '../net/protocol';
 import { makeHowto, type Howto } from '../howto/Howto';
 import { Backoff } from '../net/Backoff';
 import { Connection, lagFromQuery } from '../net/Connection';
@@ -95,6 +97,7 @@ class Game {
         let controls: Controls;
         let stars: Star[];
         let asteroids: AsteroidField | undefined;
+        let combat: CombatView;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
 
@@ -125,6 +128,7 @@ class Game {
             wasAlive = undefined;
             ownDeath = undefined;
             ui?.clearDeath();
+            combat?.clear();
             for (const e of explosions) e.destroy();
             explosions.clear();
             let helloAt = 0;
@@ -135,6 +139,8 @@ class Game {
             c.onMessage = (data) => {
                 const type = messageType(data);
                 if (type === MsgType.Welcome) {
+                    // A server on another protocol (a deploy while this tab was open): reload, once the page has been open a minute.
+                    if (checkProtocol(data, performance.now(), () => location.reload())) return;
                     const welcome = decodeWelcome(data);
                     if (!welcome) return;
                     backoff.reset();
@@ -250,7 +256,10 @@ class Game {
                     drawLife(now);
                     if (live) drawEnemies();
                     // Rocks at the predicted tick: the same moment the local ship is drawn at.
-                    asteroids?.update(session.clock.currentTick(), camera);
+                    const tick = session.clock.currentTick();
+                    asteroids?.update(tick, camera);
+                    if (live && session.latest) combat.draw(pose, session.latest.lock, session.threats, session.interp, session.field, tick, now);
+                    else combat.clear();
                 }
             } catch (err) {
                 // One bad frame must not stop the game.
@@ -319,6 +328,7 @@ class Game {
             camera.addChild(rockLayer);
             ui = new UIOverlay(CANVAS_WIDTH, username);
             ui.insertInto(gui);
+            combat = new CombatView(camera, gui, CANVAS_WIDTH);
             ui.setScore('-');
             ui.setLeaderText('');
 
@@ -365,6 +375,12 @@ class Game {
                 leader: () => session.leaderNow(),
                 hud: () => ui.texts(),
                 explosions: () => explosions.size,
+                /** Our lock and who is locking us, as the server last said and as drawn this frame. */
+                lock: () => ({
+                    server: session.latest?.lock,
+                    threats: [...session.threats].map(([id, t]) => ({ id, ...t })),
+                    shown: combat.shown,
+                }),
             };
         }
 

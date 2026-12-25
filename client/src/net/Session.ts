@@ -1,5 +1,5 @@
 import {
-    NO_INPUT_LEAD, SNAPSHOT_EVERY, TICK_MS, makeField, makeNearIndex,
+    LOCK_TICKS, NO_INPUT_LEAD, SNAPSHOT_EVERY, TICK_MS, Threat, makeField, makeNearIndex,
     type AsteroidField, type Died, type Enter, type InputBits, type Leader, type Leave, type Snapshot, type Welcome,
 } from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
@@ -69,6 +69,12 @@ export class Session {
     readonly serverDeaths: number[] = [];
     /** Other ships' deaths not yet reached by the interp tick, oldest first. */
     private readonly pendingDeaths: Died[] = [];
+    /**
+     * The ships locking us, by id: the tick each lock began. That is the tick of the first
+     * snapshot to say so, exactly: the server starts a lock on a snapshot tick and that tick's
+     * snapshot carries it (a ship within lock range is always in view).
+     */
+    readonly threats = new Map<number, { since: number; locked: boolean }>();
 
     /** `asteroidCount` is for tests (an empty sky); it must match the server's. */
     constructor(send: (seq: number, tick: number, bits: InputBits) => void, private readonly asteroidCount?: number) {
@@ -143,6 +149,7 @@ export class Session {
         this.latest = snap;
         this.lastSnapshotAt = nowMs;
         for (const o of snap.others) this.interp.add(o.id, snap.tick, o.ship);
+        this.noteThreats(snap);
         this.overdue = this.predictor.overdue(snap);
         if (snap.inputLead !== NO_INPUT_LEAD && snap.inputLead > 0) this.silenced = false;
         if (snap.inputLead !== NO_INPUT_LEAD) {
@@ -166,6 +173,21 @@ export class Session {
         }
         this.maxError = Math.max(this.maxError, this.predictor.lastError);
         this.maxAngleError = Math.max(this.maxAngleError, this.predictor.lastAngleError);
+    }
+
+    private noteThreats(snap: Snapshot): void {
+        const { threats } = this;
+        for (const id of threats.keys()) {
+            if (!snap.others.some((o) => o.id === id && o.threat)) threats.delete(id);
+        }
+        for (const o of snap.others) {
+            if (!o.threat) continue;
+            const known = threats.get(o.id);
+            const locked = o.threat === Threat.Locked;
+            // Met already locked (we just joined): it began at least LOCK_TICKS ago.
+            if (!known) threats.set(o.id, { since: locked ? snap.tick - LOCK_TICKS : snap.tick, locked });
+            else known.locked = locked;
+        }
     }
 
     /**
