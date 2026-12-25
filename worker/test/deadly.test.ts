@@ -386,12 +386,12 @@ describe('a stalled world, with real clients over the network', () => {
     /**
      * Asteroid fields (World seeds) on which a client predicted a death after a stall that the
      * server never ran (#58). The server runs its catch-up ticks dropping the clients' queued inputs
-     * as stall-late, without a lead or a count, and the client's hold let go too early, twice over:
-     * the first snapshot after the stall (a stale one, the head of a backlog) showed a lead and
-     * cleared the silence while the client's clock was 36 ticks past it; and after one snapshot
-     * showed a lead, the next few said nothing and the ack stood still, which is fewer than the
-     * four leadless snapshots in a row that held deaths again. See Session.snapshotStale and
-     * Session.ackTrailsSent. Each seed failed before them and passes now.
+     * as stall-late, without a lead or a count, and a client sending an input every tick predicted
+     * on from inputs the server was not applying, while its hold had let go (a stale first snapshot
+     * with a lead; one lead, then leadless snapshots with the ack standing still). Each seed failed
+     * on master before send-on-change (#60) and passes since, even with its `overdue` rule off, so
+     * the change in how inputs are sent is what ended it. They stay as a record
+     * of the shape, which can come back with any change to how inputs are sent.
      */
     it.each([
         [1000, 1444344041], [1000, 1957966034], [1000, 3711502885], [1000, 3872769170],
