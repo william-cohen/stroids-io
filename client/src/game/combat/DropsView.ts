@@ -5,6 +5,8 @@ import type { Session } from '../../net/Session';
 import { FONT, SIZE } from '../font';
 import { COLORS, ICON_R, NAMES, drawDropIcon } from './DropIcon';
 
+/** A drop that opens emerges over this many ticks (0.4 s): it takes the place of an explosion or a breaking rock, so it must not pop. */
+const GROW_TICKS = 12;
 /** How long a pickup note rises and fades (ms). */
 const NOTE_MS = 1400;
 const NOTE_RISE = 46;
@@ -81,9 +83,9 @@ export class DropsView {
             const blinking = tick >= d.expiryTick - DROP_BLINK_TICKS;
             const on = !blinking || Math.floor(nowMs / 160) % 2 === 0;
             const pulse = 1 + 0.08 * Math.sin(nowMs / 220 + d.id);
-            // Just opened: grows in over 6 ticks.
-            const grow = Math.min(1, (tick - d.openTick + 1) / 6);
-            if (on) drawDropIcon(g, d.kind, d.x, d.y, pulse * grow, 1);
+            // Just opened: it emerges over GROW_TICKS, fading and growing in, as the blast of a kill fades.
+            const grow = Math.min(1, (tick - d.openTick + 1) / GROW_TICKS);
+            if (on) drawDropIcon(g, d.kind, d.x, d.y, pulse * (0.4 + 0.6 * grow), grow);
             seen.push({ id: d.id, kind: d.kind, blinking });
         }
 

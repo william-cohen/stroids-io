@@ -15,7 +15,7 @@ import { startSim, type NetOptions, type SimClient } from './netsim';
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-interface WP { id: number; ship: ShipState; visible: Set<WP>; lastBits: number }
+interface WP { id: number; ship: ShipState; visible: Set<WP>; lastBits: number; ws: WebSocket }
 interface Inside {
     players: Map<WebSocket, WP>;
     drops: Drops<WP>;
@@ -250,5 +250,88 @@ describe('what a late joiner is told', () => {
         await sim.run(1500);
         expect([...late.session.drops.keys()].sort()).toEqual([open.id, later.id].sort());
         expect([...early.session.drops.keys()].sort()).toEqual([open.id, later.id].sort());
+    });
+});
+
+describe('a melee over drops: claims, deaths and upgrades mixed (real World, real clients)', () => {
+    /** Fight like fight.test.ts's brain, but head for an open drop within reach first. */
+    function brain(c: SimClient, world: unknown) {
+        const w = world as Inside;
+        return setInterval(() => {
+            const me = c.session.predictor.state;
+            if (!c.session.predictor.started || !me.alive) { c.bits = 0; return; }
+            const tick = c.session.predictor.tick;
+            let goal: { x: number; y: number } | undefined;
+            let goalD = 1000;
+            for (const d of c.session.drops.values()) {
+                const dd = Math.hypot(d.x - me.x, d.y - me.y);
+                if (tick + 20 >= d.openTick && dd < goalD) { goal = d; goalD = dd; }
+            }
+            let fire = 0;
+            if (!goal) {
+                let bestD = Infinity;
+                for (const p of w.players.values()) {
+                    if (p.ws === c.ws || !p.ship.alive) continue;
+                    const d = Math.hypot(p.ship.x - me.x, p.ship.y - me.y);
+                    if (d < bestD) { bestD = d; goal = p.ship; goalD = d; }
+                }
+                fire = 8; // INPUT_FIRE_LASER
+            }
+            if (!goal) { c.bits = INPUT_THRUST; return; }
+            const want = Math.round((Math.atan2(goal.y - me.y, goal.x - me.x) * 4096) / (2 * Math.PI));
+            let off = (want - me.angle) % 4096;
+            if (off > 2048) off -= 4096;
+            if (off < -2048) off += 4096;
+            const turn = off > 30 ? 4 : off < -30 ? 2 : 0;
+            const thrust = (goalD > (fire ? 550 : 0) && Math.abs(off) < 300) || Math.hypot(me.vx, me.vy) < 1 ? INPUT_THRUST : 0;
+            c.bits = turn | thrust | fire;
+        }, 50);
+    }
+
+    it.for(NETS)('at $lagMs ms lag and $jitterMs ms jitter every death is still predicted, with upgrades landing all the time', { timeout: 180_000 }, async (net) => {
+        const sim = await startSim();
+        const cs = Array.from({ length: 6 }, (_, i) => sim.join({ ...net, seed: 10 + i }));
+        cs.forEach((c, i) => setTimeout(() => sim.place(c, 5000 + 300 * Math.cos(i), 5000 + 300 * Math.sin(i)), 1000));
+        await sim.run(1500);
+        const brains = cs.map((c) => brain(c, sim.world));
+        // A drop of a random kind near the middle every 2 s, as the rocks and kills of a real fight would leave.
+        let n = 0;
+        const kinds = [DropKind.Laser, DropKind.Thrusters, DropKind.Points, DropKind.Laser, DropKind.Thrusters];
+        const feed = setInterval(() => {
+            n++;
+            dropAt(sim.world, kinds[n % kinds.length], 5000 + 900 * Math.cos(n * 2.4), 5000 + 900 * Math.sin(n * 2.4));
+        }, 2000);
+        await sim.run(3500);
+        const from = sim.stats().tick;
+        const mis0 = cs.map((c) => c.session.predictor.lifeMispredictions);
+        const cor0 = cs.map((c) => c.session.predictor.corrections);
+        for (const c of cs) c.errors.length = 0;
+        await sim.run(60_000);
+        clearInterval(feed);
+        brains.forEach(clearInterval);
+        await sim.run(1000);
+        const w = inside(sim.world);
+        const server = cs.reduce((a, c) => a + new Set(c.session.serverDeaths.filter((t) => t > from)).size, 0);
+        const missed = cs.reduce((a, c) => {
+            const p = new Set(c.session.predictor.predictedDeaths);
+            const h = new Set(c.session.predictor.heldDeaths);
+            const l = new Set(c.session.predictor.lateDeaths);
+            return a + [...new Set(c.session.serverDeaths.filter((t) => t > from))].filter((t) => !p.has(t) && !h.has(t) && !l.has(t)).length;
+        }, 0);
+        const r = {
+            net: `lag ${net.lagMs} jitter ${net.jitterMs}`, dropsMade: n, taken: w.drops.stats.taken, expired: w.drops.stats.expired, fromKills: w.drops.stats.fromKills,
+            serverDeaths: server, missed,
+            lifeMispredictions: cs.reduce((a, c, i) => a + c.session.predictor.lifeMispredictions - mis0[i], 0),
+            corrections: cs.reduce((a, c, i) => a + c.session.predictor.corrections - cor0[i], 0),
+            maxError: +Math.max(0, ...cs.flatMap((c) => c.errors)).toFixed(3),
+            lateReplays: cs.reduce((a, c) => a + c.session.predictor.lateReplays, 0),
+        };
+        console.log(JSON.stringify(r));
+        expect(r.taken).toBeGreaterThan(10);
+        expect(r.serverDeaths).toBeGreaterThan(5);
+        expect(r.missed).toBe(0);
+        expect(r.lifeMispredictions).toBe(0);
+        expect(r.maxError).toBe(0);
+        expect(r.lateReplays).toBe(0);
     });
 });
