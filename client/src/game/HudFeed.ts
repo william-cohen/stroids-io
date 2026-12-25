@@ -1,5 +1,5 @@
 import {
-    INPUT_FIRE_LASER,
+    INPUT_FIRE_LASER, INPUT_FIRE_MISSILE,
     DeathCause, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_RANGE, LockKind, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
     hitChance, inArc, inLockRange, insideWalls, isSpecial, makeNearIndex, rockTaken, rocksInTheWay,
     type AsteroidField, type Died, type NearIndex, type Point, type Shot,
@@ -65,18 +65,27 @@ export class HudFeed {
     }
 
     /**
-     * What the player holds this frame. Q pressed with the laser ready but nothing locked in the
-     * cone fires nothing (the server waits for a lock), so the slot says why: NO LOCK.
+     * What the player holds this frame. A trigger that fires nothing says why, once per press:
+     * Q with the laser ready but nothing locked in the cone (the server waits for a lock) says
+     * NO LOCK; E without the launcher says NO MISSILE, and with it ready but no ship locked
+     * (a missile needs one; a rock won't do) NO LOCK. A weapon still charging says nothing: its
+     * bar shows why.
      */
     pressed(bits: number, nowMs: number): void {
-        const q = (bits & INPUT_FIRE_LASER) !== 0, s = this.state;
+        const q = (bits & INPUT_FIRE_LASER) !== 0, e = (bits & INPUT_FIRE_MISSILE) !== 0, s = this.state;
         if (q && !this.firing && s.me.alive && s.laser.owned && s.laser.left <= 0 && !(s.lock?.locked && s.lock.inCone)) {
             addNote(s, 'NO LOCK', PALETTE.grey, nowMs);
         }
+        if (e && !this.launching && s.me.alive) {
+            if (!s.missile.owned) addNote(s, 'NO MISSILE', PALETTE.grey, nowMs);
+            else if (s.missile.left <= 0 && !(s.lock?.locked && s.lock.kind === 'ship')) addNote(s, 'NO LOCK', PALETTE.grey, nowMs);
+        }
         this.firing = q;
+        this.launching = e;
     }
 
     private firing = false;
+    private launching = false;
 
     /** One of our own bolts landed: its word goes in the feedback slot. */
     /** `past`: a rock behind the target took the bolt, which reads as a miss. */
