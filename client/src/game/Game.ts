@@ -34,8 +34,8 @@ import type { Pose } from '../predict/Predictor';
 import type { Track } from '../interp/Interpolator';
 
 const IS_MOBILE: boolean = isMobile();
-/** The canvas fills this much of the window, and follows it when it resizes. */
-const canvasSize = () => ({ width: Math.round(0.95 * window.innerWidth), height: Math.round(0.95 * window.innerHeight) });
+/** The canvas fills the whole window, and follows it when it resizes. */
+const canvasSize = () => ({ width: window.innerWidth, height: window.innerHeight });
 const { width: CANVAS_WIDTH, height: CANVAS_HEIGHT } = canvasSize();
 const QUERY = new URLSearchParams(location.search);
 const LAG = lagFromQuery(location.search);
