@@ -4,14 +4,15 @@
  * ticks) and every client lead A (D to D+20 ticks), news delivered before or after the client's
  * advance, deaths held or not, for each effect script: a bolt, two bolts on one tick, points then a
  * bolt, a bolt on the tick a rock kills, after it, a rock broken under the ship, points on the respawn
- * tick. News is sent on its decide tick (landing - 15) and snapshots every 2 ticks, in order (TCP).
+ * tick, and with a shield bubble: a bolt taken then one that kills, a bolt on the tick it comes back, one the
+ * tick before, two bolts and a pierce on one tick. News is sent on its decide tick (landing - 15) and snapshots every 2 ticks, in order (TCP).
  * Checks: every frame the client still holds equals the server's state at that tick, and no snapshot
  * ever disagreed with the prediction (lifeMispredictions, corrections) while news was on time.
  */
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, EffectKind, NO_EFFECTS, NO_INPUT_LEAD, NO_LOCK, SHIP_RADIUS, asteroidAt, asteroidsNear, breakRock, copyShip,
-    createShip, makeField, makeNearIndex, sameShip, shipHitsAsteroid, stepPlayer,
+    ASTEROID_SEED, BUBBLE_RECHARGE_TICKS, EffectKind, NO_EFFECTS, NO_INPUT_LEAD, NO_LOCK, SHIP_RADIUS, asteroidAt, asteroidsNear, breakRock, copyShip,
+    Upgrade, applyUpgrade, createShip, makeField, makeNearIndex, sameShip, shipHitsAsteroid, stepPlayer,
     type AsteroidField, type Effect, type Point, type ShipState, type Snapshot,
 } from '@stroids/shared';
 import { Predictor } from './Predictor';
@@ -43,16 +44,25 @@ function parked(field: AsteroidField) {
 }
 
 interface News { tick: number; effect?: Effect; rock?: number }
-interface Script { name: string; rocks: boolean; news: (deathAt: number, rock: number) => News[] }
+interface Script { name: string; rocks: boolean; /** The ship owns a bubble from the start. */ bubble?: boolean; news: (deathAt: number, rock: number) => News[] }
 
 const bolt = (v: number): Effect => ({ kind: EffectKind.Bolt, value: v });
 const points = (v: number): Effect => ({ kind: EffectKind.Points, value: v });
+const pierce = (v: number): Effect => ({ kind: EffectKind.Pierce, value: v });
+/** The bubble popped by a bolt landing on tick 130 is back on this tick. */
+const BACK = 130 + BUBBLE_RECHARGE_TICKS;
 
 const SCRIPTS: Script[] = [
     { name: 'one bolt', rocks: false, news: () => [{ tick: 130, effect: bolt(9) }] },
     { name: 'two bolts one tick', rocks: false, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 130, effect: bolt(4) }] },
     { name: 'points then bolt', rocks: false, news: () => [{ tick: 130, effect: points(250) }, { tick: 131, effect: bolt(9) }] },
     { name: 'points on the respawn tick', rocks: false, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 220, effect: points(250) }] },
+    { name: 'bubble: a bolt taken, then one that kills', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 145, effect: bolt(9) }] },
+    { name: 'bubble: a bolt on the tick it comes back is taken', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: BACK, effect: bolt(9) }] },
+    { name: 'bubble: a bolt the tick before it comes back kills', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: BACK - 1, effect: bolt(9) }] },
+    { name: 'bubble: two bolts one tick, one taken and one kills', rocks: false, bubble: true, news: () => [{ tick: 130, effect: bolt(9) }, { tick: 130, effect: bolt(4) }] },
+    { name: 'bubble: a pierce kills through it', rocks: false, bubble: true, news: () => [{ tick: 130, effect: pierce(9) }] },
+    { name: 'bubble: points then a bolt taken, then a bolt that kills', rocks: false, bubble: true, news: () => [{ tick: 130, effect: points(250) }, { tick: 131, effect: bolt(9) }, { tick: 150, effect: bolt(9) }] },
     { name: 'bolt on the rock-death tick', rocks: true, news: (d) => [{ tick: d, effect: bolt(9) }] },
     { name: 'bolt after the rock death', rocks: true, news: (d) => [{ tick: d + 3, effect: bolt(9) }] },
     { name: 'rock broken under the ship, then a bolt', rocks: true, news: (d, r) => [{ tick: d - 2, rock: r }, { tick: d + 5, effect: bolt(9) }] },
@@ -65,6 +75,7 @@ function runOne(script: Script, D: number, A: number, deliverFirst: boolean, hel
     const sField = script.rocks ? makeField(ASTEROID_SEED) : makeField(1, 0);
     const cField = script.rocks ? makeField(ASTEROID_SEED) : makeField(1, 0);
     const start = script.rocks ? parked(sField) : { ship: Object.assign(createShip(5000, 5000), { respawnTick: 100 }), deathAt: 0, rock: -1 };
+    if (script.bubble) applyUpgrade(start.ship, Upgrade.Bubble);
     const news = script.news(start.deathAt, start.rock);
     const sIndex = makeNearIndex(sField);
     // The server: effects by tick, rock breaks into its own field when decided (landing - 15).
