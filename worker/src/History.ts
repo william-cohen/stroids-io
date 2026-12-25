@@ -37,8 +37,10 @@ export interface At {
  * where the shooter's screen drew it (#88). No allocation per tick once a ship has its track.
  *
  * A run is unbroken ticks of one life. Death, a respawn and a stall's skipped ticks each end
- * one, so nothing is ever tested where a ship was before them: a ship asked about further back
- * than its run is where the run began.
+ * one, and so does a jump further than a ship can fly in a tick (a dev spawn, a test moving it),
+ * so nothing is ever tested where a ship was before them: a ship asked about further back
+ * than its run is where the run began. Within a run every tick moves at most MAX_TICK_MOVE,
+ * which is what lets Combat find, from where ships are now, everyone who was in range then.
  */
 export class History<P extends Fighter> {
     private readonly tracks = new Map<P, Track>();
@@ -52,7 +54,7 @@ export class History<P extends Fighter> {
                 tr.last = -1;
                 continue;
             }
-            if (tr.last !== t - 1 || tr.life !== s.respawnTick) {
+            if (tr.last !== t - 1 || tr.life !== s.respawnTick || jumped(tr, t, s.x, s.y)) {
                 tr.from = t;
                 tr.life = s.respawnTick;
             }
@@ -100,6 +102,11 @@ export class History<P extends Fighter> {
         this.tracks.delete(p);
     }
 
+    /** Ships with a track: for tests, to see none is kept for a ship that left. */
+    get size(): number {
+        return this.tracks.size;
+    }
+
     private track(p: P): Track {
         let tr = this.tracks.get(p);
         if (!tr) {
@@ -108,4 +115,11 @@ export class History<P extends Fighter> {
         }
         return tr;
     }
+}
+
+/** Whether (x, y) at tick t is further from where the track had it at t - 1 than a ship can fly. */
+function jumped(tr: Track, t: number, x: number, y: number): boolean {
+    const dx = x - tr.x[(t - 1) & MASK];
+    const dy = y - tr.y[(t - 1) & MASK];
+    return dx * dx + dy * dy > MAX_TICK_MOVE * MAX_TICK_MOVE;
 }

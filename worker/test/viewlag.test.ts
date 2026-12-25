@@ -4,7 +4,7 @@ import {
     createShip, killShip, makeField, makeNearIndex, type ShipState,
 } from '@stroids/shared';
 import { Combat } from '../src/Combat';
-import { MAX_TICK_MOVE, VIEW_LAG_STEP } from '../src/History';
+import { History, MAX_TICK_MOVE, VIEW_LAG_STEP } from '../src/History';
 import { ShipGrid } from '../src/ShipGrid';
 
 interface P { id: number; ship: ShipState; viewLag?: number }
@@ -41,10 +41,10 @@ function world(players: P[]) {
         /** A stall: the World skips to `tick` (no tick in between is stepped or recorded). */
         skipTo(tick: number) { t = tick - 1; },
         /** Run until `p` has no lock (at most `limit` ticks): the tick it was lost on. */
-        lostAt(p: P, limit = 200) {
+        lostAt(p: P, each?: (t: number) => void, limit = 200) {
             const end = t + limit;
             while (t < end) {
-                one();
+                one(each);
                 if (combat.lockOf(p).kind === LockKind.None) return t;
             }
             return -1;
@@ -52,7 +52,7 @@ function world(players: P[]) {
     };
 }
 
-/** Lock a (lag `lag`) on b ahead, let a's lag settle, then put b behind a at once: the tick it is lost. */
+/** Lock a (lag `lag`) on b ahead, let a's lag settle, then fly b out of the arc sideways at 15 a tick: the tick it is lost. */
 function lostAfterMove(lag: number): { moved: number; lost: number } {
     const a = ship(1, 5000, 5000, 0, lag);
     const b = ship(2, 5300, 5000);
@@ -61,8 +61,7 @@ function lostAfterMove(lag: number): { moved: number; lost: number } {
     expect(w.combat.lockOf(a)).toMatchObject({ kind: LockKind.Ship, id: 2 });
     expect(w.combat.history.lagOf(a)).toBe(Math.min(lag, VIEW_LAG_MAX));
     const moved = w.t + 1;
-    at(b, 4700, 5000);
-    return { moved, lost: w.lostAt(a) };
+    return { moved, lost: w.lostAt(a, () => { b.ship.y += 15; }) };
 }
 
 describe('Combat: targets where the shooter saw them (#88)', () => {
@@ -71,8 +70,10 @@ describe('Combat: targets where the shooter saw them (#88)', () => {
         expect(none.lost - none.moved).toBeGreaterThan(LOCK_GRACE_TICKS);
         for (let lag = 1; lag <= VIEW_LAG_MAX; lag++) {
             const r = lostAfterMove(lag);
-            // The move is on an odd tick, so an odd lag first shows it on a snapshot tick: one sooner.
-            expect(r.lost - r.moved, `lag ${lag}`).toBe(none.lost - none.moved + lag - (lag % 2));
+            // Exactly the lag for an even one; an odd one lands on the snapshot tick either side.
+            const late = r.lost - r.moved - (none.lost - none.moved);
+            if (lag % 2 === 0) expect(late, `lag ${lag}`).toBe(lag);
+            else expect(Math.abs(late - lag), `lag ${lag}`).toBe(1);
         }
     });
 
@@ -100,12 +101,16 @@ describe('Combat: targets where the shooter saw them (#88)', () => {
             const b = ship(2, 5300, 5000);
             const c = ship(3, 5000 + 300 * Math.cos(0.35), 5000 + 300 * Math.sin(0.35));
             const w = world([a, b, c]);
-            // Until tick 100, c is 20° off a's nose (once it turns) and b on it; then they swap.
-            w.runTo(100);
-            at(b, c.ship.x, c.ship.y);
-            at(c, 5300, 5000);
-            face(a, 0);
-            w.runTo(102);
+            // Until tick 92, c is 20° off a's nose (once it turns) and b on it; then they swap places over
+            // the 10 ticks to 102, 10.4 a tick, and a turns to face them at 101.
+            w.runTo(92);
+            const b0 = { ...b.ship }, c0 = { ...c.ship };
+            w.runTo(102, (t) => {
+                const u = (t - 92) / 10;
+                at(b, b0.x + (c0.x - b0.x) * u, b0.y + (c0.y - b0.y) * u);
+                at(c, c0.x + (b0.x - c0.x) * u, c0.y + (b0.y - c0.y) * u);
+                if (t === 101) face(a, 0);
+            });
             return w.combat.lockOf(a).id;
         };
         expect(pick(0)).toBe(3);
@@ -117,14 +122,16 @@ describe('Combat: targets where the shooter saw them (#88)', () => {
             const a = ship(1, 5000, 5000, 180, lag);
             const b = ship(2, 5000 + from, 5000);
             const w = world([a, b]);
-            w.runTo(100);
-            at(b, 5000 + to, 5000);
-            face(a, 0);
-            w.runTo(102);
+            // b flies from `from` to `to` over ticks 93 to 102; a turns to face it at 101 and looks at 102.
+            w.runTo(102, (t) => {
+                if (t > 92) at(b, 5000 + from + ((to - from) * (t - 92)) / 10, 5000);
+                if (t === 101) face(a, 0);
+            });
             return w.combat.lockOf(a).kind;
         };
-        // 10 ticks of lag: the grid must reach LOCK_RANGE + 10 x MAX_TICK_MOVE to find a ship once at 590.
-        const far = LOCK_RANGE + 10 * MAX_TICK_MOVE - 5;
+        // 10 ticks of lag: the grid must reach past LOCK_RANGE to find a ship once at 590, now 18 a tick further.
+        const far = 590 + 10 * 18;
+        expect(far).toBeGreaterThan(LOCK_RANGE + 2 * MAX_TICK_MOVE);
         expect(lockAfterMove(590, far, 10)).toBe(LockKind.Ship);
         expect(lockAfterMove(590, far, 0)).toBe(LockKind.None);
         expect(lockAfterMove(far, 590, 10)).toBe(LockKind.None);
@@ -136,7 +143,7 @@ describe('Combat: targets where the shooter saw them (#88)', () => {
          * b sits in a's arc for 100 ticks while a can't lock (protected), then `event` moves b
          * behind a; a's protection ends on the next tick. A lock then would come from before.
          */
-        const after = (event: (w: ReturnType<typeof world>, a: P, b: P) => void) => {
+        const after = (event: (w: ReturnType<typeof world>, a: P, b: P) => void, fly?: (b: P) => void) => {
             const a = ship(1, 5000, 5000, 0, VIEW_LAG_MAX);
             const b = ship(2, 5300, 5000);
             a.ship.shielded = true;
@@ -147,12 +154,15 @@ describe('Combat: targets where the shooter saw them (#88)', () => {
             a.ship.shielded = false;
             const kinds: number[] = [];
             const end = w.t + 2 * VIEW_LAG_MAX;
-            w.runTo(end, (t) => { if (t % SNAPSHOT_EVERY === 0) kinds.push(w.combat.lockOf(a).kind); });
+            w.runTo(end, (t) => {
+                fly?.(b);
+                if (t % SNAPSHOT_EVERY === 1) kinds.push(w.combat.lockOf(a).kind); // the last update's
+            });
             return kinds;
         };
 
-        it('nothing happened (the control): the screen still shows b ahead, so a locks it', () => {
-            expect(after((_w, _a, b) => at(b, 4700, 5000))).toContain(LockKind.Ship);
+        it('nothing happened (the control): b flies out of the arc, the screen still shows it ahead, so a locks it', () => {
+            expect(after(() => {}, (b) => { b.ship.y += 17; })).toContain(LockKind.Ship);
         });
 
         it('a death and respawn', () => {
@@ -187,3 +197,44 @@ describe('Combat: targets where the shooter saw them (#88)', () => {
         });
     });
 });
+
+describe('History: runs (#88)', () => {
+    /** b flies along x at `speed` a tick from tick 1 to 30, recorded each tick; `at` asks for 15 back. */
+    const fly = (speed: number, event?: (t: number, b: P) => void) => {
+        const h = new History<P>();
+        const b = ship(2, 5000, 5000);
+        for (let t = 1; t <= 30; t++) {
+            b.ship.x = 5000 + speed * t;
+            event?.(t, b);
+            h.record([b], t);
+        }
+        return h.at(b, 15, 30, { x: 0, y: 0 }).x;
+    };
+
+    it('gives where a ship was, as far back as asked', () => {
+        expect(fly(10)).toBe(5000 + 10 * 15);
+        // Flat out (17.1 a tick) is a move, not a jump.
+        expect(fly(17.2)).toBeCloseTo(5000 + 17.2 * 15, 3);
+    });
+
+    it('starts a new run on a respawn, even where it was', () => {
+        expect(fly(10, (t, b) => { if (t === 25) b.ship.respawnTick = 25; })).toBe(5000 + 10 * 25);
+    });
+
+    it('starts a new run on a jump further than a ship can fly in a tick', () => {
+        expect(fly(10, (t, b) => { if (t >= 25) b.ship.x += MAX_TICK_MOVE + 1; })).toBe(5000 + 10 * 25 + MAX_TICK_MOVE + 1);
+    });
+
+    it('starts a new run after a gap (a stall), and none from before a death', () => {
+        const h = new History<P>();
+        const b = ship(2, 5000, 5000);
+        for (const t of [1, 2, 3, 4, 5, 20, 21, 22, 23]) { b.ship.x = 5000 + t; h.record([b], t); }
+        expect(h.at(b, 15, 23, { x: 0, y: 0 }).x).toBe(5020);
+        killShip(b.ship, 24);
+        h.record([b], 24);
+        b.ship.alive = true;
+        for (const t of [25, 26]) { b.ship.x = 5000 + t; h.record([b], t); }
+        expect(h.at(b, 15, 26, { x: 0, y: 0 }).x).toBe(5025);
+    });
+});
+
