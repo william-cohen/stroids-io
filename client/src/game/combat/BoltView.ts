@@ -1,10 +1,11 @@
 import { Graphics, type Container } from 'pixi.js';
 import { LockKind, ShotResult, asteroidAt, type AsteroidField, type Point, type RockBreak, type Shot } from '@stroids/shared';
 import type { Interpolator } from '../../interp/Interpolator';
+import { PALETTE } from '../hud/palette';
 
-/** Plain until the new look (#73): bolts at us red, the rest cyan. */
-const AT_US = 0xff4060;
-const BOLT = 0x60f0ff;
+/** The HUD's colours (#73): a bolt aimed at us red, every other bolt green. */
+const AT_US = PALETTE.red;
+const BOLT = PALETTE.green;
 const TRAIL = 70;
 /** A wide bolt passes this far to the side of its target, and flies on this long after. */
 const WIDE_OFFSET = 70;
@@ -122,7 +123,7 @@ export class BoltView {
         const progress = span <= 0 ? 1 : Math.max(0, Math.min(1, (tl - f.startTick) / span));
         const to = this.aimAt(shot, scene);
         if (to) { f.to.x = to.x; f.to.y = to.y; }
-        const color = shot.struck === scene.you && shot.result === ShotResult.Ship ? AT_US : BOLT;
+        const color = (shot.aimKind === LockKind.Ship && shot.aimId === scene.you) || (shot.struck === scene.you && shot.result === ShotResult.Ship) ? AT_US : BOLT;
         if (progress < 1) {
             const x = f.from.x + (f.to.x - f.from.x) * progress;
             const y = f.from.y + (f.to.y - f.from.y) * progress;

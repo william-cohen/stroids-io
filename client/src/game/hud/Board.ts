@@ -1,6 +1,6 @@
 import type { Container } from 'pixi.js';
 import type { HudDeath, HudNote, HudShip, HudState, HudTopRow } from './HudState';
-import { Label, Line, Shape, TAU, arc, clamp, easeOut, fmt, namePieces, ring, sat } from './draw';
+import { Label, Line, Shape, TAU, arc, clamp, easeOut, fmt, measureText, namePieces, ring, sat } from './draw';
 import { M, isPhone } from './layout';
 import { PALETTE as P } from './palette';
 
@@ -12,6 +12,8 @@ export class Top3 {
     private readonly title: Label;
     private readonly rows: Array<{ rank: Label; name: Line; score: Label }> = [];
     private readonly lead: Line;
+    /** One digit's width at the row size, measured once the font is in. */
+    private digit = 0;
 
     constructor(private readonly parent: Container) {
         this.title = new Label(parent, 1, 0);
@@ -34,7 +36,8 @@ export class Top3 {
         if (top.length) this.title.set('TOP 3', { size: 12, fill: P.dim, ls: 3 }, x, M);
         else this.title.hide();
         while (this.rows.length < top.length) {
-            this.rows.push({ rank: new Label(this.parent), name: new Line(this.parent), score: new Label(this.parent, 1, 0) });
+            // The rank is right-aligned on a one-digit rank's end, so 12 keeps the gap 1 has to the name.
+            this.rows.push({ rank: new Label(this.parent, 1, 0), name: new Line(this.parent), score: new Label(this.parent, 1, 0) });
         }
         for (let i = 0; i < this.rows.length; i++) {
             const r = this.rows[i], row = top[i];
@@ -44,7 +47,7 @@ export class Top3 {
             }
             // Your own row from outside the three sits a little apart.
             const y = M + 20 + i * 22 + (row.rank > 3 ? 6 : 0), c = row.you ? P.green : P.text;
-            r.rank.set(String(row.rank), { size: 16, fill: row.you ? P.green : P.dim }, x - 262, y);
+            r.rank.set(String(row.rank), { size: 16, fill: row.you ? P.green : P.dim }, x - 262 + (this.digit ||= measureText('0', 16, 0)), y);
             r.name.set(row.you ? [['YOU', c]] : namePieces(row.name, c), { size: 16, ls: 1, maxW: 176 }, x - 238, y);
             r.score.set(fmt(row.score), { size: 16, fill: c }, x - 2, y);
         }
@@ -66,12 +69,13 @@ export class Tags {
 
     constructor(private readonly parent: Container) {}
 
-    draw(ships: readonly HudShip[], me: { x: number; y: number }, lockId: number | undefined, attackers: ReadonlySet<number>, toScreen: (x: number, y: number) => { x: number; y: number }, w: number, h: number): void {
+    draw(ships: readonly HudShip[], me: { x: number; y: number; alive: boolean }, lockId: number | undefined, attackers: ReadonlySet<number>, toScreen: (x: number, y: number) => { x: number; y: number }, w: number, h: number): void {
         for (const t of this.tags.values()) t.seen = false;
         for (const sh of ships) {
             if (sh.id === lockId) continue;
             const at = toScreen(sh.x, sh.y);
             if (at.x < -30 || at.x > w + 30 || at.y < -30 || at.y > h + 30) continue;
+            if (!me.alive && underDeath(at.x, at.y + 34, w, h)) continue;
             let t = this.tags.get(sh.id);
             if (!t) {
                 t = { line: new Line(this.parent), seen: true };
@@ -175,4 +179,10 @@ export class Death {
 /** What killed you, said without a name: a rock, or a killer we have no name for (gone, or never seen). */
 function headline(d: HudDeath): string {
     return d.cause === 'rock' ? 'YOU HIT A ROCK' : d.cause === 'missile' ? 'HIT BY A MISSILE' : 'SHOT DOWN';
+}
+
+/** Whether a name tag at (x, y) would sit on the death screen's ring or words (a killer's tag beside their own name). */
+function underDeath(x: number, y: number, w: number, h: number): boolean {
+    const ph = isPhone(w), cx = w / 2, cy = ph ? h / 2 - 20 : h / 2;
+    return Math.abs(x - cx) < (ph ? w / 2 : 300) && y > cy - 60 && y < cy + (ph ? 170 : 160);
 }

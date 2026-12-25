@@ -21,6 +21,8 @@
         linear-gradient(#5dff8a, #5dff8a) bottom left / 2px 16px no-repeat,
         linear-gradient(#5dff8a, #5dff8a) bottom right / 16px 2px no-repeat,
         linear-gradient(#5dff8a, #5dff8a) bottom right / 2px 16px no-repeat;
+    /* The one backing in the HUD: the first thing a new player reads, often with ships behind it. */
+    background-color: rgba(0, 0, 0, 0.8);
     text-shadow: 0 0 2px #000, 0 0 3px #000;
 }
 .howto-b.gone { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 250ms ease-out, visibility 0s 250ms; }
