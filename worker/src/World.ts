@@ -23,6 +23,7 @@ import {
     type ShipState,
 } from '@stroids/shared';
 import { Lives, type LivesStats } from './lives';
+import { Samples, type Summary } from './samples';
 import { ShipGrid } from './ShipGrid';
 import { sanitizeName } from './validate';
 
@@ -36,6 +37,8 @@ export interface Env {
     ENV?: string;
     /** Sockets open at once from one client IP, in production. 0 turns the cap off. */
     MAX_CONNECTIONS_PER_IP?: string | number;
+    /** Overrides MAX_PLAYERS (load tests: `wrangler dev --var MAX_PLAYERS:1000`). Unset in wrangler.jsonc. */
+    MAX_PLAYERS?: string | number;
 }
 
 export const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
@@ -47,7 +50,15 @@ export const MAX_INPUT_LEAD = 60;
  * included), then skips ahead; ships alive after a skip get grace (see Lives.skipped).
  */
 export const MAX_CATCH_UP = 30;
+/**
+ * Players the World admits at once; one more gets CLOSE_FULL. This is the production cap: raise it
+ * only from a load test (worker/scripts/load.ts), which finds how many ships one World holds.
+ */
 export const MAX_PLAYERS = 64;
+/** Ids are u16 and 0 is nobody, so no cap can go past this, whatever `Env.MAX_PLAYERS` says. */
+export const MAX_PLAYERS_LIMIT = 0xfffe;
+/** Tick timings kept for the stats route: 20 s of ticks. */
+const TIMING_SAMPLES = 600;
 /** Per-socket message budget: inputs come only on change, at most 15/s, so this leaves room for jitter bursts. */
 export const MSG_RATE = 60;
 export const MSG_BURST = 120;
@@ -140,6 +151,20 @@ export interface WorldStats extends LivesStats {
     leaves: number;
 }
 
+/** What GET /__stats adds in development (see World.getTiming). Times in ms. */
+export interface WorldTiming {
+    ticks: number;
+    /** One whole step: inputs, physics, collisions, snapshots (build and send), once-a-second chores. */
+    tickMs: Summary;
+    /** The snapshot pass alone, on the ticks that have one. */
+    snapshotMs: Summary;
+    /** How long after its due time each loop wake-up ran: timer lateness, which includes queued events. */
+    lateMs: Summary;
+    bytesPerTick: Summary;
+    bytesSent: number;
+    maxPlayers: number;
+}
+
 interface Attachment { acceptedAt: number; ip?: string }
 
 /**
@@ -181,7 +206,15 @@ export class World {
     private readonly near: Player[] = [];
     private readonly entering: Player[] = [];
     private pass = 0;
-    private snapshotBuf = new ArrayBuffer(snapshotBytes(MAX_PLAYERS));
+    private readonly maxPlayers: number;
+    private readonly snapshotBuf: ArrayBuffer;
+    /** Load test timings (ms; zero in production, where the clock is frozen inside an event), newest last. */
+    private readonly tickMs = new Samples(TIMING_SAMPLES);
+    private readonly snapshotMs = new Samples(TIMING_SAMPLES / SNAPSHOT_EVERY);
+    private readonly lateMs = new Samples(TIMING_SAMPLES);
+    private readonly bytesPerTick = new Samples(TIMING_SAMPLES);
+    /** Every byte sent to a player so far (snapshots, Enter, Leave, Died, Leader). */
+    private bytesSent = 0;
     /** Collisions, score and the leader; made once the seed is known. */
     private lives!: Lives<Player>;
     /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
@@ -208,6 +241,9 @@ export class World {
         this.helloTimeoutMs = Number(env.HELLO_TIMEOUT_MS ?? DEFAULT_HELLO_TIMEOUT_MS);
         this.idleTimeoutMs = Number(env.IDLE_TIMEOUT_MS ?? DEFAULT_IDLE_TIMEOUT_MS);
         this.production = env.ENV === 'production';
+        const cap = Math.floor(Number(env.MAX_PLAYERS ?? MAX_PLAYERS));
+        this.maxPlayers = Math.max(1, Math.min(MAX_PLAYERS_LIMIT, Number.isFinite(cap) ? cap : MAX_PLAYERS));
+        this.snapshotBuf = new ArrayBuffer(snapshotBytes(this.maxPlayers));
         this.maxPerIp = this.production ? Number(env.MAX_CONNECTIONS_PER_IP ?? DEFAULT_MAX_CONNECTIONS_PER_IP) : 0;
         void ctx.blockConcurrencyWhile(async () => {
             let epochMs = await ctx.storage.get<number>('epochMs');
@@ -225,7 +261,10 @@ export class World {
     }
 
     async fetch(request: Request): Promise<Response> {
-        if (!this.production && new URL(request.url).pathname === '/__stats') return Response.json(this.getStats());
+        if (!this.production && new URL(request.url).pathname === '/__stats') {
+            const ticks = Number(new URL(request.url).searchParams.get('ticks')) || TIMING_SAMPLES;
+            return Response.json({ ...this.getStats(), timing: this.getTiming(ticks) });
+        }
         if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
             return new Response('Expected a WebSocket upgrade', { status: 426 });
         }
@@ -336,6 +375,19 @@ export class World {
         };
     }
 
+    /** Timings over the newest `ticks` ticks: what the load test reads. All zero in production. */
+    getTiming(ticks: number): WorldTiming {
+        return {
+            ticks: Math.min(ticks, TIMING_SAMPLES),
+            tickMs: this.tickMs.summary(ticks),
+            snapshotMs: this.snapshotMs.summary(Math.ceil(ticks / SNAPSHOT_EVERY)),
+            lateMs: this.lateMs.summary(ticks),
+            bytesPerTick: this.bytesPerTick.summary(ticks),
+            bytesSent: this.bytesSent,
+            maxPlayers: this.maxPlayers,
+        };
+    }
+
     // --- players ---
 
     private onHello(ws: WebSocket, message: ArrayBuffer): void {
@@ -344,12 +396,12 @@ export class World {
             this.stats.droppedMalformed++;
             return;
         }
-        if (this.players.size >= MAX_PLAYERS) {
+        if (this.players.size >= this.maxPlayers) {
             this.kick(ws, CLOSE_FULL, 'world full');
             return;
         }
         if (!this.timer) this.startLoop();
-        // Ids wrap at 0xffff; skip any still in use (at most MAX_PLAYERS are, so this ends).
+        // Ids wrap at 0xffff; skip any still in use (at most maxPlayers are, so this ends).
         const used = new Set<number>();
         for (const q of this.players.values()) used.add(q.id);
         let id = this.nextId;
@@ -488,6 +540,7 @@ export class World {
     private readonly wake = (): void => {
         const now = this.now();
         const target = this.tickAt(now);
+        this.lateMs.push(now - (this.epochMs + (this.tick + 1) * TICK_MS));
         if (target - this.tick > STALL_TICKS) {
             // A stall (any catch-up, not just a skip). The world was stuck, not the clients:
             // forgive whatever their queued messages cost, and let the late ones settle.
@@ -517,6 +570,8 @@ export class World {
 
     /** Step the world through tick `t`. Public for tests and the benchmark. */
     step(t: number): void {
+        const started = performance.now();
+        const bytesBefore = this.bytesSent;
         this.stats.ticksRun++;
         for (const p of this.players.values()) {
             const slot = p.inputs[t & RING_MASK];
@@ -528,8 +583,14 @@ export class World {
             this.lives.step(p, p.lastBits, t);
         }
         this.lives.endTick(this.players, t, this.trySendTo);
-        if (t % SNAPSHOT_EVERY === 0) this.sendSnapshots(t);
+        if (t % SNAPSHOT_EVERY === 0) {
+            const snapshotStarted = performance.now();
+            this.sendSnapshots(t);
+            this.snapshotMs.push(performance.now() - snapshotStarted);
+        }
         if (t % TICK_RATE === 0) this.closeIdle();
+        this.tickMs.push(performance.now() - started);
+        this.bytesPerTick.push(this.bytesSent - bytesBefore);
     }
 
     /** Once a second: free the slots of players who have sent nothing for IDLE_TIMEOUT_MS (a hidden tab, a bot). */
@@ -600,6 +661,7 @@ export class World {
     private trySend(p: Player, msg: ArrayBuffer | Uint8Array): void {
         try {
             p.ws.send(msg);
+            this.bytesSent += msg.byteLength;
         } catch {
             // The socket is closing; webSocketClose will remove the player.
         }

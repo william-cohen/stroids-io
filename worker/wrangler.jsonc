@@ -3,11 +3,11 @@
   "name": "stroids",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-23",
-  // The client build. /ws always goes to the Worker; everything else is a static file.
+  // The client build. /ws always goes to the Worker (and /stats, a 404 in production); everything else is a static file.
   "assets": {
     "directory": "../client/dist",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/ws"]
+    "run_worker_first": ["/ws", "/stats"]
   },
   "durable_objects": {
     "bindings": [{ "name": "WORLD", "class_name": "World" }],
