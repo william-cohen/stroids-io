@@ -14,7 +14,7 @@ npm workspaces monorepo:
 |---|---|
 | [`shared/`](shared) | Code every side runs: the deterministic simulation (`src/sim/`: ship physics, binary-angle trig, the seeded asteroid field), the binary wire codec (`src/wire/`), constants. TypeScript source, no build step. |
 | [`worker/`](worker) | The game server: a Cloudflare Worker and one `World` Durable Object. 30 Hz authoritative tick, a snapshot to each player at 15 Hz. |
-| [`client/`](client) | Browser client: React + PixiJS, built with Vite. Predicts your own ship; asteroids are computed, never sent. |
+| [`client/`](client) | Browser client: PixiJS 8 (WebGL), built with Vite. Predicts your own ship; asteroids are computed, never sent. |
 
 ## Running it
 
@@ -147,7 +147,7 @@ The 2026 revival so far:
 - [x] Seeded asteroid field, computed on every side and never sent
 - [ ] Smooth other ships (interpolation) and send only nearby ones
 - [ ] Collisions, death, score and leader
-- [ ] Upgrade React 16 to 19 and PixiJS 4 to 8
+- [x] Drop React; upgrade PixiJS 4 to 8
 - [ ] Gameplay: name entry, death and respawn, shooting, splitting asteroids, leaderboard, sound
 - [ ] Deploy
 

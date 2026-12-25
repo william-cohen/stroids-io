@@ -1,27 +1,25 @@
-import * as PIXI from 'pixi.js';
+import { Text, TextStyle } from 'pixi.js';
+import type { Viewport } from 'pixi-viewport';
 import Controls from './Controls';
 import { FONT } from '../font';
 
 class MobileControls extends Controls {
-    private upButton: PIXI.Text;
-    private leftButton: PIXI.Text;
-    private rightButton: PIXI.Text;
+    private upButton: Text;
+    private leftButton: Text;
+    private rightButton: Text;
 
     constructor(canvasWidth: number, canvasHeight: number) {
         super();
-        this.upButton = new PIXI.Text(
-            '<',
-            new PIXI.TextStyle({
+        this.upButton = new Text({ text: '<', style: new TextStyle({
                 fontFamily: FONT,
                 fontSize: 72,
                 fill: 'white',
                 align: 'center'
-            })
-        );
+            }) });
         this.upButton.anchor.set(0.5);
         this.upButton.position.set(7*canvasWidth/8,canvasHeight - 50);
         this.upButton.rotation = Math.PI/2;
-        this.upButton.interactive = true;
+        this.upButton.eventMode = 'static';
         this.upButton.on('pointerdown', (event) => {
             this.upButton.style.fill = 'red';
             this.set('thrust', true);
@@ -31,18 +29,15 @@ class MobileControls extends Controls {
             this.set('thrust', false);
         });
 
-        this.leftButton = new PIXI.Text(
-            '<',
-            new PIXI.TextStyle({
+        this.leftButton = new Text({ text: '<', style: new TextStyle({
                 fontFamily: FONT,
                 fontSize: 72,
                 fill: 'white',
                 align: 'center'
-            })
-        );
+            }) });
         this.leftButton.anchor.set(0.5);
         this.leftButton.position.set(1*canvasWidth/8,canvasHeight - 50);
-        this.leftButton.interactive = true;
+        this.leftButton.eventMode = 'static';
         this.leftButton.on('pointerdown', (event) => {
             this.leftButton.style.fill = 'red';
             this.set('left', true);
@@ -52,18 +47,15 @@ class MobileControls extends Controls {
             this.set('left', false);
         });
 
-        this.rightButton = new PIXI.Text(
-            '>',
-            new PIXI.TextStyle({
+        this.rightButton = new Text({ text: '>', style: new TextStyle({
                 fontFamily: FONT,
                 fontSize: 72,
                 fill: 'white',
                 align: 'center'
-            })
-        );
+            }) });
         this.rightButton.anchor.set(0.5);
         this.rightButton.position.set(4*canvasWidth/8,canvasHeight - 50);
-        this.rightButton.interactive = true;
+        this.rightButton.eventMode = 'static';
         this.rightButton.on('pointerdown', (event) => {
             this.rightButton.style.fill = 'red';
             this.set('right', true);

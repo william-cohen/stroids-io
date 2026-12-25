@@ -66,7 +66,7 @@ class Star {
 
     draw(g: Graphics) {
         if (!this.visible) return;
-        g.drawRect(this.x, this.y, this.size, this.size);
+        g.rect(this.x, this.y, this.size, this.size);
     }
 }
 
