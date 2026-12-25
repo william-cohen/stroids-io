@@ -101,6 +101,15 @@ describe('the death screen before the server says', () => {
         expect(deathAt(f, 100, session({ 99: 9 }))).toEqual({ cause: 'missile', killer: 'Orion' });
     });
 
+    it('names a missile that was chasing us when the server told of a death we had not predicted', () => {
+        const f = new HudFeed(1280, 720, false, 'Nova');
+        (f as unknown as { chased: unknown }).chased = { shooter: 9, tick: 98 };
+        expect(deathAt(f, 100, session({}))).toEqual({ cause: 'missile', killer: 'Orion' });
+        // One seen long before is no evidence.
+        (f as unknown as { chased: unknown }).chased = { shooter: 9, tick: 80 };
+        expect(deathAt(f, 100, session({}))).toEqual({ cause: 'rock', killer: '' });
+    });
+
     it('is a rock when nothing else hit us then', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         expect(deathAt(f, 100, session({ 90: 9 }))).toEqual({ cause: 'rock', killer: '' });
