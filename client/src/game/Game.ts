@@ -5,7 +5,7 @@ import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
     ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
-    decodeDied, decodeEffect, decodeEnter, decodeRockBroken, decodeShot, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeRockBroken, decodeShot, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
 
@@ -20,6 +20,7 @@ import Star from './Star';
 import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
 import { CombatView } from './combat/CombatView';
+import { DropsView } from './combat/DropsView';
 import { checkProtocol } from '../net/protocol';
 import { makeHowto, type Howto } from '../howto/Howto';
 import { Backoff } from '../net/Backoff';
@@ -107,6 +108,7 @@ class Game {
         let stars: Star[];
         let asteroids: AsteroidField | undefined;
         let combat: CombatView;
+        let dropsView: DropsView;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
 
@@ -138,6 +140,7 @@ class Game {
             ownDeath = undefined;
             ui?.clearDeath();
             combat?.clear();
+            dropsView?.clear();
             for (const e of explosions) e.destroy();
             explosions.clear();
             let helloAt = 0;
@@ -185,6 +188,12 @@ class Game {
                 } else if (type === MsgType.Effect) {
                     const effect = decodeEffect(data);
                     if (effect) session.onEffect(effect);
+                } else if (type === MsgType.Drops) {
+                    const drops = decodeDrops(data);
+                    if (drops) session.onDrops(drops);
+                } else if (type === MsgType.DropTaken) {
+                    const taken = decodeDropTaken(data);
+                    if (taken) session.onDropTaken(taken);
                 }
             };
             c.onClose = () => reconnect();
@@ -276,8 +285,13 @@ class Game {
                     // Rocks at the predicted tick: the same moment the local ship is drawn at.
                     const tick = session.clock.currentTick();
                     asteroids?.update(tick, camera);
-                    if (live && session.latest) combat.draw(pose, session.latest.lock, session.threats, session.interp, session.field, tick, now);
-                    else combat.clear();
+                    if (live && session.latest) {
+                        combat.draw(pose, session.latest.lock, session.threats, session.interp, session.field, tick, now);
+                        dropsView.draw(session, pose, session.welcome!.you, session.interp, tick, session.clock.interpTick(now), now);
+                    } else {
+                        combat.clear();
+                        dropsView.clear();
+                    }
                 }
             } catch (err) {
                 // One bad frame must not stop the game.
@@ -347,6 +361,7 @@ class Game {
             ui = new UIOverlay(CANVAS_WIDTH, username);
             ui.insertInto(gui);
             combat = new CombatView(camera, gui, CANVAS_WIDTH);
+            dropsView = new DropsView(camera);
             ui.setScore('-');
             ui.setLeaderText('');
 
@@ -393,6 +408,12 @@ class Game {
                 leader: () => session.leaderNow(),
                 hud: () => ui.texts(),
                 explosions: () => explosions.size,
+                /** What we own (as predicted), and the drops about and what drawing them did this frame. */
+                loadout: () => {
+                    const { lasers, thrusters, missile, bubble, score } = session.predictor.state;
+                    return { lasers, thrusters, missile, bubble, score };
+                },
+                drops: () => ({ known: [...session.drops.values()], shown: dropsView.shown }),
                 /** Our lock and who is locking us, as the server last said and as drawn this frame. */
                 lock: () => ({
                     server: session.latest?.lock,
