@@ -43,7 +43,8 @@ export const MISSILE_BLEND_TICKS = 30;
  */
 export const MISSILE_CONTEST_RANGE = 150;
 // Known limit (#90's attack): a ship outside this range in every snapshot heard in time may still cross 40-90 ahead and take it;
-// our wrong death is undone within the lead (5 ticks at 200 ms, 8 at 300; missilecross.test.ts), and 0 in ~7,500 bot-fight missiles.
+// our wrong death is undone within the lead (up to 7 ticks seen at 200 ms, 10 at 300; missilecross.test.ts), and it happened
+// 2 in ~20,000 fired, or about 1 in 3,000 missile deaths, both at 200 ms or more.
 // A range wider by the lead draws 4-7 in 100 hits late at 200 ms; reach by each ship's velocity and thrust costs least (#90's table).
 export const MISSILE_BLEND_FAR = 400;
 export const MISSILE_BLEND_NEAR = 60;
