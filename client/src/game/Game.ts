@@ -25,6 +25,7 @@ import { MissileView } from './combat/MissileView';
 import { Hud } from './hud/Hud';
 import { addNote } from './hud/HudState';
 import { HudFeed } from './HudFeed';
+import { readSafeArea } from './safeArea';
 import { checkProtocol } from '../net/protocol';
 import { makeHowto, type Howto } from '../howto/Howto';
 import { Backoff } from '../net/Backoff';
@@ -34,8 +35,8 @@ import type { Pose } from '../predict/Predictor';
 import type { Track } from '../interp/Interpolator';
 
 const IS_MOBILE: boolean = isMobile();
-/** The canvas fills this much of the window, and follows it when it resizes. */
-const canvasSize = () => ({ width: Math.round(0.95 * window.innerWidth), height: Math.round(0.95 * window.innerHeight) });
+/** The canvas fills the whole window, and follows it when it resizes. */
+const canvasSize = () => ({ width: window.innerWidth, height: window.innerHeight });
 const { width: CANVAS_WIDTH, height: CANVAS_HEIGHT } = canvasSize();
 const QUERY = new URLSearchParams(location.search);
 const LAG = lagFromQuery(location.search);
@@ -398,6 +399,7 @@ class Game {
 
         /** The window changed size: the canvas, both cameras, the touch buttons and the HUD follow. */
         function resize(): void {
+            readSafeArea();
             const { width, height } = canvasSize();
             app.renderer.resize(width, height);
             camera.resize(width, height, GAME_SIZE, GAME_SIZE);
@@ -415,6 +417,7 @@ class Game {
             missileView = new MissileView(camera);
             bolts.onLanded = (shot, absorbed, past) => feed.onLanded(shot, absorbed, performance.now(), past);
 
+            readSafeArea();
             if (IS_MOBILE) {
                 mobile = new MobileControls(CANVAS_WIDTH, CANVAS_HEIGHT);
                 mobile.insertInto(gui);
