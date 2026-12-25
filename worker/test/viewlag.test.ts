@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     ANGLE_UNITS, ASTEROID_SEED, LOCK_GRACE_TICKS, LOCK_RANGE, LockKind, SNAPSHOT_EVERY, VIEW_LAG_MAX,
-    createShip, killShip, makeField, makeNearIndex, type ShipState,
+    asteroidAt, createShip, isSpecial, killShip, makeField, makeNearIndex, type Point, type ShipState,
 } from '@stroids/shared';
 import { Combat } from '../src/Combat';
 import { History, MAX_TICK_MOVE, VIEW_LAG_STEP } from '../src/History';
@@ -21,8 +21,9 @@ const at = (p: P, x: number, y: number) => { p.ship.x = x; p.ship.y = y; };
  * A Combat run tick by tick as the World does: `record` every tick, `update` on snapshot ticks.
  * `each(t)` moves ships before tick t is recorded.
  */
-function world(players: P[]) {
-    const combat = new Combat<P>(makeNearIndex(makeField(ASTEROID_SEED, 0)));
+function world(players: P[], rocks = 0) {
+    const field = makeField(ASTEROID_SEED, rocks);
+    const combat = new Combat<P>(makeNearIndex(field));
     const grid = new ShipGrid<P>();
     let t = 0;
     const one = (each?: (t: number) => void) => {
@@ -35,7 +36,7 @@ function world(players: P[]) {
         }
     };
     return {
-        combat,
+        combat, field,
         get t() { return t; },
         runTo(until: number, each?: (t: number) => void) { while (t < until) one(each); },
         /** A stall: the World skips to `tick` (no tick in between is stepped or recorded). */
@@ -106,6 +107,48 @@ describe('Combat: targets where the shooter saw them (#88)', () => {
         const back = (xs: number[], from: number) => xs.find((t) => t > from) ?? -1;
         expect(back(none.seen, firstOut)).toBeGreaterThan(firstOut);
         expect(back(lagged.seen, firstOut + 10)).toBe(back(none.seen, firstOut) + 10);
+    });
+
+    it('tests a rock where it is now, whatever the lag: the screen draws rocks at its predicted tick, not in the past', () => {
+        // Rocks are a function of the tick, and the client draws them at its predicted tick, the server's
+        // "now" (only other ships are drawn in the past). So a rock in the arc now locks at any lag, and one
+        // that is in the arc only where it was VIEW_LAG_MAX ticks ago never does. Bots (lag 0) are the same.
+        const back = VIEW_LAG_MAX;
+        const run = (lag: number, inNow: boolean) => {
+            const a = ship(1, 0, 0, 0, lag);
+            const w = world([a], 500);
+            const p: Point = { x: 0, y: 0 }, q: Point = { x: 0, y: 0 };
+            let rock = -1;
+            for (let i = 0; i < w.field.count && rock < 0; i++) {
+                asteroidAt(w.field, i, 100, p);
+                asteroidAt(w.field, i, 100 - back, q);
+                if (isSpecial(i) && p.x > 2000 && p.x < 8000 && p.y > 2000 && p.y < 8000 && Math.hypot(p.x - q.x, p.y - q.y) > 10) rock = i;
+            }
+            expect(rock).toBeGreaterThanOrEqual(0);
+            // Each tick: a sits 100 from the rock, square to its flight, its nose 25 degrees off the rock
+            // now and so (the rock having flown at least 10 since) over 30 off where it was `back` ago; or the other way about.
+            const place = (t: number) => {
+                asteroidAt(w.field, rock, t, p);
+                asteroidAt(w.field, rock, t - back, q);
+                const vx = p.x - q.x, vy = p.y - q.y, v = Math.hypot(vx, vy);
+                const nx = -vy / v, ny = vx / v;
+                a.ship.x = Math.fround(p.x + 100 * nx);
+                a.ship.y = Math.fround(p.y + 100 * ny);
+                const toNow = Math.atan2(p.y - a.ship.y, p.x - a.ship.x), toThen = Math.atan2(q.y - a.ship.y, q.x - a.ship.x);
+                // Turn 25 degrees from one of them, away from the other.
+                const from = inNow ? toNow : toThen, other = inNow ? toThen : toNow;
+                const side = Math.sin(other - from) > 0 ? -1 : 1;
+                a.ship.angle = (Math.round(((from + side * (25 * Math.PI) / 180) * ANGLE_UNITS) / (2 * Math.PI)) % ANGLE_UNITS + ANGLE_UNITS) % ANGLE_UNITS;
+            };
+            w.runTo(100, place);
+            return { lock: w.combat.lockOf(a), lag: w.combat.history.lagOf(a), rock };
+        };
+        for (const lag of [0, VIEW_LAG_MAX]) {
+            const now = run(lag, true);
+            expect(now.lag).toBe(lag);
+            expect(now.lock).toMatchObject({ kind: LockKind.Rock, id: now.rock });
+            expect(run(lag, false).lock.kind).toBe(LockKind.None);
+        }
     });
 
     it('a client that reports 255, or a value that jumps about, gets no more than VIEW_LAG_MAX', () => {

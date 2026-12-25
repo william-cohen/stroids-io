@@ -96,8 +96,10 @@ export interface HudLock {
     progress: number;
     locked: boolean;
     /**
-     * The target is in the cone now. A lock outlives a short trip out of the cone (its grace), but
-     * the laser only fires at a target inside it, so FIRE shows only while this holds.
+     * The target is in the cone, as the server tests it for a bolt fired now (#88: our ship as it is,
+     * a ship target where this screen draws it, on the snapshot tick). A lock outlives a short trip
+     * out of the cone (its grace), but the laser only fires at a target inside it, so FIRE shows
+     * only while this holds.
      */
     inCone: boolean;
     /**
