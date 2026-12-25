@@ -1,6 +1,6 @@
 import {
     ANGLE_UNITS, GAME_SIZE, INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, SHIP_RADIUS, SPAWN_CLEAR, TICK_RATE, TURN_PER_TICK, THRUST, DRAG,
-    VIEW_RADIUS, angleDelta, asteroidsNear, mix32, mulberry32, wrapAngle,
+    VIEW_RADIUS, angleDelta, asteroidAt, asteroidsNear, insideWalls, isSpecial, mix32, mulberry32, rockTaken, wrapAngle,
     type InputBits, type NearIndex, type ShipState,
 } from '@stroids/shared';
 
@@ -51,8 +51,10 @@ export interface BotHost<H extends BotShip> {
      */
     lockedBy?(bot: H): BotShip | undefined;
     /** Whether the bot holds a complete lock on a ship and its laser is ready at tick `t` (#76). */
-    canFire?(bot: H, t: number): boolean;
-    /** Whether the bot has the launcher, a complete lock on a ship and its missile ready at tick `t` (#79). */
+    canFire?(bot: H, t: number, rocks?: boolean): boolean;
+    /** The drops lying about (#77): where, and the ticks they open and expire. A bot steers for one it sees. */
+    drops?(): ReadonlyArray<{ readonly x: number; readonly y: number; readonly expiryTick: number }>;
+    /** Whether the bot has the launcher, a complete lock on a ship seen in its cone and its missile ready at tick `t` (#79). */
     canFireMissile?(bot: H, t: number): boolean;
     /** The nearest missile chasing the bot, if any (#79): it runs from it. */
     missileChasing?(bot: H): { id: number; born: number; x: number; y: number } | undefined;
@@ -123,10 +125,24 @@ export interface Temper {
     cruise: number;
     /** How many extra ticks it holds a turn past the mark, at most (overshoot). */
     overshoot: number;
+    /**
+     * Whether it goes after the special rocks (#77): it stalks one, locks it and shoots it for the
+     * drop. Every bot picks up a drop it sees; only a forager breaks rocks to make one. Rolled from
+     * the bot's own seed, not from its stream, so the rest of its temper is as it was.
+     */
+    forager: boolean;
 }
 
 /** Share of bots that hunt. */
 export const HUNTER_SHARE = 0.2;
+/** Share of the bots that don't hunt that forage instead. */
+export const FORAGER_SHARE = 0.3;
+/** A bot steers for a drop this near, a forager for a special rock this near, and a forager gives a rock up after this long. */
+const DROP_SIGHT = 1000;
+const ROCK_SIGHT = 1100;
+const FORAGE_TICKS = 20 * TICK_RATE;
+/** A forager coasts in from this far: the lock needs the rock within 600 and in the arc for 2 s. */
+const STAND_OFF = 480;
 
 export function rollTemper(rand: () => number): Temper {
     const hunter = rand() < HUNTER_SHARE;
@@ -140,6 +156,7 @@ export function rollTemper(rand: () => number): Temper {
         lapse: 0.008 + rand() * 0.04,
         cruise: 0.55 + rand() * 0.45,
         overshoot: 1 + Math.floor(rand() * 4),
+        forager: false,
     };
 }
 
@@ -178,6 +195,9 @@ interface Rec<H extends BotShip> {
     dead: boolean;
     /** Not watching the rocks until then. */
     distractedUntil: number;
+    /** The special rock a forager is stalking (-1: none) and when it gives it up. */
+    rock: number;
+    rockUntil: number;
     /** When it presses fire on the lock it has now (Infinity: no lock it can fire on). */
     fireAt: number;
     /** The same for its missile, if it has the launcher. */
@@ -197,13 +217,16 @@ export interface BotStats {
     dodges: number;
     fights: number;
     lockBreaks: number;
-    /** Thinks spent running from a missile, and how many of them made for a rock. */
+    /** Thinks that steered for a drop, and special rocks a forager picked to stalk (#77). */
+    drops: number;
+    stalks: number;
+    /** Thinks spent running from a missile, and how many of them made for a rock (#79). */
     flights: number;
     shelters: number;
 }
 
 export class Bots<H extends BotShip> {
-    readonly stats: BotStats = { spawns: 0, removed: 0, thinks: 0, lapses: 0, dodges: 0, fights: 0, lockBreaks: 0, flights: 0, shelters: 0 };
+    readonly stats: BotStats = { spawns: 0, removed: 0, thinks: 0, lapses: 0, dodges: 0, fights: 0, lockBreaks: 0, drops: 0, stalks: 0, flights: 0, shelters: 0 };
     private readonly recs: Rec<H>[] = [];
     private serial = 0;
     private readonly rand: () => number;
@@ -265,11 +288,12 @@ export class Bots<H extends BotShip> {
         let rec!: Rec<H>;
         const h = this.host.addBot(BOT_TAG + name, (t) => this.drive(rec, t), at);
         const temper = rollTemper(rand);
+        temper.forager = !temper.hunter && (mix32(this.seeds, serial + 0xf06a) >>> 0) / 4294967296 < FORAGER_SHARE;
         rec = {
             h, name, rand, temper, mode: 'wander', target: undefined, until: 0, calmUntil: this.host.tick + 60 + Math.floor(rand() * 150),
             wx: at.x, wy: at.y, waypointUntil: 0, aim: h.ship.angle, thrust: false, cone: 600,
             nextThink: this.host.tick + Math.floor(rand() * temper.react), coastUntil: 0, side: rand() < 0.5 ? 1 : -1,
-            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity, missileAt: Infinity, missileSeen: undefined,
+            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity, missileAt: Infinity, missileSeen: undefined, rock: -1, rockUntil: 0,
             last: { t: 0, worst: 0, soonest: Infinity, lapsed: false, mode: 'wander' },
         };
         h.ship.angle = wrapAngle(Math.floor(rand() * ANGLE_UNITS));
@@ -404,7 +428,7 @@ export class Bots<H extends BotShip> {
             if (rec.missileAt === Infinity) rec.missileAt = t + this.fireWait(rec);
             if (t >= rec.missileAt) bits |= INPUT_FIRE_MISSILE;
         }
-        if (!this.host.canFire?.(rec.h, t)) {
+        if (!this.host.canFire?.(rec.h, t, rec.temper.forager)) {
             rec.fireAt = Infinity;
             return bits;
         }
@@ -424,6 +448,7 @@ export class Bots<H extends BotShip> {
         rec.target = undefined;
         rec.calmUntil = t + 60 + Math.floor(rec.rand() * 120);
         rec.waypointUntil = 0;
+        rec.rock = -1;
         rec.turning = 0;
         rec.nextThink = t;
     }
@@ -693,6 +718,8 @@ export class Bots<H extends BotShip> {
     /** Head for a point near some person, or somewhere near where it is; dawdle on the way. */
     private wander(rec: Rec<H>, t: number): { aim: number; thrust: boolean } {
         const s = rec.h.ship;
+        const found = this.forage(rec, t);
+        if (found) return found;
         const dx = rec.wx - s.x;
         const dy = rec.wy - s.y;
         if (t >= rec.waypointUntil || dx * dx + dy * dy < sq(350)) this.pickWaypoint(rec, t);
@@ -702,6 +729,69 @@ export class Bots<H extends BotShip> {
         // Hold to its own cruising speed, but always thrust to get going.
         return { aim: vecAngle(ax, ay), thrust: speed < rec.temper.cruise * TOP_SPEED };
     }
+
+    /**
+     * A drop in sight is worth a detour to every bot; a special rock, to a forager. Returns where to
+     * point and whether to thrust, or undefined to wander as usual.
+     */
+    private forage(rec: Rec<H>, t: number): { aim: number; thrust: boolean } | undefined {
+        const s = rec.h.ship;
+        const drops = this.host.drops?.();
+        if (drops && drops.length > 0) {
+            let best = -1;
+            let bd = sq(DROP_SIGHT);
+            for (let i = 0; i < drops.length; i++) {
+                const d = drops[i];
+                if (d.expiryTick <= t + 30) continue; // it would be gone before we arrive
+                const d2 = dist2(d.x - s.x, d.y - s.y);
+                if (d2 < bd) { bd = d2; best = i; }
+            }
+            if (best >= 0) {
+                this.stats.drops++;
+                return { aim: vecAngle(drops[best].x - s.x, drops[best].y - s.y), thrust: true };
+            }
+        }
+        if (!rec.temper.forager) return undefined;
+        const field = this.host.index.field;
+        if (rec.rock >= 0 && (t >= rec.rockUntil || !this.worthShooting(rec.rock, t, s))) rec.rock = -1;
+        if (rec.rock < 0) {
+            this.bestRock = -1;
+            this.bestRockD = sq(ROCK_SIGHT);
+            this.sx = s.x;
+            this.sy = s.y;
+            asteroidsNear(this.host.index, t, s.x, s.y, ROCK_SIGHT, this.visitSpecial);
+            if (this.bestRock < 0) return undefined;
+            rec.rock = this.bestRock;
+            rec.rockUntil = t + FORAGE_TICKS;
+            this.stats.stalks++;
+        }
+        asteroidAt(field, rec.rock, t, this.at);
+        const dx = this.at.x - s.x;
+        const dy = this.at.y - s.y;
+        // Close in to lock range and coast there, nose on the rock.
+        return { aim: vecAngle(dx, dy), thrust: dist2(dx, dy) > sq(STAND_OFF) };
+    }
+
+    /** Whether rock `i` is still there to shoot at `t` and a ship can reach it: inside the walls with room to fly. */
+    private worthShooting(i: number, t: number, s: ShipState): boolean {
+        if (rockTaken(this.host.index.field, i, t)) return false;
+        asteroidAt(this.host.index.field, i, t, this.at);
+        return this.at.x > WALL / 2 && this.at.x < GAME_SIZE - WALL / 2 && this.at.y > WALL / 2 && this.at.y < GAME_SIZE - WALL / 2
+            && dist2(this.at.x - s.x, this.at.y - s.y) < sq(ROCK_SIGHT * 1.5);
+    }
+
+    private bestRock = -1;
+    private bestRockD = 0;
+    private readonly at = { x: 0, y: 0 };
+
+    private readonly visitSpecial = (i: number, x: number, y: number): void => {
+        if (!isSpecial(i) || !insideWalls(x, y) || x < WALL / 2 || x > GAME_SIZE - WALL / 2 || y < WALL / 2 || y > GAME_SIZE - WALL / 2) return;
+        const d = dist2(x - this.sx, y - this.sy);
+        if (d < this.bestRockD || (d === this.bestRockD && i < this.bestRock)) {
+            this.bestRockD = d;
+            this.bestRock = i;
+        }
+    };
 
     private pickWaypoint(rec: Rec<H>, t: number): void {
         const s = rec.h.ship;

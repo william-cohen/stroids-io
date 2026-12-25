@@ -49,7 +49,7 @@ import { cpus, loadavg } from 'node:os';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType, TICK_MS, TICK_RATE, angleDelta,
-    decodeDied, decodeEnter, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeEnter, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     SNAPSHOT_EVERY, VIEW_RADIUS, VIEW_LEAVE_MARGIN, GAME_SIZE, snapshotBytes,
     type InputBits, type Welcome,
 } from '@stroids/shared';
@@ -179,9 +179,9 @@ class Bot {
     /** A fresh session (a reconnect starts over, as the real client does) and a fresh socket. */
     connect(): void {
         if (this.stopped) return;
-        this.session = new Session((seq, tick, bits) => {
+        this.session = new Session((seq, tick, bits, viewLag) => {
             // 30hz mode sends its own input every tick (below); the session's on-change sends are dropped.
-            if (inputMode === 'on-change') this.send(encodeInput(seq, tick, bits));
+            if (inputMode === 'on-change') this.send(encodeInput(seq, tick, bits, viewLag));
         });
         this.seq = 0;
         this.lastSentTick = -1;
@@ -307,9 +307,9 @@ class Bot {
         } else if (type === MsgType.Died) {
             const m = decodeDied(data);
             if (m) s.onDied(m);
-        } else if (type === MsgType.Leader) {
-            const m = decodeLeader(data);
-            if (m) s.onLeader(m);
+        } else if (type === MsgType.Top) {
+            const m = decodeTop(data);
+            if (m) s.onTop(m);
         }
     }
 

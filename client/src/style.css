@@ -1,7 +1,8 @@
-/* The HUD font: VT323, SIL OFL 1.1 (the license is next to the file). Latin subset. */
+/* The HUD font: Share Tech Mono 400, SIL OFL 1.1 (the license is next to the file). Latin subset,
+   from @fontsource/share-tech-mono@5.3.1. */
 @font-face {
-  font-family: "VT323";
-  src: url("/assets/fonts/vt323/vt323.woff2") format("woff2");
+  font-family: "Share Tech Mono";
+  src: url("/assets/fonts/share-tech-mono/share-tech-mono.woff2") format("woff2");
   font-display: block;
 }
 

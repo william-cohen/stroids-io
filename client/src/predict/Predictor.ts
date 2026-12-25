@@ -46,6 +46,9 @@ export interface Pose {
     x: number; y: number; angle: number; thrusting: boolean; alive: boolean; shielded: boolean;
     /** Shielded and the first thrust has come (so the shield is running out): blink faster. */
     lingering?: boolean;
+    /** Owns the shield bubble, and the tick it is back up on (#78). */
+    bubble?: boolean;
+    bubbleReadyTick?: number;
 }
 
 /**
@@ -594,6 +597,8 @@ export class Predictor {
         // The first thrust starts the linger on the next tick; show that at once.
         out.shielded = s.shielded;
         out.lingering = s.shielded && (s.shieldLinger > 0 || (liveBits & INPUT_THRUST) !== 0);
+        out.bubble = s.bubble;
+        out.bubbleReadyTick = s.bubbleReadyTick;
         if (!s.alive) {
             out.x = s.x;
             out.y = s.y;

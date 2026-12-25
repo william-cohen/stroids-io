@@ -3,7 +3,7 @@ import {
     MAX_CLIENT_MESSAGE_BYTES, MAX_NAME_BYTES, MsgType, NO_INPUT_LEAD, createShip,
     decodeEnter, decodeHello, decodeInput, decodeLeave, decodeSnapshot, decodeWelcome,
     encodeEnter, encodeHello, encodeInput, encodeLeave, encodeSnapshot, encodeWelcome, messageType, stepShip,
-    decodeDied, decodeLeader, encodeDied, encodeLeader, killShip,
+    decodeDied, decodeTop, encodeDied, encodeTop, killShip,
     LockKind, NO_LOCK, PROTOCOL_VERSION, Threat, WELCOME_BYTES, welcomeProtocol,
     DeathCause, EffectKind, INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_THRUST, KILL_POINTS, ShotResult,
     decodeEffect, decodeRockBroken, decodeShot, encodeEffect, encodeRockBroken, encodeShot,
@@ -19,7 +19,10 @@ const ship = () => {
 describe('wire codec', () => {
     it('round-trips every message', () => {
         expect(decodeHello(encodeHello('Ada 🚀'))).toEqual({ name: 'Ada 🚀' });
-        expect(decodeInput(encodeInput(4_000_000_000, 123456, 5))).toEqual({ seq: 4_000_000_000, tick: 123456, bits: 5 });
+        expect(decodeInput(encodeInput(4_000_000_000, 123456, 5))).toEqual({ seq: 4_000_000_000, tick: 123456, bits: 5, viewLag: 0 });
+        expect(decodeInput(encodeInput(1, 2, 0, 7.4))?.viewLag).toBe(7);
+        // Any u8 goes on the wire (the server clamps); out of range or NaN is clamped to a u8 here.
+        expect([255, 300, -3, NaN].map((l) => decodeInput(encodeInput(1, 2, 0, l))?.viewLag)).toEqual([255, 255, 0, 0]);
         const w = { you: 65535, tick: 99, epochMs: 1766448000000.5, seed: 0xdeadbeef };
         expect(decodeWelcome(encodeWelcome(w))).toEqual(w);
         const dead = ship();
@@ -32,7 +35,7 @@ describe('wire codec', () => {
         scored.shielded = true;
         scored.shieldLinger = 17;
         Object.assign(scored, { lasers: 3, thrusters: 2, missile: true, bubble: true, bubbleReadyTick: 4_000_000_004 });
-        const snap = { tick: 7, ackSeq: 6, inputLead: -3, leaderId: 65535, leaderScore: 4_000_000_001, lock: { kind: LockKind.Rock, id: 498, since: 4_000_000_002 }, laserReady: 4_000_000_003, missileReady: 4_000_000_005, you: scored };
+        const snap = { tick: 7, ackSeq: 6, inputLead: -3, top: [{ id: 65535, score: 4_000_000_001 }, { id: 2, score: 4_000_000_000 }, { id: 3, score: 1 }], yourRank: 65535, lock: { kind: LockKind.Rock, id: 498, since: 4_000_000_002 }, laserReady: 4_000_000_003, missileReady: 4_000_000_005, you: scored };
         const others = [{ id: 2, threat: Threat.None, ship: ship() }, { id: 3, threat: Threat.Locking, ship: createShip(0, 0) }, { id: 4, threat: Threat.Locked, ship: dead }];
         const missiles = [
             { id: 65535, shooter: 2, target: 3, x: Math.fround(1234.5678), y: Math.fround(-0.25), angle: 4095, born: 7 - MISSILE_LIFE_TICKS },
@@ -42,17 +45,17 @@ describe('wire codec', () => {
     });
 
     it('has the documented sizes', () => {
-        expect(encodeInput(1, 1, 1).byteLength).toBe(10);
+        expect(encodeInput(1, 1, 1).byteLength).toBe(11);
         expect(encodeWelcome({ you: 1, tick: 1, epochMs: 1, seed: 1 }).byteLength).toBe(20);
-        // The header is 46 bytes before the lock and the laser, plus 7 for the lock, 4 for laserReady, 4 for
-        // missileReady and 5 for the loadout in the ship; each other ship 33, plus 3 for its id and threat;
-        // then 2 for the missile count and 17 a missile.
-        const header = { tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, laserReady: 0, you: ship() };
-        expect(encodeSnapshot(header, []).byteLength).toBe(68);
-        expect(encodeSnapshot(header, [{ id: 1, ship: ship() }]).byteLength).toBe(104);
+        // The header is 10 bytes, then the top 3 and your rank (3 x 6 + 2), the lock (7), laserReady (4),
+        // missileReady (4) and your ship (33), then the count (2); each other ship 33, plus 3 for its id and
+        // threat; then 2 for the missile count and 17 a missile.
+        const header = { tick: 1, ackSeq: 1, inputLead: 1, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship() };
+        expect(encodeSnapshot(header, []).byteLength).toBe(82);
+        expect(encodeSnapshot(header, [{ id: 1, ship: ship() }]).byteLength).toBe(118);
         const m = { id: 1, shooter: 2, target: 3, x: 0, y: 0, angle: 0, born: 1 };
-        expect(encodeSnapshot(header, [{ id: 1, ship: ship() }], undefined, [m, m]).byteLength).toBe(104 + 2 * 17);
-        expect(snapshotBytes(1, 2)).toBe(104 + 2 * 17);
+        expect(encodeSnapshot(header, [{ id: 1, ship: ship() }], undefined, [m, m]).byteLength).toBe(118 + 2 * 17);
+        expect(snapshotBytes(1, 2)).toBe(118 + 2 * 17);
         expect(encodeMissileGone({ id: 1, shooter: 2, tick: 1, x: 0, y: 0, why: MissileEnd.Rock, struck: 3 }).byteLength).toBe(20);
     });
 
@@ -83,14 +86,14 @@ describe('wire codec', () => {
     });
 
     it('never encodes a real lead as NO_INPUT_LEAD', () => {
-        const lead = (inputLead: number) => decodeSnapshot(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead, leaderId: 0, leaderScore: 0, lock: NO_LOCK, laserReady: 0, you: ship() }, []))!.inputLead;
+        const lead = (inputLead: number) => decodeSnapshot(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship() }, []))!.inputLead;
         expect([lead(126), lead(127 + 1), lead(1000), lead(-1000)]).toEqual([126, 126, 126, -128]);
         expect(lead(NO_INPUT_LEAD)).toBe(NO_INPUT_LEAD);
     });
 
     it('reuses a buffer passed in', () => {
         const into = new ArrayBuffer(1000);
-        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, laserReady: 0, you: ship() }, [], into).buffer).toBe(into);
+        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship() }, [], into).buffer).toBe(into);
     });
 
     it('rejects malformed frames with null, never throwing', () => {
@@ -112,36 +115,36 @@ describe('wire codec', () => {
             }
         }
         // A snapshot whose count claims more ships than it carries, and one with a NaN.
-        const snap = new Uint8Array(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, laserReady: 0, you: ship() }, []));
+        const snap = new Uint8Array(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship() }, []));
         const lying = snap.slice();
-        lying[64] = 5;
+        lying[78] = 5;
         expect(decodeSnapshot(lying)).toBeNull();
         const lyingMissiles = snap.slice();
-        lyingMissiles[66] = 1;
+        lyingMissiles[80] = 1;
         expect(decodeSnapshot(lyingMissiles)).toBeNull();
         const nan = snap.slice();
-        new DataView(nan.buffer).setFloat32(31, NaN, true);
+        new DataView(nan.buffer).setFloat32(45, NaN, true);
         expect(decodeSnapshot(nan)).toBeNull();
         const flags = snap.slice();
-        flags[31 + 18] = 64; // an unknown flag bit
+        flags[45 + 18] = 64; // an unknown flag bit
         expect(decodeSnapshot(flags)).toBeNull();
         const gear = (g: number) => {
             const b = snap.slice();
-            b[31 + 28] = g;
+            b[45 + 28] = g;
             return decodeSnapshot(b);
         };
         // No laser, no laser with a thruster, a fifth bit: rejected. Three of each is the most there is.
         for (const g of [0, 4, 16 + 1]) expect(gear(g), `gear ${g}`).toBeNull();
         expect(gear(3 | (3 << 2))!.you).toMatchObject({ lasers: 3, thrusters: 3 });
         const kind = snap.slice();
-        kind[16] = 3; // no such lock kind
+        kind[30] = 3; // no such lock kind
         expect(decodeSnapshot(kind)).toBeNull();
-        const threat = new Uint8Array(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, laserReady: 0, you: ship() }, [{ id: 1, ship: ship() }]));
+        const threat = new Uint8Array(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship() }, [{ id: 1, ship: ship() }]));
         expect(decodeSnapshot(threat)).not.toBeNull();
-        threat[66 + 2] = 3; // no such threat
+        threat[80 + 2] = 3; // no such threat
         expect(decodeSnapshot(threat)).toBeNull();
         const linger = snap.slice();
-        linger[31 + 27] = 31; // more linger than the rule ever gives
+        linger[45 + 27] = 31; // more linger than the rule ever gives
         expect(decodeSnapshot(linger)).toBeNull();
         expect(messageType(new Uint8Array([]))).toBeNull();
     });
@@ -167,7 +170,7 @@ describe('wire codec', () => {
         expect(decodeEnter(encodeLeave(1))).toBeNull();
     });
 
-    it('round-trips Died and Leader, and rejects malformed ones', () => {
+    it('round-trips Died, and rejects malformed ones', () => {
         const d = { id: 7, tick: 4_000_000_000, x: Math.fround(1234.5), y: Math.fround(0.1), killer: 65535, cause: DeathCause.Bolt };
         expect(decodeDied(encodeDied(d))).toEqual(d);
         // A rock's: killer and cause may be left out.
@@ -181,11 +184,81 @@ describe('wire codec', () => {
         const nan = died.slice();
         new DataView(nan.buffer).setFloat32(7, NaN, true);
         expect(decodeDied(nan)).toBeNull();
-        expect(decodeLeader(encodeLeader(3, 'Ada'))).toEqual({ id: 3, name: 'Ada' });
-        expect(decodeLeader(encodeLeader(0, ''))).toEqual({ id: 0, name: '' });
-        expect(decodeLeader(encodeEnter(3, 'Ada'))).toBeNull();
-        expect(decodeEnter(encodeLeader(3, 'Ada'))).toBeNull();
         expect(decodeDied(encodeLeave(1))).toBeNull();
+    });
+
+    it('round-trips Top with 0, 1 and 3 entries, long and multi-byte names included', () => {
+        const long = '🚀'.repeat(16); // 64 bytes: the most a name can be
+        expect(long.length).toBeGreaterThan(0);
+        expect(new TextEncoder().encode(long).length).toBe(MAX_NAME_BYTES);
+        for (const entries of [
+            [],
+            [{ id: 1, name: 'Ada' }],
+            [{ id: 65535, name: long }, { id: 2, name: 'Zoë 日本語' }, { id: 3, name: '' }],
+        ]) {
+            expect(decodeTop(encodeTop(entries))).toEqual({ entries });
+        }
+        // 0 entries is 2 bytes; each entry is 3 plus its name's bytes.
+        expect(encodeTop([]).byteLength).toBe(2);
+        expect(encodeTop([{ id: 1, name: 'Ada' }, { id: 2, name: 'Bo' }]).byteLength).toBe(2 + 3 + 3 + 3 + 2);
+        expect(messageType(encodeTop([]))).toBe(MsgType.Top);
+        expect(MsgType.Top).toBe(8);
+    });
+
+    it('rejects a Top that is malformed', () => {
+        const good = new Uint8Array(encodeTop([{ id: 1, name: 'Ada' }, { id: 2, name: 'Bo' }]));
+        expect(decodeTop(good)).not.toBeNull();
+        expect(decodeTop(good.slice(0, 0))).toBeNull();
+        expect(decodeTop(good.slice(0, 1))).toBeNull();
+        // Cut anywhere short, or padded: wrong length.
+        for (let n = 2; n < good.length; n++) expect(decodeTop(good.slice(0, n))).toBeNull();
+        expect(decodeTop(new Uint8Array([...good, 0]))).toBeNull();
+        // More than 3 entries.
+        const four = good.slice();
+        four[1] = 4;
+        expect(decodeTop(four)).toBeNull();
+        expect(decodeTop(new Uint8Array([MsgType.Top, 4, ...new Array(4 * 3).fill(0)]))).toBeNull();
+        // Says 3 entries but holds 2.
+        const three = good.slice();
+        three[1] = 3;
+        expect(decodeTop(three)).toBeNull();
+        // A name longer than the cap, even if the bytes are there.
+        const longName = new Uint8Array([MsgType.Top, 1, 1, 0, MAX_NAME_BYTES + 1, ...new Array(MAX_NAME_BYTES + 1).fill(97)]);
+        expect(decodeTop(longName)).toBeNull();
+        // Bad UTF-8 in a name.
+        expect(decodeTop(new Uint8Array([MsgType.Top, 1, 1, 0, 1, 0xff]))).toBeNull();
+        expect(decodeTop(new Uint8Array([MsgType.Top, 1, 1, 0, 2, 0xc3, 0x28]))).toBeNull();
+        // Another message's frame.
+        expect(decodeTop(encodeEnter(3, 'Ada'))).toBeNull();
+        expect(decodeEnter(encodeTop([{ id: 3, name: 'Ada' }]))).toBeNull();
+        expect(decodeTop(encodeLeave(1))).toBeNull();
+    });
+
+    it('round-trips the snapshot\'s top rows and yourRank, leaving empty rows out', () => {
+        const base = { tick: 1, ackSeq: 1, inputLead: 1, lock: NO_LOCK, laserReady: 0, you: ship() };
+        const cases: Array<{ top: { id: number; score: number }[]; yourRank: number }> = [
+            { top: [], yourRank: 0 },
+            { top: [{ id: 9, score: 40 }], yourRank: 1 },
+            { top: [{ id: 9, score: 40 }, { id: 4, score: 40 }], yourRank: 2 },
+            { top: [{ id: 9, score: 40 }, { id: 4, score: 30 }, { id: 65535, score: 4_294_967_295 }], yourRank: 17 },
+            { top: [{ id: 1, score: 1 }, { id: 2, score: 1 }, { id: 3, score: 1 }], yourRank: 65535 },
+        ];
+        for (const c of cases) {
+            const got = decodeSnapshot(encodeSnapshot({ ...base, ...c }, [{ id: 5, ship: ship() }]))!;
+            expect(got.top).toEqual(c.top);
+            expect(got.yourRank).toBe(c.yourRank);
+            expect(got.others).toHaveLength(1);
+            expect(got.lock).toEqual(NO_LOCK);
+        }
+        // The rows sit at [10..28) and the rank at [28]: three rows, id then score, little-endian.
+        const raw = new DataView(encodeSnapshot({ ...base, top: [{ id: 0x0102, score: 0x0a0b0c0d }], yourRank: 7 }, []).slice().buffer);
+        expect(raw.getUint16(10, true)).toBe(0x0102);
+        expect(raw.getUint32(12, true)).toBe(0x0a0b0c0d);
+        expect(raw.getUint16(16, true)).toBe(0);
+        expect(raw.getUint16(28, true)).toBe(7);
+        // A snapshot of the wrong length is still null.
+        const snap = encodeSnapshot({ ...base, top: [], yourRank: 0 }, []);
+        expect(decodeSnapshot(snap.slice(0, snap.length - 1))).toBeNull();
     });
 
     it('round-trips Shot, RockBroken and Effect, and rejects malformed ones', () => {
@@ -235,15 +308,15 @@ describe('wire codec', () => {
     });
 
     it('rejects a missile older than its life, or with a bad angle', () => {
-        const header = { tick: 1000, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, laserReady: 0, you: ship() };
+        const header = { tick: 1000, ackSeq: 1, inputLead: 1, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: ship() };
         const m = { id: 1, shooter: 2, target: 3, x: 0, y: 0, angle: 0, born: 1000 - MISSILE_LIFE_TICKS };
         const ok = new Uint8Array(encodeSnapshot(header, [], undefined, [m]));
         expect(decodeSnapshot(ok)!.missiles).toEqual([m]);
         const old = ok.slice();
-        old[68 + 16] = MISSILE_LIFE_TICKS + 1;
+        old[82 + 16] = MISSILE_LIFE_TICKS + 1;
         expect(decodeSnapshot(old)).toBeNull();
         const angle = ok.slice();
-        new DataView(angle.buffer).setUint16(68 + 14, 4096, true);
+        new DataView(angle.buffer).setUint16(82 + 14, 4096, true);
         expect(decodeSnapshot(angle)).toBeNull();
     });
 

@@ -25,7 +25,7 @@ const LAUNCH = 130;
 const N = 260;
 
 const snap = (tick: number, you: ShipState, missiles: MissileState[]): Snapshot => ({
-    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, leaderId: 0, leaderScore: 0, lock: NO_LOCK, laserReady: 0, missileReady: 0,
+    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, missileReady: 0,
     you: copyShip(you, createShip(0, 0)), others: [], missiles: missiles.map((m) => copyMissile(m, { ...m })),
 });
 

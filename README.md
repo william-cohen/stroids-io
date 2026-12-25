@@ -134,25 +134,37 @@ workerd (a golden-hash test checks this).
   `stepPlayer` on their tick, so the client predicts them exactly. A broken rock is gone until
   it next crosses the world's seam, the same on every client, and a joiner is told the broken
   ones before its first snapshot.
+- **Drops** (#77). A special rock a laser breaks, or a ship a weapon kills, leaves one drop (a laser, thrusters,
+  points, a shield or a missile). The server rolls it when the shot is decided and tells everyone before the drop
+  *opens* (a rock's opens when it breaks, a kill's 15 ticks after the kill), so every client has it before its own
+  prediction reaches that tick. From then on, each tick, an open drop goes to the live ship within 60 units (the nearest,
+  then the lower id): positions are the server's ticks, which are the ticks every client stepped its ship at, so
+  who gets there first doesn't depend on lag. A claim is told to everyone (`DropTaken`) and lands on the claimer 15 ticks
+  later as an `Effect`, like a laser's hit, so thrusters (which change flight) stay predicted. You see yourself on a
+  drop about a round trip before you hear who got it: the price of that fairness, with no optimistic pickup.
 - **Bots** are ships with no socket, flown by the World itself (`worker/src/bots.ts`): each tick a bot's brain returns
   the same input bits a keyboard would, and they go through the same `stepPlayer` as anyone's. Clients draw them like
   any other ship, from the snapshot, under a `[bot] Name`; nothing about a bot is predicted, so nothing in the netcode
   changes. They exist only while a person is connected (the first Hello adds them, the last leave removes them, so an
   empty world still sleeps), 16 of them, one fewer for each person past the fourth. `BOTS=n` overrides the 16; tests and
   load runs use `BOTS=0`. They never count toward `MAX_PLAYERS`.
+- **Locks** are the server's (`worker/src/Combat.ts`): hold a ship or a special rock in your 60° arc within 600
+  for 2 s. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
+  and the server tests ship targets where your screen drew them, from a 16-tick history of positions, up to
+  0.5 s back. Your own ship and the rocks are tested at your predicted tick, as you see them.
 - **The Durable Object sleeps when empty.** The tick loop runs only while someone is connected.
 
 ## Protocol
 
 Binary WebSocket frames on same-origin `/ws`, defined (with byte layouts) in
 [`shared/src/wire/codec.ts`](shared/src/wire/codec.ts). The client sends `Hello{name}` and
-`Input{seq, tick, bits}`; the server sends `Welcome{protocol, you, tick, epochMs, seed}` and
+`Input{seq, tick, bits, viewLag}`; the server sends `Welcome{protocol, you, tick, epochMs, seed}` and
 `Snapshot{tick, ackSeq, inputLead, lock, laserReady, you, others}` (your lock, the tick your laser
 is ready, and for each other ship whether it is locking you). It also sends `Shot{shooter, aim,
 result, struck, fireTick, landTick}`, `RockBroken{index, tick}[]`, `Effect{tick, kind, value}`
 (a hit, points or an upgrade landing on your ship) and `Died{id, tick, x, y, killer, cause}`. Decoders reject anything malformed, and the server caps message size and rate
 per socket. `PROTOCOL_VERSION` goes up with every change to the wire: a tab left open across a
-deploy meets a new one in the Welcome and reloads (at most once a minute). In development Vite proxies `/ws` to `wrangler dev`.
+deploy meets a new one in the Welcome and reloads (once the page has been open a minute). In development Vite proxies `/ws` to `wrangler dev`.
 
 ## Status
 
@@ -179,5 +191,5 @@ nearby-only snapshots, name lookups, clock sync) but uses better algorithms.
 
 ### Fonts
 
-The HUD font is VT323 (SIL OFL 1.1), self-hosted from
-`client/public/assets/fonts/vt323/` with its `OFL.txt`.
+The HUD font is Share Tech Mono (SIL OFL 1.1), self-hosted from
+`client/public/assets/fonts/share-tech-mono/` with its `OFL.txt`.

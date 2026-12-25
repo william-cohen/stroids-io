@@ -216,8 +216,9 @@ describe('Combat: the lock', () => {
         const a = ship(1, 5000, 5000);
         const b = ship(2, 0, 0);
         const w = world([a, b]);
-        // Seen one snapshot in five: no single gap (8 ticks) is past the grace.
-        w.runTo(LOCK_TICKS * 2, (t) => placeOff(b, a, (t / SNAPSHOT_EVERY) % 5 === 1 ? 0 : 45, 300));
+        // Seen one snapshot in four: no single gap (6 ticks) is past the grace.
+        expect(3 * SNAPSHOT_EVERY).toBeLessThanOrEqual(LOCK_GRACE_TICKS);
+        w.runTo(LOCK_TICKS * 2, (t) => placeOff(b, a, (t / SNAPSHOT_EVERY) % 4 === 1 ? 0 : 45, 300));
         expect(w.combat.locked(a, w.t)).toBe(false);
         // In two of every three snapshots: that wobble is forgiven, and the lock completes.
         const w2 = world([a, b]);
@@ -579,13 +580,14 @@ describe('Combat: firing (#76)', () => {
         d.a.lastBits = INPUT_FIRE_LASER;
         const t0 = 2 + LOCK_TICKS;
         d.runTo(t0 - 2);
-        d.b.ship.x = 4700; // behind a, in range: out of the cone, the lock in grace
-        d.runTo(t0 + 6);
-        expect(d.w.combat.locked(d.a, t0 + 6)).toBe(true);
+        d.b.ship.x = 4700; // behind a, in range: out of the cone, the lock in grace (all of it)
+        const back = t0 - 2 + LOCK_GRACE_TICKS;
+        d.runTo(back);
+        expect(d.w.combat.locked(d.a, back)).toBe(true);
         expect(d.mine()).toEqual([]);
-        d.b.ship.x = 5300; // back in the cone
-        d.runTo(t0 + 20);
-        expect(d.mine().map((s) => s.fireTick)).toEqual([t0 + 8]);
+        d.b.ship.x = 5300; // back in the cone: seen at the next update
+        d.runTo(t0 + 30);
+        expect(d.mine().map((s) => s.fireTick)).toEqual([back + SNAPSHOT_EVERY]);
     });
 
     it('a volley waits while its target is out of the cone and goes on when it is back; if the lock goes, the rest is lost', () => {
@@ -594,12 +596,14 @@ describe('Combat: firing (#76)', () => {
         d.a.lastBits = INPUT_FIRE_LASER;
         const t0 = 2 + LOCK_TICKS;
         d.runTo(t0);
-        d.b.ship.x = 4700; // behind a, out of the cone, through the next two bolts' ticks (and within the grace)
-        d.runTo(t0 + 10);
+        d.b.ship.x = 4700; // behind a, out of the cone, through the next bolt's tick (and within the grace)
+        expect(LASER_VOLLEY_TICKS).toBeLessThan(LOCK_GRACE_TICKS);
+        d.runTo(t0 + LOCK_GRACE_TICKS);
         expect(d.mine().map((s) => s.fireTick)).toEqual([t0]);
         d.b.ship.x = 5300; // back: seen at the next update, and the volley goes on
         d.runTo(t0 + 30);
-        expect(d.mine().map((s) => s.fireTick)).toEqual([t0, t0 + 12, t0 + 12 + LASER_VOLLEY_TICKS]);
+        const next = t0 + LOCK_GRACE_TICKS + SNAPSHOT_EVERY;
+        expect(d.mine().map((s) => s.fireTick)).toEqual([t0, next, next + LASER_VOLLEY_TICKS]);
 
         const e = duel();
         e.a.ship.lasers = 3;

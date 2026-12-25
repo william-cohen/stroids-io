@@ -25,7 +25,7 @@ function parkedInPath(from: number) {
 }
 
 const snap = (tick: number, you = createShip(0, 0)): Snapshot => ({
-    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, leaderId: 0, leaderScore: 0, lock: NO_LOCK, laserReady: 0, you, others: [], missileReady: 0, missiles: [],
+    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you, others: [], missileReady: 0, missiles: [],
 });
 
 /** A predictor for a ship parked in a rock's path from tick 100; `deathAt` is the tick the rock arrives. */
