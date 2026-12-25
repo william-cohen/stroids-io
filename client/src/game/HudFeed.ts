@@ -1,4 +1,5 @@
 import {
+    INPUT_FIRE_LASER,
     DeathCause, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_RANGE, LockKind, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
     hitChance, inArc, inLockRange, insideWalls, isSpecial, makeNearIndex, rockTaken, rocksInTheWay,
     type AsteroidField, type Died, type NearIndex, type Point, type Shot,
@@ -62,6 +63,20 @@ export class HudFeed {
             this.lastHit = { shooter: this.nameOf(shot.shooter, session), landTick: shot.landTick };
         }
     }
+
+    /**
+     * What the player holds this frame. Q pressed with the laser ready but nothing locked in the
+     * cone fires nothing (the server waits for a lock), so the slot says why: NO LOCK.
+     */
+    pressed(bits: number, nowMs: number): void {
+        const q = (bits & INPUT_FIRE_LASER) !== 0, s = this.state;
+        if (q && !this.firing && s.me.alive && s.laser.owned && s.laser.left <= 0 && !(s.lock?.locked && s.lock.inCone)) {
+            addNote(s, 'NO LOCK', PALETTE.grey, nowMs);
+        }
+        this.firing = q;
+    }
+
+    private firing = false;
 
     /** One of our own bolts landed: its word goes in the feedback slot. */
     /** `past`: a rock behind the target took the bolt, which reads as a miss. */

@@ -116,8 +116,18 @@ export class Hud {
                 return circleInRect(box, p.x, p.y, 72 + margin);
             });
         };
-        if (this.slot === 0) return onSlot(0, 0) && !onSlot(1, 0) ? 1 : 0;
-        return onSlot(0, 30) ? 1 : 0;
+        const L = s.me.alive ? s.lock : undefined, at = L && toScreen(L.x, L.y);
+        // Your own target's ring and words count too (a violet rock is no ship).
+        const onReticle = (slot: number, margin: number): boolean => {
+            if (!at) return false;
+            // The ring (44 closing to 30, smaller on a rock), the name over it and the two lines under it.
+            const b = warnRect(w, warnY(w, h, slot)), r = (L!.locked ? 30 : 44) * (L!.kind === 'ship' ? 1 : 0.72);
+            const top = at.y - r - (L!.name ? 26 : 0), bottom = at.y + r + 22 + 34 + 10;
+            return at.x + 60 + margin > b[0] && at.x - 60 - margin < b[2] && bottom + margin > b[1] && top - margin < b[3];
+        };
+        const busy = (slot: number, margin: number): boolean => onSlot(slot, margin) || onReticle(slot, margin);
+        if (this.slot === 0) return busy(0, 0) && !busy(1, 0) ? 1 : 0;
+        return busy(0, 30) ? 1 : 0;
     }
 
     /** How opaque a rock at screen (x, y), radius r, should be: 40% behind the HUD's text. */

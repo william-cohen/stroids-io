@@ -130,6 +130,16 @@ const PRESETS: Record<string, Scene> = {
         ships: [{ ...vega, x: 520, y: -320 }], rocks: ROCKS,
         state: (s) => { s.me.angle = toward(520, -320); s.candidate = true; lock(s, { ...vega, x: 520, y: -320 }, 0.6, 80); s.laser.left = 3; },
     },
+    /** Your lock on a violet rock up where the warning goes, while someone locks you (the cold start, #80). */
+    warnrock: {
+        far: true,
+        ships: [{ ...orion, x: -420, y: 200, angle: -0.4 }], rocks: [...ROCKS, { x: 40, y: -275, k: 1, special: true }],
+        state: (s) => {
+            s.me.angle = toward(40, -275); s.candidate = true;
+            s.lock = { kind: 'rock', id: 99, x: 40, y: -275, name: '', progress: 1, locked: true, inCone: true, hit: 80 };
+            s.threats = [{ id: orion.id, name: orion.name, x: -420, y: 200, progress: 0.6, locked: false, since: 100 }];
+        },
+    },
     /** Someone locking you from near the top centre, where the warning sits (seen live, #72). */
     topship: {
         far: true,

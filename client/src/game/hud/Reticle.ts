@@ -144,7 +144,7 @@ export class Reticle {
         if (ptr) {
             // The target is locking you and has its own pointer: our fill goes round it, our chance beside it.
             this.edgeArrow.hide();
-            const R = ptr.sz + 16, p = Math.round(lock.progress * 60) / 60;
+            const R = ptr.sz + 12, p = Math.round(lock.progress * 60) / 60;
             this.edgeArc.draw(`r${R}|${p}|${col}`, (gg) => {
                 ring(gg, 0, 0, R, 1.5, col, 0.35);
                 arc(gg, 0, 0, R, -Math.PI / 2, -Math.PI / 2 + TAU * p, 3, col, 1);

@@ -303,6 +303,7 @@ class Game {
 
             const bits = controls.bits();
             howto?.frame(bits);
+            feed.pressed(bits, now);
             const turnHeld = (bits & (INPUT_LEFT | INPUT_RIGHT)) !== 0;
             if (turnHeld && !turning) {
                 turnFrame = frameNo;
