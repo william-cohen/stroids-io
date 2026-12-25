@@ -16,6 +16,8 @@ export function lagFromQuery(search: string): LagOptions {
 export class Connection {
     bytesIn = 0;
     bytesOut = 0;
+    /** Messages sent: what Cloudflare bills (each incoming one is 1/20 of a request). */
+    messagesOut = 0;
     onOpen: () => void = () => {};
     onMessage: (data: ArrayBuffer) => void = () => {};
     onClose: () => void = () => {};
@@ -46,6 +48,7 @@ export class Connection {
 
     send(data: ArrayBuffer): void {
         this.bytesOut += data.byteLength;
+        this.messagesOut++;
         this.outbound.push(this.delayMs(), () => {
             if (this.ws.readyState === WebSocket.OPEN) this.ws.send(data);
         });

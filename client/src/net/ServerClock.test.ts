@@ -101,3 +101,28 @@ describe('ServerClock interp tick', () => {
         expect(clock.interpDelay(end)).toBeGreaterThan(MIN_INTERP_DELAY);
     });
 });
+
+describe('ServerClock prediction clock', () => {
+    it('a burst of stale snapshots (a server catching up after a stall) does not jump it back', () => {
+        // The server steps tick `100 + ms / TICK_MS`; each snapshot takes 100 ms (3 ticks) to arrive.
+        const serverAt = (ms: number) => 100 + (ms - 10_000) / TICK_MS;
+        const clock = new ServerClock();
+        clock.start(100 - 3, 200, 10_000);
+        let now = 10_000;
+        for (let i = 1; i <= 60; i++) {
+            now = 10_000 + i * 2 * TICK_MS;
+            clock.onSnapshot({ tick: Math.round(serverAt(now)) - 3, inputLead: NO_INPUT_LEAD, ackSeq: 0 }, 0, now);
+        }
+        // A tick ahead of where it aims, as steering by sparse leads leaves it at times (inside every threshold).
+        clock.tick += 1;
+        const resyncs = clock.resyncs;
+        const before = clock.tick - serverAt(now);
+        // A 3 s stall, then the 30 ticks it catches up, all arriving at once: their ticks are
+        // up to a second old, but the clock (running on real time all along) was right.
+        now += 3000;
+        const wall = Math.round(serverAt(now)) - 3;
+        for (let t = wall - 30; t <= wall; t += 2) clock.onSnapshot({ tick: t, inputLead: NO_INPUT_LEAD, ackSeq: 0 }, 0, now);
+        expect(clock.resyncs).toBe(resyncs);
+        expect(clock.tick - serverAt(now)).toBeCloseTo(before, 0);
+    });
+});

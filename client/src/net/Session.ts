@@ -14,8 +14,11 @@ const MAX_CATCH_UP_TICKS = 30;
  * snapshot shows our inputs reaching the server in time again.
  */
 export const SILENT_MS = 250;
-/** This many snapshots in a row (about 270 ms) saying none of our inputs came: held too. */
-export const NO_LEAD_RUN = 4;
+/**
+ * After a resync, a late input or a silence, the clock is unsettled for this long, and the
+ * heartbeat comes every few ticks (Predictor.FAST_HEARTBEAT_TICKS) so it gets feedback.
+ */
+export const UNSETTLED_MS = 2000;
 const SNAPSHOT_MS = SNAPSHOT_EVERY * TICK_MS;
 /** Longest an other ship's death waits for the snapshot that has it dead (1 s). */
 const DEATH_WAIT_TICKS = 30;
@@ -35,8 +38,10 @@ export class Session {
     lateInputs = 0;
     /** When the last snapshot came, by the frame clock. */
     private lastSnapshotAt = 0;
-    /** Snapshots in a row that reported no input from us. */
-    private noLeadRun = 0;
+    /** An input we sent is overdue at the server (Predictor.overdue): it is running without it. */
+    private overdue = false;
+    /** Until when the clock is unsettled (see UNSETTLED_MS). */
+    private unsettledUntil = 0;
     /**
      * Set by a silence, cleared by a snapshot showing our inputs reach the server in time
      * again: just after a stall it is still running ticks without them (or has skipped them).
@@ -49,6 +54,8 @@ export class Session {
     private lateUntil = 0;
     lastLead = 0;
     maxError = 0;
+    /** Worst angle error at a snapshot, binary units (Predictor.lastAngleError). */
+    maxAngleError = 0;
     /** The world's asteroid field, from Welcome's seed (the same one every client builds). */
     field: AsteroidField | undefined;
     /** Who leads, by the server's last Leader message (id 0: nobody). */
@@ -136,18 +143,20 @@ export class Session {
         this.latest = snap;
         this.lastSnapshotAt = nowMs;
         for (const o of snap.others) this.interp.add(o.id, snap.tick, o.ship);
-        this.noLeadRun = snap.inputLead === NO_INPUT_LEAD ? this.noLeadRun + 1 : 0;
+        this.overdue = this.predictor.overdue(snap);
         if (snap.inputLead !== NO_INPUT_LEAD && snap.inputLead > 0) this.silenced = false;
         if (snap.inputLead !== NO_INPUT_LEAD) {
             this.lastLead = snap.inputLead;
             if (snap.inputLead <= 0) {
                 this.lateInputs++;
                 this.lateUntil = nowMs + this.clock.rttMs + 2 * SNAPSHOT_MS;
+                this.unsettledUntil = nowMs + UNSETTLED_MS;
             }
         }
         this.holdDeaths(nowMs);
         const before = this.clock.tick;
         if (this.clock.onSnapshot(snap, this.predictor.seq, nowMs)) {
+            this.unsettledUntil = nowMs + UNSETTLED_MS;
             // Jumped back: inputs sent for ticks past the new clock were most likely
             // dropped as too early, so send those ticks again.
             if (this.clock.tick < before) this.predictor.unsendAfter(Math.floor(this.clock.tick));
@@ -156,18 +165,23 @@ export class Session {
             this.predictor.onSnapshot(snap);
         }
         this.maxError = Math.max(this.maxError, this.predictor.lastError);
+        this.maxAngleError = Math.max(this.maxAngleError, this.predictor.lastAngleError);
     }
 
     /**
      * Hold predicted deaths from a silence until our inputs reach the server in time again,
-     * while snapshot after snapshot says none of them reached it, and for a round trip after
+     * while a snapshot has passed the tick of an input we sent without applying it, and for a round trip after
      * one arrived late (mostly just after joining, while the clock settles): the server is
      * running ticks without them (or skipping them, after a stall), so a death we predict
      * may not happen there.
      */
     private holdDeaths(nowMs: number): void {
         if (this.lastSnapshotAt > 0 && nowMs - this.lastSnapshotAt > SILENT_MS) this.silenced = true;
-        this.predictor.deathsHeld = this.silenced || this.noLeadRun >= NO_LEAD_RUN || nowMs < this.lateUntil;
+        this.predictor.deathsHeld = this.silenced || this.overdue || nowMs < this.lateUntil;
+        // Only an input arriving in time ends a silence, so while silenced keep sending one (up to the cap).
+        this.predictor.sendEveryTick = this.silenced;
+        if (this.silenced) this.unsettledUntil = nowMs + UNSETTLED_MS;
+        this.predictor.fastHeartbeat = nowMs < this.unsettledUntil;
     }
 
     /**
@@ -182,6 +196,7 @@ export class Session {
         this.interp.update(clock.interpTick(nowMs));
         const target = Math.floor(clock.tick);
         if (!predictor.started || target - predictor.tick > MAX_CATCH_UP_TICKS) predictor.reset(this.latest);
+        predictor.nowMs = nowMs;
         predictor.advanceTo(target, bits);
         predictor.pose(clock.tick - target, bits, dtMs, pose);
         return true;

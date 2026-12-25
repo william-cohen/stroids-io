@@ -337,7 +337,8 @@ describe('a stalled world, with real clients over the network', () => {
         expect(after.kicked).toBe(0);
         expect(players.size).toBe(8);
         expect(after.droppedRate - before.droppedRate).toBe(0);
-        expect(after.droppedLate - before.droppedLate).toBeGreaterThan(8 * 200); // ~300 each
+        // While silent, each client sends at the 15/s cap to find out when it is back: ~150 each.
+        expect(after.droppedLate - before.droppedLate).toBeGreaterThan(8 * 100);
     }, 60_000);
 
     it.each([1000, 3000, 10_000])('a %i ms stall: no phantom death once the client can tell the server is silent', async (ms) => {

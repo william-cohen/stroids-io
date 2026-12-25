@@ -30,7 +30,7 @@ export interface Env {
     WORLD: DurableObjectNamespace;
     /** Close a socket that hasn't said Hello within this long (ms). From wrangler.jsonc vars; tests shorten it. */
     HELLO_TIMEOUT_MS?: string | number;
-    /** Close a player who has sent no input for this long (ms). */
+    /** Close a player who has sent no input for this long (ms). Clients send one at least every 2 s. */
     IDLE_TIMEOUT_MS?: string | number;
     /** "production" (the wrangler.jsonc default) turns dev-only features off and the per-IP cap on. */
     ENV?: string;
@@ -48,12 +48,12 @@ export const MAX_INPUT_LEAD = 60;
  */
 export const MAX_CATCH_UP = 30;
 export const MAX_PLAYERS = 64;
-/** Per-socket message budget: inputs come at 30/s, so this leaves room for jitter bursts. */
+/** Per-socket message budget: inputs come only on change, at most 15/s, so this leaves room for jitter bursts. */
 export const MSG_RATE = 60;
 export const MSG_BURST = 120;
 /**
  * This many over-budget messages within FLOOD_WINDOW_MS and the socket is closed as a flood.
- * A real client sends 30/s and never goes over; 60 drops in a second means sending at
+ * A real client sends at most 15/s and never goes over; 60 drops in a second means sending at
  * least twice the budget. (Not "in a row": the bucket refills a token every 16 ms, so a
  * flooder on a slow host gets one through often enough to reset any run.)
  */
@@ -155,7 +155,8 @@ interface Attachment { acceptedAt: number; ip?: string }
  * mid-game its player sockets drop and the clients reconnect.
  *
  * Each step applies, for every player, the input stamped with exactly that tick, or
- * repeats the player's last input if it hasn't arrived. Inputs that arrive for a tick
+ * repeats the player's last input if there is none: clients send only when their keys
+ * change (and a heartbeat every 2 s), so most ticks have none, and that is not a loss. Inputs that arrive for a tick
  * already stepped are dropped: the client runs ahead of the server (ServerClock) so
  * this is rare, and each snapshot reports how early inputs are arriving.
  */
@@ -377,6 +378,14 @@ export class World {
         }
         player.lastSeq = input.seq;
         player.lastInputAt = this.now();
+        // A newer input for an earlier tick means the client's clock jumped back: the inputs it
+        // queued for later ticks are from the time it abandoned, so they go (even if this one is
+        // late). It sends only on change, so nothing else would replace them.
+        // (Only ticks not yet stepped: at most MAX_INPUT_LEAD of them, whatever tick it names.)
+        for (let t = Math.max(input.tick, this.tick) + 1; t <= this.tick + MAX_INPUT_LEAD; t++) {
+            const queued = player.inputs[t & RING_MASK];
+            if (queued.tick === t && queued.seq < input.seq) queued.tick = -1;
+        }
         const lead = input.tick - this.tick;
         player.minLead = Math.min(player.minLead, lead);
         if (lead <= 0) {
