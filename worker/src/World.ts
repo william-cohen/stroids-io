@@ -53,8 +53,9 @@ export const MAX_CATCH_UP = 30;
 /**
  * Players the World admits at once; one more gets CLOSE_FULL. This is the production cap: raise it
  * only from a load test (worker/scripts/load.ts), which finds how many ships one World holds.
+ * 150 is about half the clumped ceiling measured under `wrangler dev` (352 ships; spread 500): #70.
  */
-export const MAX_PLAYERS = 64;
+export const MAX_PLAYERS = 150;
 /** Ids are u16 and 0 is nobody, so no cap can go past this, whatever `Env.MAX_PLAYERS` says. */
 export const MAX_PLAYERS_LIMIT = 0xfffe;
 /** Tick timings kept for the stats route: 20 s of ticks. */

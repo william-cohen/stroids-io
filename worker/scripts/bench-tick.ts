@@ -1,4 +1,4 @@
-// Time World.step (inputs, physics, snapshot encode + send) for 1..64 players, in Node.
+// Time World.step (inputs, physics, snapshot encode + send) for 1..MAX_PLAYERS players, in Node.
 // workerd freezes timers during execution, so tick time can't be measured inside the DO.
 // Run: npx tsx scripts/bench-tick.ts
 import { encodeHello, encodeInput } from '@stroids/shared';
