@@ -147,6 +147,8 @@ export class Missiles<P extends Fighter> {
             if (breakRock(this.index.field, rock.rock, tick)) {
                 const broke = encodeRockBroken([{ index: rock.rock, tick }]);
                 for (const p of players.values()) send(p, broke);
+                // A special rock leaves a drop (#77), as one a bolt breaks does.
+                this.combat.onRockBreak?.(rock.rock, tick, players, send);
             }
             this.end(f, t, MissileEnd.Rock, rock.rock, players, send);
             return true;

@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ANGLE_UNITS, ASTEROID_SEED, EffectKind, INPUT_FIRE_MISSILE, INPUT_LEFT, INPUT_THRUST, LOCK_TICKS, LifeEvent, MISSILE_COOLDOWN_TICKS,
+    ANGLE_UNITS, ASTEROID_SEED, DropKind, EffectKind, RESPAWN_TICKS, INPUT_FIRE_MISSILE, INPUT_LEFT, INPUT_THRUST, LOCK_TICKS, LifeEvent, MISSILE_COOLDOWN_TICKS,
     MISSILE_LIFE_TICKS, MISSILE_RADIUS, MISSILE_SPEED, MissileEnd, MsgType, SHIP_RADIUS, SNAPSHOT_EVERY, TELEGRAPH_TICKS,
-    asteroidAt, createShip, decodeMissileGone, decodeRockBroken, makeField, makeNearIndex, rockGone, stepPlayer, sweepFirst,
+    asteroidAt, createShip, isSpecial, decodeMissileGone, decodeRockBroken, makeField, makeNearIndex, rockGone, stepPlayer, sweepFirst,
     type MissileGone, type Point, type ShipState,
 } from '@stroids/shared';
 import { Combat } from '../src/Combat';
+import { Drops } from '../src/Drops';
 import { Missiles } from '../src/Missiles';
 import { ShipGrid } from '../src/ShipGrid';
 
@@ -25,13 +26,15 @@ function world(players: P[], rocks = 0) {
     const index = makeNearIndex(field);
     const combat = new Combat<P>(index);
     const missiles = new Missiles<P>(index, combat);
+    const drops = new Drops<P>(combat, { rand: () => 0.5 });
+    combat.onRockBreak = (i, landTick, everyone, out) => { drops.fromRock(field, i, landTick, everyone, out); };
     const grid = new ShipGrid<P>();
     const all = new Set(players);
     const sent: Array<{ to: P; t: number; type: number; msg: ArrayBuffer }> = [];
     const events: Array<{ p: P; t: number; e: LifeEvent }> = [];
     let t = 0;
     const w = {
-        combat, missiles, field, index, sent, events, all,
+        combat, missiles, drops, field, index, sent, events, all,
         get t() { return t; },
         step() {
             t++;
@@ -42,6 +45,7 @@ function world(players: P[], rocks = 0) {
                 if (e !== LifeEvent.None) events.push({ p, t, e });
             }
             const send = (to: P, msg: ArrayBuffer) => sent.push({ to, t, type: new Uint8Array(msg)[0], msg });
+            drops.step(t, all, send);
             missiles.step(all, t, send);
             missiles.fire(all, t);
             if (t % SNAPSHOT_EVERY === 0) {
@@ -125,6 +129,28 @@ describe('Missiles: firing', () => {
         b.ship.x = 5400; b.ship.y = 5000;
         w.run(2 * SNAPSHOT_EVERY);
         expect(w.combat.seen(a)).toBe(true);
+        expect(w.missiles.stats.fired).toBe(1);
+    });
+
+    it('a launcher picked up from a drop (#77) fires once it lands, and is lost with the life', () => {
+        const a = ship(1, 5000, 5000, 0, fireHeld);
+        const b = ship(2, 5450, 5000);
+        const w = world([a, b]);
+        w.run(2);
+        w.drops.make(DropKind.Missile, 5000, 5000, w.t + 1, w.all, () => {});
+        w.run(LOCK_TICKS + 2 * SNAPSHOT_EVERY, () => w.missiles.stats.fired > 0);
+        const fired = w.t;
+        expect(w.missiles.stats.fired).toBe(1);
+        expect(a.ship.missile).toBe(true);
+        // Claimed on tick 3, it lands on 18; E held fires when the lock (from the update on tick 2) completes.
+        expect(fired).toBe(2 + LOCK_TICKS);
+        // Killed: it respawns bare, and E held fires nothing however long it waits.
+        w.combat.strike(a, w.t + 1, { kind: EffectKind.Bolt, value: b.id });
+        w.run(2);
+        expect(a.ship.alive).toBe(false);
+        w.run(RESPAWN_TICKS + LOCK_TICKS + MISSILE_COOLDOWN_TICKS);
+        expect(a.ship.alive).toBe(true);
+        expect(a.ship.missile).toBe(false);
         expect(w.missiles.stats.fired).toBe(1);
     });
 
@@ -325,7 +351,7 @@ describe('Missiles: flight', () => {
 });
 
 describe('Missiles: rocks', () => {
-    it('stops at a rock it is led into, which breaks TELEGRAPH_TICKS later, announced at once', () => {
+    it('stops at a rock it is led into, which breaks TELEGRAPH_TICKS later, announced at once; a special one leaves a drop', () => {
         // Find a rock, park the target just behind it from the shooter's side, and let the missile come.
         const a = shooter(0, 0);
         const b = ship(2, 0, 0);
@@ -335,7 +361,7 @@ describe('Missiles: rocks', () => {
         let rock = -1;
         for (let i = 0; i < field.count; i++) {
             asteroidAt(field, i, 100, p);
-            if (p.x > 1500 && p.x < 8500 && p.y > 1500 && p.y < 8500 && field.radius[i] >= 15) {
+            if (isSpecial(i) && p.x > 1500 && p.x < 8500 && p.y > 1500 && p.y < 8500) {
                 rock = i;
                 break;
             }
@@ -371,5 +397,8 @@ describe('Missiles: rocks', () => {
         expect(rockGone(field, index, tick - 1)).toBe(false);
         expect(rockGone(field, index, tick)).toBe(true);
         expect(b.ship.alive).toBe(true);
+        // A glowing rock (#77): it leaves a drop where it breaks, as a bolt's would.
+        expect(w.drops.list).toHaveLength(1);
+        expect(w.drops.list[0].openTick).toBe(tick);
     });
 });
