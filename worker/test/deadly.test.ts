@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INPUT_THRUST, MsgType, RESPAWN_TICKS, SHIELD_LINGER_TICKS, TICK_MS, decodeLeader, encodeHello, encodeInput, messageType } from '@stroids/shared';
-import { startSim, type NetOptions } from './netsim';
+import { INPUT_THRUST, MsgType, RESPAWN_TICKS, SHIELD_LINGER_TICKS, SHIP_RADIUS, TICK_MS, asteroidAt, decodeLeader, encodeHello, encodeInput, makeField, messageType } from '@stroids/shared';
+import { DEFAULT_WORLD_SEED, startSim, type NetOptions } from './netsim';
 import { SILENT_MS } from '../../client/src/net/Session';
 import { CLOSE_POLICY, FLOOD_STRIKES, MAX_CATCH_UP, MSG_BURST, STALL_FREE_SPARE } from '../src/World';
 
@@ -264,6 +264,42 @@ describe('the stall rule', () => {
         expect(after.graceGiven - before.graceGiven).toBe(1);
         expect(after.tick).toBe(Math.floor((Date.now() - (sim.world as unknown as { epochMs: number }).epochMs) / TICK_MS));
     });
+
+    it('a rock that reaches a ship inside the stepped ticks still kills it, with no grace to save it', async () => {
+        // One rock, from the fixed world seed, so where it will be is known. The ship sits on the
+        // rock's path where the rock is 20 ticks into the last MAX_CATCH_UP ticks of a 2 s stall:
+        // clear of it when the stall begins and on the first stepped tick, touching it later.
+        const sim = await startSim({ asteroids: 1, seed: DEFAULT_WORLD_SEED });
+        const c = sim.join({ lagMs: 0, jitterMs: 0 });
+        // Past the spawn shield: it ends SHIELD_LINGER_TICKS after the first thrust.
+        c.bits = INPUT_THRUST;
+        await sim.run(500);
+        c.bits = 0;
+        await sim.run(SHIELD_LINGER_TICKS * TICK_MS + 1000);
+        const t0 = sim.stats().tick;
+        const stepFrom = t0 + 60 - MAX_CATCH_UP + 1;
+        const field = makeField(DEFAULT_WORLD_SEED, 1);
+        const rock = { x: 0, y: 0 };
+        asteroidAt(field, 0, stepFrom + 20, rock);
+        sim.place(c, rock.x, rock.y);
+        const ship = (sim.world as unknown as { players: Map<WebSocket, { ship: { x: number; y: number; alive: boolean } }> }).players.get(c.ws)!.ship;
+        const clear = (tick: number): boolean => {
+            asteroidAt(field, 0, tick, rock);
+            return Math.hypot(rock.x - ship.x, rock.y - ship.y) > field.radius[0] + SHIP_RADIUS;
+        };
+        // The test's own premise: clear until stepFrom + 10 (the stall's start included), touching by stepFrom + 20.
+        for (let t = t0 - 5; t <= stepFrom + 10; t++) expect(clear(t)).toBe(true);
+        expect(clear(stepFrom + 20)).toBe(false);
+
+        const before = sim.stats();
+        vi.setSystemTime(Date.now() + 2000);
+        await sim.run(TICK_MS + 1);
+        const after = sim.stats();
+        expect(after.ticksRun - before.ticksRun).toBeGreaterThanOrEqual(MAX_CATCH_UP);
+        expect(after.graceGiven - before.graceGiven).toBe(1); // it was alive when the ticks were skipped...
+        expect(after.deaths - before.deaths).toBe(1); // ...and the rock still kills it: grace ended on the first clear tick
+        expect(ship.alive).toBe(false);
+    });
 });
 
 describe('a stalled world, with real clients over the network', () => {
@@ -273,8 +309,8 @@ describe('a stalled world, with real clients over the network', () => {
      * `unknowable` ones were predicted before the client could have noticed the silence
      * (the last snapshot's trip plus SILENT_MS); `held` ones after, which the hold must stop.
      */
-    async function stalled(stallMs: number, net: NetOptions, wakeLast = false) {
-        const sim = await startSim();
+    async function stalled(stallMs: number, net: NetOptions, wakeLast = false, seed?: number) {
+        const sim = await startSim({ seed });
         const cs = Array.from({ length: 8 }, (_, i) => sim.join({ ...net, seed: 30 + i }));
         cs.forEach((c, i) => sim.wander(c, 300 + i));
         const madeAt = cs.map(() => new Map<number, number>());
@@ -344,6 +380,25 @@ describe('a stalled world, with real clients over the network', () => {
     it.each([1000, 3000, 10_000])('a %i ms stall: no phantom death once the client can tell the server is silent', async (ms) => {
         const { unknowable, held, after, before } = await stalled(ms, { lagMs: 260, jitterMs: 40 });
         console.log(JSON.stringify({ stallMs: ms, held, unknowable, deaths: after.deaths - before.deaths, graceGiven: after.graceGiven - before.graceGiven }));
+        expect(held).toBe(0);
+    }, 60_000);
+
+    /**
+     * Asteroid fields (World seeds) on which a client predicted a death after a stall that the
+     * server never ran (#58). The server runs its catch-up ticks dropping the clients' queued inputs
+     * as stall-late, without a lead or a count, and a client sending an input every tick predicted
+     * on from inputs the server was not applying, while its hold had let go (a stale first snapshot
+     * with a lead; one lead, then leadless snapshots with the ack standing still). Each seed failed
+     * on master before send-on-change (#60) and passes since, even with its `overdue` rule off, so
+     * the change in how inputs are sent is what ended it. They stay as a record
+     * of the shape, which can come back with any change to how inputs are sent.
+     */
+    it.each([
+        [1000, 1444344041], [1000, 1957966034], [1000, 3711502885], [1000, 3872769170],
+        [3000, 2232237635],
+        [10_000, 3857938078], [10_000, 757901426], [10_000, 1267761086], [10_000, 2728929671], [10_000, 320675268],
+    ])('a %i ms stall on world seed %i: no phantom death', async (ms, seed) => {
+        const { held } = await stalled(ms, { lagMs: 260, jitterMs: 40 }, false, seed);
         expect(held).toBe(0);
     }, 60_000);
 });

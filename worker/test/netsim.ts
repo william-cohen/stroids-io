@@ -70,11 +70,31 @@ export interface SimClient {
     ws: WebSocket;
 }
 
-/** `asteroids: 0` gives an empty sky, for tests of flight alone (a ship flying circles for 30 s would hit a rock). */
-export async function startSim(simOpts: { asteroids?: number } = {}) {
+/** The asteroid field's seed when a test does not pick one: every run is the same world. */
+export const DEFAULT_WORLD_SEED = 0x5eed;
+/**
+ * For a soak: `WORLD_SEED=random npx vitest run` gives every `startSim()` that picks no seed a
+ * new world (each logs its seed), and `WORLD_SEED=123` pins one, to replay a failure. Unset, every
+ * run is the DEFAULT_WORLD_SEED world.
+ */
+function worldSeed(): number {
+    const v = process.env.WORLD_SEED;
+    if (v === undefined || v === '') return DEFAULT_WORLD_SEED;
+    return v === 'random' ? crypto.getRandomValues(new Uint32Array(1))[0] : Number(v) >>> 0;
+}
+
+/**
+ * `asteroids: 0` gives an empty sky, for tests of flight alone (a ship flying circles for 30 s would hit a rock).
+ * `seed` is the asteroid field's seed (the World picks a random one when it has none stored, which
+ * made a test that holds for most fields fail for a few: pass the seed that failed to replay it).
+ */
+export async function startSim(simOpts: { asteroids?: number; seed?: number } = {}) {
+    const worldSeedNow = simOpts.seed ?? worldSeed();
+    if (process.env.WORLD_SEED === 'random') console.log('world seed', worldSeedNow);
     // The World spawns ships at a random heading: seed it, so a run is the same every time.
     vi.spyOn(Math, 'random').mockImplementation(rng(0x5eed));
-    const storage = new Map<string, unknown>();
+    // A World that finds its epoch and seed in storage keeps them, so storing ours is how to choose the field.
+    const storage = new Map<string, unknown>([['epochMs', Date.now()], ['seed', worldSeedNow]]);
     const sockets: unknown[] = [];
     const ctx = {
         storage: {
