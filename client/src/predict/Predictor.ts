@@ -582,6 +582,11 @@ export class Predictor {
         if (ends.size > 64) ends.delete(ends.keys().next().value!);
     }
 
+    /** The shooter of a missile predicted to hit us on `tick` (its Pierce lands on the next), or 0. */
+    pierceAt(tick: number): number {
+        return this.frame(tick)?.pierce ?? 0;
+    }
+
     /** The missiles chasing us as predicted after `tick` (one we have stepped), or undefined. */
     missilesAt(tick: number): readonly MissileState[] | undefined {
         return this.frame(tick)?.missiles;

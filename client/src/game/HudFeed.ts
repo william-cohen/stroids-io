@@ -127,7 +127,7 @@ export class HudFeed {
         me.score = state.score;
         me.respawnTotal = RESPAWN_TICKS / TICK_RATE;
         me.respawnLeft = pose.alive ? 0 : Math.max(0, (state.respawnTick - tick) / TICK_RATE);
-        me.death = pose.alive ? undefined : this.deathAt(state.respawnTick - RESPAWN_TICKS);
+        me.death = pose.alive ? undefined : this.deathAt(state.respawnTick - RESPAWN_TICKS, session);
 
         // The loadout: what our ship has, as predicted.
         s.laser.owned = true;
@@ -287,10 +287,16 @@ export class HudFeed {
     };
     private tickNow = 0;
 
-    /** What killed us on `tick`: the server's word if it has come, else a bolt landing then, else a rock. */
-    private deathAt(tick: number): HudDeath {
+    /**
+     * What killed us on `tick`: the server's word if it has come, else a bolt landing then, else a
+     * missile prediction ran into us the tick before (its Pierce lands on this one), else a rock. A
+     * predicted missile death once read YOU HIT A ROCK until the server's Died came (#80).
+     */
+    private deathAt(tick: number, session: Session): HudDeath {
         if (this.died && Math.abs(this.died.tick - tick) <= 2) return this.died.death;
         if (this.lastHit && Math.abs(this.lastHit.landTick - tick) <= 1) return { cause: 'bolt', killer: this.lastHit.shooter };
+        const shooter = session.predictor.pierceAt(tick - 1);
+        if (shooter) return { cause: 'missile', killer: this.nameOf(shooter, session) };
         return { cause: 'rock', killer: '' };
     }
 }

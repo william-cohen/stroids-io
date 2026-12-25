@@ -86,3 +86,23 @@ describe('E with nothing to fire', () => {
         expect(words(f)).toEqual(['NO LOCK', 'NO MISSILE']);
     });
 });
+
+describe('the death screen before the server says', () => {
+    // Just what deathAt reads: the predictor's missile hits, and the ships' names.
+    const session = (pierce: Record<number, number>) => ({
+        predictor: { pierceAt: (t: number) => pierce[t] ?? 0 },
+        interp: { get: (id: number) => (id === 9 ? { name: 'Orion' } : undefined) },
+    }) as unknown as Parameters<HudFeed['onDied']>[1];
+    const deathAt = (f: HudFeed, tick: number, s: ReturnType<typeof session>) =>
+        (f as unknown as { deathAt(t: number, s: unknown): { cause: string; killer: string } }).deathAt(tick, s);
+
+    it('names the missile a prediction ran into us the tick before, not a rock', () => {
+        const f = new HudFeed(1280, 720, false, 'Nova');
+        expect(deathAt(f, 100, session({ 99: 9 }))).toEqual({ cause: 'missile', killer: 'Orion' });
+    });
+
+    it('is a rock when nothing else hit us then', () => {
+        const f = new HudFeed(1280, 720, false, 'Nova');
+        expect(deathAt(f, 100, session({ 90: 9 }))).toEqual({ cause: 'rock', killer: '' });
+    });
+});
