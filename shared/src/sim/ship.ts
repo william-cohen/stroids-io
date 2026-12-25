@@ -37,14 +37,32 @@ export interface ShipState {
     shielded: boolean;
     /** While shielded: 0 until the first thrust, then the ticks of shield left (counting down). */
     shieldLinger: number;
+    // The loadout (#76): what this life has picked up. Spawn and death reset it; only effects change it.
+    /** Bolts per shot, 1 to MAX_LASERS. */
+    lasers: number;
+    /** Thrust levels, 0 to MAX_THRUSTERS (#77). */
+    thrusters: number;
+    /** Owns the missile launcher (#79). */
+    missile: boolean;
+    /** Owns the shield bubble (#78): it is up at ticks from `bubbleReadyTick` on. */
+    bubble: boolean;
+    bubbleReadyTick: number;
 }
 
-/** Input bits for one tick, sent as a u8. Bit 3 is reserved; bits 4-7 must be zero. */
+/** Most laser bolts and thruster levels a ship can have. */
+export const MAX_LASERS = 3;
+export const MAX_THRUSTERS = 3;
+
+/**
+ * Input bits for one tick, sent as a u8; bits 5-7 must be zero. The fire bits are for the server
+ * alone (it decides whether a shot goes): flight and prediction never read them.
+ */
 export const INPUT_THRUST = 1 << 0;
 export const INPUT_LEFT = 1 << 1;
 export const INPUT_RIGHT = 1 << 2;
-export const INPUT_RESERVED = 1 << 3;
-export const INPUT_MASK = 0x0f;
+export const INPUT_FIRE_LASER = 1 << 3;
+export const INPUT_FIRE_MISSILE = 1 << 4;
+export const INPUT_MASK = 0x1f;
 export type InputBits = number;
 
 const f = Math.fround;
@@ -62,7 +80,17 @@ export function createShip(x: number, y: number, angle = 0): ShipState {
     return {
         x: f(x), y: f(y), vx: 0, vy: 0, angle: wrapAngle(angle), thrusting: false,
         alive: true, respawnTick: 0, score: 0, grace: false, shielded: false, shieldLinger: 0,
+        lasers: 1, thrusters: 0, missile: false, bubble: false, bubbleReadyTick: 0,
     };
+}
+
+/** Back to a bare ship: one laser and nothing else. Spawn and death do this. */
+export function resetLoadout(s: ShipState): void {
+    s.lasers = 1;
+    s.thrusters = 0;
+    s.missile = false;
+    s.bubble = false;
+    s.bubbleReadyTick = 0;
 }
 
 export function copyShip(from: ShipState, to: ShipState): ShipState {
@@ -78,6 +106,11 @@ export function copyShip(from: ShipState, to: ShipState): ShipState {
     to.grace = from.grace;
     to.shielded = from.shielded;
     to.shieldLinger = from.shieldLinger;
+    to.lasers = from.lasers;
+    to.thrusters = from.thrusters;
+    to.missile = from.missile;
+    to.bubble = from.bubble;
+    to.bubbleReadyTick = from.bubbleReadyTick;
     return to;
 }
 
@@ -86,7 +119,13 @@ export function sameShip(a: ShipState, b: ShipState): boolean {
     return a.x === b.x && a.y === b.y && a.vx === b.vx && a.vy === b.vy && a.angle === b.angle
         && a.thrusting === b.thrusting && a.alive === b.alive && a.respawnTick === b.respawnTick
         && a.score === b.score && a.grace === b.grace && a.shielded === b.shielded
-        && a.shieldLinger === b.shieldLinger;
+        && a.shieldLinger === b.shieldLinger && sameLoadout(a, b);
+}
+
+/** Whether two states have the same loadout. */
+export function sameLoadout(a: ShipState, b: ShipState): boolean {
+    return a.lasers === b.lasers && a.thrusters === b.thrusters && a.missile === b.missile
+        && a.bubble === b.bubble && a.bubbleReadyTick === b.bubbleReadyTick;
 }
 
 /**

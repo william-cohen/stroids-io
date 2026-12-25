@@ -39,10 +39,16 @@ export class Connection {
         };
     }
 
-    /** `spawn` ("x,y") is passed on to the server, which honours it only under `npm run dev`. */
-    static sameOrigin(lag: LagOptions, spawn?: string | null): Connection {
+    /**
+     * `spawn` ("x,y") and `loadout` ("lasers:3,bubble:1") are passed on to the server, which honours
+     * them only under `npm run dev`.
+     */
+    static sameOrigin(lag: LagOptions, spawn?: string | null, loadout?: string | null): Connection {
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const query = spawn ? `?spawn=${encodeURIComponent(spawn)}` : '';
+        const q = new URLSearchParams();
+        if (spawn) q.set('spawn', spawn);
+        if (loadout) q.set('loadout', loadout);
+        const query = q.size ? `?${q}` : '';
         return new Connection(`${proto}//${location.host}/ws${query}`, lag);
     }
 

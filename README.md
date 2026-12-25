@@ -125,6 +125,15 @@ workerd (a golden-hash test checks this).
   hides the jump in a render offset that fades over about 100 ms.
 - **Asteroids** are a pure function of the world's seed and the tick, so they are never sent.
   The client draws them at its predicted tick, the same moment its ship is in.
+- **Shots are telegraphed.** The server decides a laser bolt on the tick it is fired: it hits
+  the target with 0.8, after passing each rock within 80 of its path with 0.65 (one that
+  doesn't pass takes the bolt and breaks), else it flies wide. What happens lands 15 ticks
+  (0.5 s) later, and the news (`Shot`, `RockBroken`, `Effect`) is sent at once. A client
+  more than 15 ticks ahead (about 350 ms of lag with 60 ms of jitter) hears it late and replays
+  from the landing tick. Hits, points and upgrades reach your ship as effects applied by
+  `stepPlayer` on their tick, so the client predicts them exactly. A broken rock is gone until
+  it next crosses the world's seam, the same on every client, and a joiner is told the broken
+  ones before its first snapshot.
 - **Bots** are ships with no socket, flown by the World itself (`worker/src/bots.ts`): each tick a bot's brain returns
   the same input bits a keyboard would, and they go through the same `stepPlayer` as anyone's. Clients draw them like
   any other ship, from the snapshot, under a `[bot] Name`; nothing about a bot is predicted, so nothing in the netcode
@@ -142,8 +151,10 @@ workerd (a golden-hash test checks this).
 Binary WebSocket frames on same-origin `/ws`, defined (with byte layouts) in
 [`shared/src/wire/codec.ts`](shared/src/wire/codec.ts). The client sends `Hello{name}` and
 `Input{seq, tick, bits, viewLag}`; the server sends `Welcome{protocol, you, tick, epochMs, seed}` and
-`Snapshot{tick, ackSeq, inputLead, lock, you, others}` (your lock, and for each other ship whether
-it is locking you). Decoders reject anything malformed, and the server caps message size and rate
+`Snapshot{tick, ackSeq, inputLead, lock, laserReady, you, others}` (your lock, the tick your laser
+is ready, and for each other ship whether it is locking you). It also sends `Shot{shooter, aim,
+result, struck, fireTick, landTick}`, `RockBroken{index, tick}[]`, `Effect{tick, kind, value}`
+(a hit, points or an upgrade landing on your ship) and `Died{id, tick, x, y, killer, cause}`. Decoders reject anything malformed, and the server caps message size and rate
 per socket. `PROTOCOL_VERSION` goes up with every change to the wire: a tab left open across a
 deploy meets a new one in the Welcome and reloads (once the page has been open a minute). In development Vite proxies `/ws` to `wrangler dev`.
 

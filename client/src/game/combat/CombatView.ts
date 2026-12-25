@@ -95,7 +95,7 @@ export class CombatView {
     }
 
     /** Where our target is drawn: a ship at its interp pose, a rock at the predicted tick. */
-    private targetAt(kind: LockKind, id: number, interp: Interpolator, field: AsteroidField | undefined, tick: number): Point | undefined {
+    targetAt(kind: LockKind, id: number, interp: Interpolator, field: AsteroidField | undefined, tick: number): Point | undefined {
         if (kind === LockKind.Ship) {
             const track = interp.get(id);
             return track?.drawn && track.pose.alive ? track.pose : undefined;

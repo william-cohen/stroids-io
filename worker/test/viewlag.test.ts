@@ -7,11 +7,11 @@ import { Combat } from '../src/Combat';
 import { History, MAX_TICK_MOVE, VIEW_LAG_STEP } from '../src/History';
 import { ShipGrid } from '../src/ShipGrid';
 
-interface P { id: number; ship: ShipState; viewLag?: number }
+interface P { id: number; ship: ShipState; viewLag?: number; visible: Set<P>; lastBits: number }
 
 /** A ship at (x, y), alive and unprotected, facing `deg` degrees (0 is +x). */
 function ship(id: number, x: number, y: number, deg = 0, viewLag?: number): P {
-    return { id, ship: createShip(x, y, Math.round((deg * ANGLE_UNITS) / 360)), viewLag };
+    return { id, ship: createShip(x, y, Math.round((deg * ANGLE_UNITS) / 360)), viewLag, visible: new Set(), lastBits: 0 };
 }
 
 const face = (p: P, deg: number) => { p.ship.angle = Math.round((deg * ANGLE_UNITS) / 360); };
@@ -75,6 +75,37 @@ describe('Combat: targets where the shooter saw them (#88)', () => {
             if (lag % 2 === 0) expect(late, `lag ${lag}`).toBe(lag);
             else expect(Math.abs(late - lag), `lag ${lag}`).toBe(1);
         }
+    });
+
+    it('a bolt goes at what the screen showed: the lock\'s `seen` (#84) is judged where the screen drew the target', () => {
+        /** a (lag `lag`) locked on b ahead; then b flies out of the arc sideways and back: the snapshot ticks a's lock had it seen. */
+        const seenTicks = (lag: number) => {
+            const a = ship(1, 5000, 5000, 0, lag);
+            const b = ship(2, 5300, 5000);
+            const w = world([a, b]);
+            w.runTo(100);
+            const lock = () => (w.combat as unknown as { locks: Map<P, { seen: boolean; kind: number }> }).locks.get(a)!;
+            expect(lock().seen).toBe(true);
+            const seen: number[] = [];
+            // Out over 12 ticks (to y + 180, 31° off the nose), then straight back.
+            w.runTo(130, (t) => {
+                b.ship.y += t <= 112 ? 15 : -15;
+                if (t % SNAPSHOT_EVERY === 1 && lock().seen) seen.push(t - 1);
+            });
+            return { seen, kind: lock().kind };
+        };
+        const none = seenTicks(0);
+        const lagged = seenTicks(10);
+        // Both hold the lock through the short excursion; the lagged one sees b go and come back 10 ticks later.
+        expect(none.kind).toBe(LockKind.Ship);
+        expect(lagged.kind).toBe(LockKind.Ship);
+        const gone = (xs: number[]) => { for (let t = 102; t <= 128; t += SNAPSHOT_EVERY) if (!xs.includes(t)) return t; return -1; };
+        const firstOut = gone(none.seen);
+        expect(firstOut).toBeGreaterThan(102);
+        expect(gone(lagged.seen)).toBe(firstOut + 10);
+        const back = (xs: number[], from: number) => xs.find((t) => t > from) ?? -1;
+        expect(back(none.seen, firstOut)).toBeGreaterThan(firstOut);
+        expect(back(lagged.seen, firstOut + 10)).toBe(back(none.seen, firstOut) + 10);
     });
 
     it('a client that reports 255, or a value that jumps about, gets no more than VIEW_LAG_MAX', () => {

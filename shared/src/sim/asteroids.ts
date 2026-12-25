@@ -11,6 +11,12 @@
  *
  * Coordinates: callers use world coordinates (ships live in [0, GAME_SIZE]²). Internally positions
  * are in torus coordinates [0, TORUS_SIZE)², which is world + VIEW_RADIUS.
+ *
+ * Broken rocks (#76): a rock a laser breaks is gone from the tick it breaks until it next crosses the
+ * torus seam (`rockBackTick`), always off screen, at a tick everyone computes from (seed, index,
+ * break tick). Only the break is sent. The field remembers it (`breakRock`), and `asteroidsNear`
+ * skips a rock while it is gone, so every reader of the field (collision, spawning, drawing, locks,
+ * shots) sees the same broken rocks as of the tick it asks about.
  */
 import { ASTEROID_COUNT, GAME_SIZE, TICK_RATE, VIEW_RADIUS } from '../constants';
 import { mix32, mulberry32 } from './rng';
@@ -65,6 +71,15 @@ export interface AsteroidField {
     /** Largest speed (units per tick) and radius in the field. */
     readonly maxSpeed: number;
     readonly maxRadius: number;
+    /**
+     * The one mutable part of a field: rock i is gone at every tick t with
+     * `brokenFrom[i] <= t < backAt[i]` (Infinity and 0 while it has never broken). Written only by
+     * `breakRock`. Each rock keeps its latest break alone, which is enough: see `breakRock`.
+     */
+    readonly brokenFrom: Float64Array;
+    readonly backAt: Float64Array;
+    /** Breaks recorded so far. While 0, `asteroidsNear` doesn't look at the arrays above. */
+    breaks: number;
 }
 
 export interface Point {
@@ -153,7 +168,75 @@ export function makeField(seed: number, count: number = ASTEROID_COUNT): Asteroi
         spin,
         maxSpeed,
         maxRadius,
+        brokenFrom: new Float64Array(count).fill(Infinity),
+        backAt: new Float64Array(count),
+        breaks: 0,
     };
+}
+
+/** Which copy of the torus `start + v * tick` is in, along one axis. */
+function lap(start: number, v: number, tick: number): number {
+    return Math.floor((start + v * tick) / TORUS_SIZE);
+}
+
+/** The first integer tick after `tick` at which `start + v * t` is on another lap (Infinity if it never moves). */
+function nextLap(start: number, v: number, tick: number): number {
+    if (v === 0) return Infinity;
+    const here = lap(start, v, tick);
+    const edge = (v > 0 ? here + 1 : here) * TORUS_SIZE;
+    let t = Math.max(tick + 1, Math.ceil((edge - start) / v));
+    // The division can round a tick either way: settle it with the same test `lap` makes.
+    while (t > tick + 1 && lap(start, v, t - 1) !== here) t--;
+    while (lap(start, v, t) === here) t++;
+    return t;
+}
+
+/**
+ * The tick a rock broken on integer tick `tick` comes back: the first tick after it at which the rock
+ * has crossed the torus seam, on either axis. The seam is VIEW_RADIUS beyond the walls, so nobody
+ * inside them sees it return, and it can't come back on top of a ship. Exact arithmetic only, so
+ * the server and every client get the same tick.
+ */
+export function rockBackTick(field: AsteroidField, i: number, tick: number): number {
+    return Math.min(nextLap(field.startX[i], field.vx[i], tick), nextLap(field.startY[i], field.vy[i], tick));
+}
+
+/** Whether rock `i` is gone (broken, not yet back) at `tick`, which may be fractional. */
+export function rockGone(field: AsteroidField, i: number, tick: number): boolean {
+    return tick >= field.brokenFrom[i] && tick < field.backAt[i];
+}
+
+/** Whether rock `i` is gone at `tick` or already doomed to break after it: a shot can't take it. */
+export function rockTaken(field: AsteroidField, i: number, tick: number): boolean {
+    return tick < field.backAt[i];
+}
+
+/**
+ * Break rock `i` on integer tick `tick` (which may be in the future: the server decides a break when the
+ * bolt is fired and it happens when the bolt lands). It is gone from `tick` until `rockBackTick`.
+ * Returns false and changes nothing if the rock is already gone or due to break by then
+ * (`rockTaken`), unless this is that same break again (a client told twice).
+ *
+ * Only the latest break of each rock is kept. That is all anyone asks about: a rock is gone for at
+ * least the ~200 ticks it takes to reach the seam from where a shot can find it (1,000 units at 4.5
+ * a tick), and must come all the way back before it can break again, while nobody asks about a tick
+ * more than the predictor's 128-tick history before now.
+ */
+export function breakRock(field: AsteroidField, i: number, tick: number): boolean {
+    if (field.brokenFrom[i] === tick) return true;
+    if (rockTaken(field, i, tick)) return false;
+    field.brokenFrom[i] = tick;
+    field.backAt[i] = rockBackTick(field, i, tick);
+    field.breaks++;
+    return true;
+}
+
+/** Every rock gone at `tick` or due to break after it, with its break tick: what a newcomer is told. */
+export function brokenRocks(field: AsteroidField, tick: number): Array<{ index: number; tick: number }> {
+    const out: Array<{ index: number; tick: number }> = [];
+    if (field.breaks === 0) return out;
+    for (let i = 0; i < field.count; i++) if (rockTaken(field, i, tick)) out.push({ index: i, tick: field.brokenFrom[i] });
+    return out;
 }
 
 /** A fresh index for `asteroidsNear`. Cheap (three small arrays); make one per caller. */
@@ -209,6 +292,7 @@ function visitIfTouching(
     r: number,
     visit: AsteroidVisitor,
 ): void {
+    if (field.breaks !== 0 && rockGone(field, i, tick)) return;
     let dx = wrapTorus(field.startX[i] + field.vx[i] * tick) - cx;
     if (dx > HALF_TORUS) dx -= TORUS_SIZE;
     else if (dx < -HALF_TORUS) dx += TORUS_SIZE;
@@ -220,7 +304,7 @@ function visitIfTouching(
 }
 
 /**
- * Call `visit(i, x, y)` for every asteroid whose circle touches the circle of radius `r` around
+ * Call `visit(i, x, y)` for every asteroid (but those broken at `tick`) whose circle touches the circle of radius `r` around
  * world point (`x`, `y`) at `tick`. (x, y) is the nearest copy of the asteroid to the query
  * point, so it is continuous with it even when the asteroid is across the torus seam.
  *

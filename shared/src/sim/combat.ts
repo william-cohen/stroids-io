@@ -1,5 +1,6 @@
 /**
- * Combat rules every side shares: the lock's numbers and geometry, and which rocks are special.
+ * Combat rules every side shares: the lock's numbers and geometry, which rocks are special, and the
+ * laser's numbers and odds (#76).
  *
  * The lock itself is the server's alone (worker/src/Combat.ts): the client never predicts it,
  * it only draws what the snapshot says. So nothing here has to be bit-exact, but it sticks to
@@ -7,6 +8,8 @@
  * for drawing and the HUD.
  */
 import { GAME_SIZE } from '../constants';
+import { asteroidsNear, rockTaken, type NearIndex } from './asteroids';
+import { TELEGRAPH_TICKS } from './effects';
 import { ANGLE_UNITS, cosA, sinA } from './trig';
 
 /** Holding a target this long (2 s) locks it. */
@@ -102,4 +105,63 @@ export function noseCos(ship: Nosed, x: number, y: number): number {
     const d2 = dx * dx + dy * dy;
     if (d2 === 0) return 0;
     return (dx * cosA(ship.angle) + dy * sinA(ship.angle)) / Math.sqrt(d2);
+}
+
+// --- the laser (#76) ---
+
+/** A bolt lands this long after it is fired (0.5 s): its flight, and the news's head start. */
+export const LASER_FLIGHT_TICKS = TELEGRAPH_TICKS;
+/** From one shot to the next (7 s), counted from the first bolt. Ready at spawn. */
+export const LASER_COOLDOWN_TICKS = 210;
+/** A ship with more than one laser fires its bolts this far apart (each rolled on its own). */
+export const LASER_VOLLEY_TICKS = 5;
+/** A rock whose circle comes this close to the line of fire is in the way. */
+export const LASER_CORRIDOR = 80;
+/** A bolt past every rock hits with this chance; else it flies wide. */
+export const LASER_ACCURACY = 0.8;
+/** It gets past each rock in the way with this chance; else one of them takes it and breaks. */
+export const LASER_PASS = 0.65;
+
+/** The chance one bolt hits its target with `n` rocks in the way: LASER_ACCURACY × LASER_PASS^n. */
+export function hitChance(n: number): number {
+    let pass = 1;
+    for (let i = 0; i < n; i++) pass *= LASER_PASS;
+    return LASER_ACCURACY * pass;
+}
+
+let corridor: number[] = [];
+let cAx = 0, cAy = 0, cDx = 0, cDy = 0, cLen2 = 0, cTick = 0, cSkip = -1;
+let cIndex: NearIndex | undefined;
+const visitCorridor = (i: number, x: number, y: number): void => {
+    if (i === cSkip || rockTaken(cIndex!.field, i, cTick)) return;
+    // Distance from the rock's centre to the segment, against the corridor plus its radius.
+    const px = x - cAx;
+    const py = y - cAy;
+    let u = cLen2 > 0 ? (px * cDx + py * cDy) / cLen2 : 0;
+    if (u < 0) return; // behind the shooter: not in the way
+    if (u > 1) u = 1; // past the target: near the way, it counts
+    const ex = px - u * cDx;
+    const ey = py - u * cDy;
+    const reach = LASER_CORRIDOR + cIndex!.field.radius[i];
+    if (ex * ex + ey * ey <= reach * reach) corridor.push(i);
+};
+
+/**
+ * The rocks in the way of a bolt from (ax, ay) to (bx, by) at `tick`: each whose circle comes within
+ * LASER_CORRIDOR of the segment and whose centre is not behind the shooter, but `skip` (a rock that is the target) and any rock already gone or
+ * due to break (`rockTaken`). Written into `out` (cleared first) in index order; returns how many.
+ */
+export function rocksInTheWay(index: NearIndex, tick: number, ax: number, ay: number, bx: number, by: number, out: number[], skip = -1): number {
+    out.length = 0;
+    corridor = out;
+    cIndex = index;
+    cAx = ax; cAy = ay; cDx = bx - ax; cDy = by - ay;
+    cLen2 = cDx * cDx + cDy * cDy;
+    cTick = tick;
+    cSkip = skip;
+    const half = Math.sqrt(cLen2) / 2;
+    asteroidsNear(index, tick, ax + cDx / 2, ay + cDy / 2, half + LASER_CORRIDOR, visitCorridor);
+    cIndex = undefined;
+    out.sort((a, b) => a - b);
+    return out.length;
 }

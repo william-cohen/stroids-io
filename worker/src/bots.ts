@@ -1,5 +1,5 @@
 import {
-    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, SHIP_RADIUS, SPAWN_CLEAR, TICK_RATE, TURN_PER_TICK, THRUST, DRAG,
+    ANGLE_UNITS, GAME_SIZE, INPUT_FIRE_LASER, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, SHIP_RADIUS, SPAWN_CLEAR, TICK_RATE, TURN_PER_TICK, THRUST, DRAG,
     VIEW_RADIUS, angleDelta, asteroidsNear, mix32, mulberry32, wrapAngle,
     type InputBits, type NearIndex, type ShipState,
 } from '@stroids/shared';
@@ -50,6 +50,8 @@ export interface BotHost<H extends BotShip> {
      * is being locked tries to break the lock instead of whatever it was doing.
      */
     lockedBy?(bot: H): BotShip | undefined;
+    /** Whether the bot holds a complete lock on a ship and its laser is ready at tick `t` (#76). */
+    canFire?(bot: H, t: number): boolean;
     /** Bring the dead bot back at `at` on tick `t`, as `Lives.step` would at a point of its own. */
     respawn(bot: H, t: number, at: { x: number; y: number }): void;
     /** Whether this ship is still in the world: one that left is no target, whatever its frozen ship says. */
@@ -164,6 +166,8 @@ interface Rec<H extends BotShip> {
     dead: boolean;
     /** Not watching the rocks until then. */
     distractedUntil: number;
+    /** When it presses fire on the lock it has now (Infinity: no lock it can fire on). */
+    fireAt: number;
     /** The last think, for the scripts that ask why a bot died. */
     last: { t: number; worst: number; soonest: number; lapsed: boolean; mode: Mode };
 }
@@ -246,7 +250,7 @@ export class Bots<H extends BotShip> {
             h, name, rand, temper, mode: 'wander', target: undefined, until: 0, calmUntil: this.host.tick + 60 + Math.floor(rand() * 150),
             wx: at.x, wy: at.y, waypointUntil: 0, aim: h.ship.angle, thrust: false, cone: 600,
             nextThink: this.host.tick + Math.floor(rand() * temper.react), coastUntil: 0, side: rand() < 0.5 ? 1 : -1,
-            turning: 0, hold: 0, dead: false, distractedUntil: 0,
+            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity,
             last: { t: 0, worst: 0, soonest: Infinity, lapsed: false, mode: 'wander' },
         };
         h.ship.angle = wrapAngle(Math.floor(rand() * ANGLE_UNITS));
@@ -369,11 +373,20 @@ export class Bots<H extends BotShip> {
     }
 
     /**
-     * The place for a bot to press fire. #76 adds the bit; a brain that wants to shoot will
-     * return it here when its target is locked. Until then bots only hold ships in their arc.
+     * Fire once it has a ship locked and its laser ready, but not at once: a person sees the lock
+     * close, then presses. The wait is rolled each time from its temper, its reaction time and a
+     * share more for a calm bot (about 0.2 to 1.2 s), and it holds the key until the bolt goes.
      */
-    private fire(_rec: Rec<H>, _t: number): InputBits {
-        return 0;
+    private fire(rec: Rec<H>, t: number): InputBits {
+        if (!this.host.canFire?.(rec.h, t)) {
+            rec.fireAt = Infinity;
+            return 0;
+        }
+        if (rec.fireAt === Infinity) {
+            const tp = rec.temper;
+            rec.fireAt = t + tp.react + Math.floor(rec.rand() * tp.react * 2 * (1.2 - tp.aggression));
+        }
+        return t >= rec.fireAt ? INPUT_FIRE_LASER : 0;
     }
 
     /** It has just come back from the dead: a new fight, a new road. */

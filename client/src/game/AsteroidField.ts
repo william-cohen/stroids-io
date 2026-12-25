@@ -1,5 +1,5 @@
 import { Sprite, type Container, type Spritesheet } from 'pixi.js';
-import { MAX_NEAR_RADIUS, asteroidsNear, isSpecial, makeField, makeNearIndex } from '@stroids/shared';
+import { MAX_NEAR_RADIUS, asteroidsNear, isSpecial, makeNearIndex, type AsteroidField as Field } from '@stroids/shared';
 
 const TEXTURES = ['rock1.png', 'rock2.png', 'rock3.png'];
 const TAU = Math.PI * 2;
@@ -17,9 +17,9 @@ interface Camera {
  * Draws the asteroids you can see. They are never sent by the server: each frame this asks the
  * shared field (`asteroidsNear`) for the rocks in view at the current tick, so every client
  * agrees, and one sprite per rock is made the first time it comes into view and reused after.
+ * It draws the Session's own field, so a broken rock (which that field knows of) isn't drawn.
  */
 class AsteroidField {
-    private readonly field;
     /** This drawing code's own index, so it never fights prediction or the server over the cells. */
     private readonly near;
     private readonly sprites: Array<Sprite | undefined>;
@@ -28,9 +28,8 @@ class AsteroidField {
     private seen: Uint8Array;
     private tick = 0;
 
-    /** `seed` is the world's, from the server's Welcome. */
-    constructor(private readonly container: Container, private readonly sheet: Spritesheet, readonly seed: number) {
-        this.field = makeField(seed);
+    /** `field` is the Session's, built from the server's Welcome. */
+    constructor(private readonly container: Container, private readonly sheet: Spritesheet, readonly field: Field) {
         this.near = makeNearIndex(this.field);
         this.sprites = new Array(this.field.count);
         this.shown = new Uint8Array(this.field.count);
