@@ -1,8 +1,16 @@
 // Load test: N bots, each a real client Session (clock, prediction, interpolation) on a real WebSocket,
 // ramping up in steps against one World. Prints a table every --window seconds and a summary per step.
 //
-//   npm run dev --workspace worker -- --var MAX_PLAYERS:1000 --port 8841     (a local World with a raised cap)
+//   X_LOCAL_EXPLORER=false X_LOCAL_OBSERVABILITY=false npm run dev --workspace worker -- --var MAX_PLAYERS:1000 --port 8841
 //   npm run load --workspace worker -- --url ws://localhost:8841/ws --steps 50,100,200,400 --layout spread
+//
+// Start wrangler with those two X_LOCAL variables set. Wrangler 4.177 run by an AI agent turns on a local
+// "explorer" that records a trace for every WebSocket message; past about 15 MB/s of snapshots it backs up
+// ("error exporting spans to the OTLP collector") and wedges the World. That is the tool, not the game.
+//
+// One Node process drives about 250 bots that see few others (spread) or 100 that see many (clumped) before its
+// own CPU shows in "lg lag p99". For more, start several processes at once with --index-base 0, 1000, 2000 ...
+// (only the first needs --pid and the stats route: give the rest --stats-url none) and add their columns.
 //
 // Everything needed to read a result comes from the client side (snapshot rate and intervals, bytes, RTT,
 // closes), so the same command works against a deployed World. Against `wrangler dev` (ENV=development) it
@@ -396,7 +404,7 @@ let lastStats: { counters: Record<string, number> } | undefined;
 async function fetchServer(ticks: number): Promise<ServerRow | undefined> {
     if (!statsUrl) return undefined;
     try {
-        const res = await fetch(`${statsUrl}?ticks=${ticks}`, { signal: AbortSignal.timeout(8000) });
+        const res = await fetch(`${statsUrl}?ticks=${ticks}`, { signal: AbortSignal.timeout(4000) });
         if (!res.ok) return undefined;
         const j = (await res.json()) as {
             players: number; sockets: number;
