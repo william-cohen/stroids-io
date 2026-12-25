@@ -102,14 +102,14 @@ describe('life mispredictions come from the first moments after joining, and onl
     it.each([
         { lagMs: 200, jitterMs: 30 },
         { lagMs: 400, jitterMs: 60 },
-    ])('thrusting from the first frame at $lagMs ms lag: the shield or linger mispredicts only while the first inputs arrive late, then never', async (net) => {
+    ])('thrusting from the first frame at $lagMs ms lag: the shield or linger never mispredicts after the first 3 s', async (net) => {
         const sim = await startSim();
         const cs = Array.from({ length: 4 }, (_, i) => sim.join({ ...net, seed: 10 + i }));
         cs.forEach((c) => { c.bits = INPUT_THRUST; });
         await sim.run(3000);
         const settled = cs.map((c) => c.session.predictor.lifeMispredictions);
-        // The first inputs were stamped for ticks the server had already run: it dropped them as late.
-        expect(sim.stats().droppedLate).toBeGreaterThan(0);
+        // The first inputs used to be stamped for ticks the server had already run, and dropped as late (#64); now they are not.
+        expect(sim.stats().droppedLate).toBe(0);
         cs.forEach((c, i) => sim.wander(c, 500 + i));
         await sim.run(60_000);
         expect(cs.map((c) => c.session.predictor.lifeMispredictions)).toEqual(settled);
