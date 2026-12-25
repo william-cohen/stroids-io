@@ -125,6 +125,12 @@ workerd (a golden-hash test checks this).
   hides the jump in a render offset that fades over about 100 ms.
 - **Asteroids** are a pure function of the world's seed and the tick, so they are never sent.
   The client draws them at its predicted tick, the same moment its ship is in.
+- **Bots** are ships with no socket, flown by the World itself (`worker/src/bots.ts`): each tick a bot's brain returns
+  the same input bits a keyboard would, and they go through the same `stepPlayer` as anyone's. Clients draw them like
+  any other ship, from the snapshot, under a `[bot] Name`; nothing about a bot is predicted, so nothing in the netcode
+  changes. They exist only while a person is connected (the first Hello adds them, the last leave removes them, so an
+  empty world still sleeps), 16 of them, one fewer for each person past the fourth. `BOTS=n` overrides the 16; tests and
+  load runs use `BOTS=0`. They never count toward `MAX_PLAYERS`.
 - **The Durable Object sleeps when empty.** The tick loop runs only while someone is connected.
 
 ## Protocol

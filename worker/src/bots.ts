@@ -200,7 +200,8 @@ export class Bots<H extends BotShip> {
     private margin = 0;
     private found = false;
 
-    constructor(private readonly host: BotHost<H>, seed: number, readonly target: number = BOT_TARGET) {
+    /** `target` is what `botsWanted` starts from; tests and the cost benchmark change it. */
+    constructor(private readonly host: BotHost<H>, seed: number, public target: number = BOT_TARGET) {
         this.seeds = mix32(seed, 0xb075);
         this.rand = mulberry32(this.seeds);
         this.field = host.index.field;
@@ -394,23 +395,18 @@ export class Bots<H extends BotShip> {
         const locker = this.host.lockedBy?.(rec.h);
         if (locker) {
             // Someone has a lock on it: get out of their arc, hard, and put the fight second.
-            const r = this.breakLock(rec, locker);
-            aim = r.aim;
+            aim = this.breakLock(rec, locker).aim;
             thrust = true;
             cone = 1100;
             this.stats.lockBreaks++;
-        } else if (rec.mode === 'engage' && !this.stillFighting(rec, t)) {
-            rec.mode = 'wander';
-            rec.target = undefined;
-            rec.calmUntil = t + Math.floor((2 + 8 * rec.rand()) * TICK_RATE * (1.6 - tp.aggression));
-        }
-        if (rec.mode === 'wander' && t >= rec.calmUntil) this.pickFight(rec, t);
-        if (rec.mode === 'engage' && rec.target) {
-            const r = this.engage(rec, t);
-            aim = r.aim;
-            thrust = r.thrust;
         } else {
-            const r = this.wander(rec, t);
+            if (rec.mode === 'engage' && !this.stillFighting(rec, t)) {
+                rec.mode = 'wander';
+                rec.target = undefined;
+                rec.calmUntil = t + Math.floor((2 + 8 * rec.rand()) * TICK_RATE * (1.6 - tp.aggression));
+            }
+            if (rec.mode === 'wander' && t >= rec.calmUntil) this.pickFight(rec, t);
+            const r = rec.mode === 'engage' && rec.target ? this.engage(rec, t) : this.wander(rec, t);
             aim = r.aim;
             thrust = r.thrust;
         }
