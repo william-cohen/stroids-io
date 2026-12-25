@@ -8,19 +8,40 @@ export const KEY = 26;
 
 export const isPhone = (w: number): boolean => w < PHONE_WIDTH;
 
-/** Where the warning's first line sits. */
-export const warnY = (w: number, h: number): number => (isPhone(w) ? 112 : Math.round(h * 0.12));
+/**
+ * Where the warning's first line sits: slot 0 at the top, or slot 1 lower down, where it goes
+ * while a ship is in slot 0 (so the words never run through one).
+ */
+export const warnY = (w: number, h: number, slot = 0): number => (isPhone(w) ? 112 : Math.round(h * 0.12)) + slot * 130;
 
-type Rect = [number, number, number, number];
+/** The warning's words, round its first line at `y`: half as wide as it may grow, and its two lines. */
+export const warnRect = (w: number, y: number): Rect => (isPhone(w) ? [20, y - 22, w - 20, y + 50] : [w / 2 - 330, y - 30, w / 2 + 330, y + 56]);
+
+/** The desktop corner block: name, score, the weapon rows, thrusters. */
+export const cornerRect = (h: number): Rect => [0, h - M - KEY - 64 - 60, 400, h];
+
+/** Whether a circle at (x, y) of radius r touches rectangle `b`. */
+export function circleInRect(b: Rect, x: number, y: number, r: number): boolean {
+    const dx = Math.max(b[0] - x, 0, x - b[2]), dy = Math.max(b[1] - y, 0, y - b[3]);
+    return dx * dx + dy * dy < r * r;
+}
+
+/** The death screen's words (its ring is left alone: the rock that got you shows there). */
+export function deathRect(w: number, h: number): Rect {
+    const ph = isPhone(w), cy = ph ? h / 2 - 20 : h / 2;
+    return ph ? [16, cy + 72, w - 16, cy + 160] : [w / 2 - 300, cy + 84, w / 2 + 300, cy + 150];
+}
+
+export type Rect = [number, number, number, number];
 
 /**
  * Rectangles (CSS px, x0 y0 x1 y1) where the HUD has text: the cone fades under them, and rocks
  * behind them are drawn fainter, so text never fights the game.
  */
-export function quietRects(w: number, h: number): Rect[] {
-    const y = warnY(w, h);
-    if (isPhone(w)) return [[0, 0, 230, 110], [w - 260, 0, w, 66], [0, h - 200, w, h], [20, y - 22, w - 20, y + 50]];
-    return [[0, h - M - KEY - 64 - 40, 440, h], [w - M - 300, 0, w, 112], [w - 80, h - 80, w, h], [w / 2 - 330, y - 30, w / 2 + 330, y + 56]];
+export function quietRects(w: number, h: number, slot = 0, dead = false): Rect[] {
+    const warn = warnRect(w, warnY(w, h, slot)), extra: Rect[] = dead ? [deathRect(w, h)] : [];
+    if (isPhone(w)) return [[0, 0, 230, 110], [w - 260, 0, w, 66], [0, h - 200, w, h], warn, ...extra];
+    return [[0, h - M - KEY - 64 - 40, 440, h], [w - M - 300, 0, w, 112], [w - 80, h - 80, w, h], warn, ...extra];
 }
 
 /**

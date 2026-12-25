@@ -64,9 +64,10 @@ export class HudFeed {
     }
 
     /** One of our own bolts landed: its word goes in the feedback slot. */
-    onLanded(shot: Shot, absorbed: boolean, nowMs: number): void {
+    /** `past`: a rock behind the target took the bolt, which reads as a miss. */
+    onLanded(shot: Shot, absorbed: boolean, nowMs: number, past = false): void {
         if (absorbed) addNote(this.state, 'SHIELDED', PALETTE.blue, nowMs);
-        else if (shot.result === ShotResult.Wide) addNote(this.state, 'MISS', PALETTE.grey, nowMs);
+        else if (shot.result === ShotResult.Wide || past) addNote(this.state, 'MISS', PALETTE.grey, nowMs);
         else if (shot.result === ShotResult.Rock) addNote(this.state, 'BLOCKED', PALETTE.grey, nowMs);
         // The score itself rises when the Points effect lands.
         else addNote(this.state, `KILL +${KILL_POINTS}`, PALETTE.green, nowMs);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { INPUT_LEFT, INPUT_THRUST } from '@stroids/shared';
-import { HowtoState, SEEN_KEY, type KeyValueStore } from './state';
+import { CARD, HowtoState, SEEN_KEY, type KeyValueStore } from './state';
 
 function memory(): KeyValueStore & { data: Map<string, string> } {
     const data = new Map<string, string>();
@@ -22,12 +22,21 @@ describe('HowtoState', () => {
         expect(state.up).toBe(true);
         state.observe(INPUT_LEFT | INPUT_THRUST);
         expect(state.up).toBe(false);
-        expect(store.data.get(SEEN_KEY)).toBe('1');
+        expect(store.data.get(SEEN_KEY)).toBe(CARD);
     });
 
     it('does not come back on a later visit', () => {
         const store = memory();
         new HowtoState(store, () => {}).dismiss();
+        expect(new HowtoState(store, () => {}).up).toBe(false);
+    });
+
+    it('is up once more for a player who dismissed the card before combat, and then not again', () => {
+        const store = memory();
+        store.data.set(SEEN_KEY, '1');
+        const state = new HowtoState(store, () => {});
+        expect(state.up).toBe(true);
+        state.observe(INPUT_THRUST);
         expect(new HowtoState(store, () => {}).up).toBe(false);
     });
 
@@ -43,7 +52,7 @@ describe('HowtoState', () => {
         state.dismiss();
         state.toggle();
         expect(state.up).toBe(true);
-        expect(store.data.get(SEEN_KEY)).toBe('1');
+        expect(store.data.get(SEEN_KEY)).toBe(CARD);
         state.toggle();
         expect(state.up).toBe(false);
     });

@@ -30,6 +30,10 @@ export class Threats {
     private readonly wm2: Line;
     /** What the warning says, for scripts. */
     warning = '';
+    /** Where each off-screen attacker's pointer is this frame, and its size: your own lock on one sits on it. */
+    readonly pointers = new Map<number, { x: number; y: number; a: number; sz: number }>();
+    private slot = 0;
+    private back: number | undefined;
 
     constructor(private readonly world: Container, private readonly top: Container) {
         this.glow = new Shape(top);
@@ -42,10 +46,14 @@ export class Threats {
 
     /**
      * `toScreen` maps a world point to the screen; `me` is your ship on screen (undefined: dead,
-     * which shows none of this).
+     * which shows none of this); `slot` the warning's (`warnY`); `back` the ship you are locking, whose
+     * pointer leaves room for yours.
      */
-    draw(threats: readonly HudThreat[], missileInbound: boolean, me: { x: number; y: number } | undefined, toScreen: (x: number, y: number) => { x: number; y: number }, nowMs: number, w: number, h: number): void {
+    draw(threats: readonly HudThreat[], missileInbound: boolean, me: { x: number; y: number } | undefined, toScreen: (x: number, y: number) => { x: number; y: number }, nowMs: number, w: number, h: number, slot = 0, back?: number): void {
         const t = nowMs / 1000;
+        this.slot = slot;
+        this.back = back;
+        this.pointers.clear();
         for (const m of this.marks.values()) m.seen = false;
         const ts = me ? rankThreats(threats) : [];
         this.drawWarning(ts, missileInbound && !!me, w, h);
@@ -123,9 +131,12 @@ export class Threats {
             if (e.x < 360 && e.y > h - 200) e.y = h - 210;
             if (e.x > w - 330 && e.y < 130) e.y = 140;
             // And below the warning: there always is one while someone locks you.
-            if (Math.abs(e.x - w / 2) < 360) e.y = Math.max(e.y, warnY(w, h) + 76);
+            if (Math.abs(e.x - w / 2) < 360) e.y = Math.max(e.y, warnY(w, h, this.slot) + 76);
         }
         const sz = k.locked ? 24 : 18;
+        this.pointers.set(k.id, { x: e.x, y: e.y, a: e.a, sz });
+        // Your own lock's arc goes round this pointer: the name moves out past it.
+        const room = this.back === k.id ? 10 : 0;
         const tri = xf([sz, 0, -sz * 0.7, -sz * 0.85, -sz * 0.7, sz * 0.85], 0, 0);
         const g = m.ptr.draw(k.locked ? 'L' : 'l', (gg) => (k.locked ? polyF(gg, tri, col, 1) : poly(gg, tri, true, 3, col, 1)));
         g.position.set(e.x, e.y);
@@ -138,15 +149,15 @@ export class Threats {
         if (side) {
             // Under the arrow, flush with the screen's edge: beside it, the name would run over your
             // own ship on a phone, and over your own pointer's hit chance when you lock them back.
-            m.name.set(namePieces(k.name, col), { size: 13, ax: cs > 0 ? 1 : 0, ls: 0.5, st: 4, maxW: w / 2 - 70 }, cs > 0 ? w - 8 : 8, e.y + sz + 14);
+            m.name.set(namePieces(k.name, col), { size: 13, ax: cs > 0 ? 1 : 0, ls: 0.5, st: 4, maxW: w / 2 - 70 }, cs > 0 ? w - 8 : 8, e.y + sz + 14 + room);
         } else {
             m.name.set(namePieces(k.name, col), { size: 13, ax: side ? (cs > 0 ? 1 : 0) : 0.5, ls: 0.5, st: 4 },
-                side ? e.x - cs * (sz + 12) : clamp(e.x, 70, w - 70), side ? e.y : e.y - Math.sin(e.a) * (sz + 16));
+                side ? e.x - cs * (sz + 12) : clamp(e.x, 70, w - 70), side ? e.y : e.y - Math.sin(e.a) * (sz + 16 + room));
         }
     }
 
     private drawWarning(ts: readonly HudThreat[], inbound: boolean, w: number, h: number): void {
-        const ph = isPhone(w), cx = w / 2, y0 = warnY(w, h), maxW = ph ? w - 32 : 2 * (w - 24 - 272 - w / 2);
+        const ph = isPhone(w), cx = w / 2, y0 = warnY(w, h, this.slot), maxW = ph ? w - 32 : 2 * (w - 24 - 272 - w / 2);
         if (inbound) {
             this.w1.hide();
             this.w2.hide();

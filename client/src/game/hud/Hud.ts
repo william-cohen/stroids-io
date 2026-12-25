@@ -6,7 +6,7 @@ import { Corner } from './Corner';
 import { Reticle } from './Reticle';
 import { Threats } from './Threats';
 import { Shape } from './draw';
-import { quietRects, rockAlpha } from './layout';
+import { circleInRect, cornerRect, isPhone, quietRects, rockAlpha, warnRect, warnY } from './layout';
 
 /**
  * The HUD (#73, BC1 "Cone"), drawn over the game with no panels: the lock cone round your ship
@@ -32,6 +32,10 @@ export class Hud {
     private rects = quietRects(1, 1);
     private rectsFor = '';
     private readonly attackers = new Set<number>();
+    /** The warning's slot (0 top, 1 lower while a ship is in the top one), what the rocks fade under, and the corner block's fade. */
+    private slot = 0;
+    private dead = false;
+    private cornerFade = 1;
 
     /** `world` is the camera (the cone goes in it at index `underIndex`); `screen` a container over everything. */
     constructor(world: Container, underIndex: number, screen: Container) {
@@ -64,9 +68,11 @@ export class Hud {
         this.under.position.set(view.x - w / 2 / view.scale, view.y - h / 2 / view.scale);
 
         const mine = me.alive ? toScreen(me.x, me.y) : undefined;
+        this.dead = !me.alive;
+        this.slot = s.threats.length || s.missileInbound ? this.warnSlot(s, toScreen) : 0;
         if (mine) {
             const mode: ConeMode = s.lock?.locked ? 'locked' : s.lock ? 'locking' : s.candidate ? 'candidate' : 'idle';
-            this.cone.draw(mine.x, mine.y, me.angle, view.scale, mode, w, h);
+            this.cone.draw(mine.x, mine.y, me.angle, view.scale, mode, w, h, this.slot);
         } else this.cone.hide();
 
         this.attackers.clear();
@@ -74,20 +80,49 @@ export class Hud {
         const lock = me.alive ? s.lock : undefined;
         const at = lock ? toScreen(lock.x, lock.y) : undefined;
         const armed = s.laser.owned && s.laser.left <= 0 && !!lock?.inCone;
-        this.reticle.draw(lock, at, armed, !!lock && lock.kind === 'ship' && this.attackers.has(lock.id), s.nowMs, w, h);
-        this.threats.draw(s.threats, s.missileInbound, mine, toScreen, s.nowMs, w, h);
+        const shared = !!lock && lock.kind === 'ship' && this.attackers.has(lock.id);
+        this.threats.draw(s.threats, s.missileInbound, mine, toScreen, s.nowMs, w, h, this.slot, shared ? lock!.id : undefined);
+        this.reticle.draw(lock, at, armed, shared, s.nowMs, w, h, shared ? this.threats.pointers.get(lock!.id) : undefined, this.slot);
         this.tags.draw(s.ships, me, lock?.kind === 'ship' ? lock.id : undefined, this.attackers, toScreen, w, h);
         this.notes.draw(s.notes, mine, s.nowMs);
-        this.corner.draw(s);
+        // Your target, or a ship locking you, down in the corner block: the block steps back to 30%.
+        let behind = false;
+        if (mine && !isPhone(w)) {
+            const box = cornerRect(h);
+            if (at && lock) behind = circleInRect(box, at.x, at.y, 44);
+            for (const t of s.threats) if (!behind) {
+                const p = toScreen(t.x, t.y);
+                behind = circleInRect(box, p.x, p.y, 50);
+            }
+        }
+        this.cornerFade += ((behind ? 0.3 : 1) - this.cornerFade) * 0.25;
+        this.corner.draw(s, this.cornerFade);
         this.top3.draw(s.top, w);
         this.death.draw(s);
     }
 
+    /**
+     * The warning's slot: the top one, unless a ship's ring is on its words and the lower one is
+     * clear. It goes back up only once the top is clear by a margin, so it doesn't flicker.
+     */
+    private warnSlot(s: HudState, toScreen: (x: number, y: number) => { x: number; y: number }): number {
+        const { width: w, height: h } = s;
+        const onSlot = (slot: number, margin: number): boolean => {
+            const box = warnRect(w, warnY(w, h, slot));
+            return s.ships.some((sh) => {
+                const p = toScreen(sh.x, sh.y);
+                return circleInRect(box, p.x, p.y, 56 + margin);
+            });
+        };
+        if (this.slot === 0) return onSlot(0, 0) && !onSlot(1, 0) ? 1 : 0;
+        return onSlot(0, 30) ? 1 : 0;
+    }
+
     /** How opaque a rock at screen (x, y), radius r, should be: 40% behind the HUD's text. */
     rockAlpha(x: number, y: number, r: number, w: number, h: number): number {
-        const key = `${w}|${h}`;
+        const key = `${w}|${h}|${this.slot}|${this.dead}`;
         if (key !== this.rectsFor) {
-            this.rects = quietRects(w, h);
+            this.rects = quietRects(w, h, this.slot, this.dead);
             this.rectsFor = key;
         }
         return rockAlpha(this.rects, x, y, r);

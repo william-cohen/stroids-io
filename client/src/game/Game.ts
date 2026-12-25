@@ -402,7 +402,7 @@ class Game {
             bubbles = new BubbleView(camera);
             dropsView = new DropsView(camera, (text, color, nowMs) => addNote(feed.state, text, color, nowMs));
             bolts = new BoltView(camera);
-            bolts.onLanded = (shot, absorbed) => feed.onLanded(shot, absorbed, performance.now());
+            bolts.onLanded = (shot, absorbed, past) => feed.onLanded(shot, absorbed, performance.now(), past);
 
             if (IS_MOBILE) {
                 mobile = new MobileControls(CANVAS_WIDTH, CANVAS_HEIGHT);

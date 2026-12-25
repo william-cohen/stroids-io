@@ -1,7 +1,7 @@
 import type { Container } from 'pixi.js';
 import { LOCK_ARC, LOCK_RANGE, angleToRadians } from '@stroids/shared';
 import { Shape, arc, ln, polyF } from './draw';
-import { quiet, quietRects } from './layout';
+import { isPhone, quiet, quietRects } from './layout';
 import { PALETTE } from './palette';
 
 /** The server's own lock rule: 30° each side of the nose, out to LOCK_RANGE. The edges are where `inArc` starts and stops. */
@@ -24,10 +24,10 @@ export class Cone {
     }
 
     /** Draw round screen (x, y), nose at `angle` radians, at `scale` px per world unit. */
-    draw(x: number, y: number, angle: number, scale: number, mode: ConeMode, w: number, h: number): void {
+    draw(x: number, y: number, angle: number, scale: number, mode: ConeMode, w: number, h: number, slot = 0): void {
         // A thousandth of a radian is a third of a pixel at the far edge.
-        const key = `${Math.round(angle * 1000)}|${mode}|${Math.round(x)}|${Math.round(y)}|${scale.toFixed(3)}|${w}|${h}`;
-        this.shape.draw(key, (g) => paint(g, x, y, angle, scale * LOCK_RANGE, mode, quietRects(w, h)));
+        const key = `${Math.round(angle * 1000)}|${mode}|${Math.round(x)}|${Math.round(y)}|${scale.toFixed(3)}|${w}|${h}|${slot}`;
+        this.shape.draw(key, (g) => paint(g, x, y, angle, scale * LOCK_RANGE, mode, quietRects(w, h, slot), isPhone(w) ? 0.6 : 1));
     }
 
     hide(): void {
@@ -35,8 +35,9 @@ export class Cone {
     }
 }
 
-function paint(g: import('pixi.js').Graphics, x: number, y: number, a: number, range: number, mode: ConeMode, rects: ReturnType<typeof quietRects>): void {
-    const A = PALETTE.green, k = EDGE[mode], f = FILL[mode], q = (px: number, py: number) => quiet(rects, px, py);
+/** `fill` scales the fill: on a phone the cone covers half the screen, so its fill is lighter. */
+function paint(g: import('pixi.js').Graphics, x: number, y: number, a: number, range: number, mode: ConeMode, rects: ReturnType<typeof quietRects>, fill: number): void {
+    const A = PALETTE.green, k = EDGE[mode], f = FILL[mode] * fill, q = (px: number, py: number) => quiet(rects, px, py);
     const pts = [x, y];
     for (let i = 0; i <= 24; i++) {
         const an = a - HALF + (i / 24) * 2 * HALF;

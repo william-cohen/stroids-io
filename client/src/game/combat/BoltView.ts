@@ -10,6 +10,8 @@ const TRAIL = 70;
 /** A wide bolt passes this far to the side of its target, and flies on this long after. */
 const WIDE_OFFSET = 70;
 const WIDE_ON_MS = 250;
+/** A bolt going past its target into a rock passes at least this far from the target. */
+const PAST_CLEAR = 40;
 const SPARK_MS = 350;
 const SHARDS_MS = 600;
 /** A bolt that struck a ship is judged this many ticks after it lands (a snapshot's span), when the victim's new bubble state has reached the drawing. */
@@ -43,6 +45,8 @@ interface Flying {
     to: Point;
     /** Ms since it landed (wide: flying on). -1 until then. */
     landedMs: number;
+    /** A rock past what it was aimed at took it: drawn as a miss that goes on into the rock. */
+    past: boolean;
 }
 
 interface Burst { x: number; y: number; ageMs: number; lifeMs: number; color: number; rock: boolean; seed: number; absorbed?: boolean }
@@ -69,7 +73,7 @@ export class BoltView {
      * One of our own bolts has landed, for its word in the HUD's feedback slot: a miss or a rock on
      * the frame it is drawn landing, a ship once its bubble has said whether it took the bolt.
      */
-    onLanded: (shot: Shot, absorbed: boolean) => void = () => {};
+    onLanded: (shot: Shot, absorbed: boolean, past: boolean) => void = () => {};
 
     constructor(camera: Container) {
         camera.addChild(this.g);
@@ -92,7 +96,15 @@ export class BoltView {
         const to = this.aimAt(shot, scene) ?? from;
         if (!from || !to) return; // neither end in view
         if (startTick >= shot.landTick) this.shown.late++;
-        this.flying.push({ shot, from: { x: from.x, y: from.y }, startTick, predicted, side: shot.fireTick % 2 ? 1 : -1, to: { x: to.x, y: to.y }, landedMs: -1 });
+        // Past the target or not is judged where the rock will be when the bolt gets there.
+        const aim = shot.result === ShotResult.Rock ? this.aimedAt(shot, scene) : undefined;
+        let past = false;
+        if (aim) {
+            const end = { x: 0, y: 0 };
+            asteroidAt(scene.field, shot.struck, shot.landTick, end);
+            past = along(from, aim, end) > 1;
+        }
+        this.flying.push({ shot, from: { x: from.x, y: from.y }, startTick, predicted, side: shot.fireTick % 2 ? 1 : -1, to: { x: to.x, y: to.y }, landedMs: -1, past });
         this.shown.bolts++;
     }
 
@@ -144,6 +156,15 @@ export class BoltView {
         if (to) { f.to.x = to.x; f.to.y = to.y; }
         const color = (shot.aimKind === LockKind.Ship && shot.aimId === scene.you) || (shot.struck === scene.you && shot.result === ShotResult.Ship) ? AT_US : BOLT;
         if (progress < 1) {
+            // Past its target into a rock: by the target's side (clear of it), then on to the rock.
+            const via = f.past ? this.besideAim(f, scene) : undefined;
+            if (via) {
+                const l1 = Math.hypot(via.x - f.from.x, via.y - f.from.y), l2 = Math.hypot(f.to.x - via.x, f.to.y - via.y);
+                const d = progress * (l1 + l2);
+                if (d <= l1) drawHead(this.g, f.from, f.from.x + (via.x - f.from.x) * (d / l1), f.from.y + (via.y - f.from.y) * (d / l1), color, 1);
+                else drawHead(this.g, via, via.x + (f.to.x - via.x) * ((d - l1) / l2), via.y + (f.to.y - via.y) * ((d - l1) / l2), color, 1);
+                return true;
+            }
             const x = f.from.x + (f.to.x - f.from.x) * progress;
             const y = f.from.y + (f.to.y - f.from.y) * progress;
             drawHead(this.g, f.from, x, y, color, 1);
@@ -151,7 +172,7 @@ export class BoltView {
         }
         if (f.landedMs < 0) {
             f.landedMs = 0;
-            if (shot.shooter === scene.you && shot.result !== ShotResult.Ship) this.onLanded(shot, false);
+            if (shot.shooter === scene.you && shot.result !== ShotResult.Ship) this.onLanded(shot, false, f.past);
             if (shot.result === ShotResult.Ship) {
                 // Spark or absorbed? The victim's bubble says, once its state past the landing is drawn.
                 this.landed.push({ shot, from: f.from, at: { x: f.to.x, y: f.to.y }, predicted: f.predicted, color });
@@ -178,11 +199,11 @@ export class BoltView {
             // Six arcs out of the bubble, starting from the side the bolt came from.
             const ang = Math.atan2(l.from.y - to.y, l.from.x - to.x);
             this.bursts.push({ x: to.x, y: to.y, ageMs: 0, lifeMs: ABSORBED_MS, color: ABSORBED, rock: false, seed: ang, absorbed: true });
-            if (shot.shooter === scene.you) this.onLanded(shot, true);
+            if (shot.shooter === scene.you) this.onLanded(shot, true, false);
             this.shown.absorbed++;
         } else {
             this.bursts.push({ x: to.x, y: to.y, ageMs: 0, lifeMs: SPARK_MS, color: l.color, rock: false, seed: shot.fireTick });
-            if (shot.shooter === scene.you) this.onLanded(shot, false);
+            if (shot.shooter === scene.you) this.onLanded(shot, false, false);
             this.shown.hits++;
         }
     }
@@ -192,6 +213,31 @@ export class BoltView {
         if (id === scene.you) return scene.own;
         const track = scene.interp.get(id);
         return track?.drawn ? track.pose : undefined;
+    }
+
+    /** Where what the bolt was aimed at is drawn now (undefined: not drawn). */
+    private aimedAt(shot: Shot, scene: Scene): Point | undefined {
+        if (shot.aimKind === LockKind.Rock) {
+            const p = { x: 0, y: 0 };
+            asteroidAt(scene.field, shot.aimId, Math.min(scene.tick, shot.landTick), p);
+            return p;
+        }
+        return this.shipAt(shot.aimId, scene);
+    }
+
+    /**
+     * For a bolt going past its target into a rock: a point beside the target, on the rock's side,
+     * when the straight line to the rock would pass through the target (else undefined: fly straight).
+     */
+    private besideAim(f: Flying, scene: Scene): Point | undefined {
+        const aim = this.aimedAt(f.shot, scene);
+        if (!aim) return undefined;
+        const dx = f.to.x - f.from.x, dy = f.to.y - f.from.y, d = Math.hypot(dx, dy) || 1;
+        // The target's side of the line to the rock, and how far it is from it.
+        const off = ((aim.x - f.from.x) * -dy + (aim.y - f.from.y) * dx) / d;
+        if (Math.abs(off) >= PAST_CLEAR) return undefined;
+        const s = off > 0 ? -1 : off < 0 ? 1 : f.side, ax = aim.x - f.from.x, ay = aim.y - f.from.y, da = Math.hypot(ax, ay) || 1;
+        return { x: aim.x - (ay / da) * PAST_CLEAR * s, y: aim.y + (ax / da) * PAST_CLEAR * s };
     }
 
     /** Where the bolt ends now: the ship or rock it strikes, or beside what it was aimed at. */
@@ -216,6 +262,12 @@ export class BoltView {
         const side = shot.fireTick % 2 ? 1 : -1;
         return { x: aim.x - (dy / d) * WIDE_OFFSET * side, y: aim.y + (dx / d) * WIDE_OFFSET * side };
     }
+}
+
+/** How far along the line from `a` through `b` the point `p` is: 0 at a, 1 at b. */
+function along(a: Point, b: Point, p: Point): number {
+    const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+    return l2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0;
 }
 
 function drawHead(g: Graphics, from: Point, x: number, y: number, color: number, alpha: number): void {

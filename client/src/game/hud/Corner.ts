@@ -150,13 +150,14 @@ export class Corner {
         this.thrName = new Label(this.root, 0, 0.5);
     }
 
-    draw(s: HudState): void {
+    /** `fade` dims the desktop block (something you are fighting is behind it). */
+    draw(s: HudState, fade = 1): void {
         const { width: w, height: h, me } = s;
         const armed = !!s.lock?.locked;
         const lag = s.pingMs >= 120 ? `LAG ${Math.round(s.pingMs)} ms` : '';
         if (!isPhone(w)) {
             const yT = h - M - KEY, yE = yT - 32, yQ = yE - 32;
-            this.root.alpha = me.alive ? 1 : 0.5;
+            this.root.alpha = (me.alive ? 1 : 0.5) * fade;
             this.name.t.anchor.set(0, 1);
             this.name.set(me.name, { size: 12, fill: P.dim, ls: 1 }, M, yQ - 38);
             this.lag.t.anchor.set(0, 1);
