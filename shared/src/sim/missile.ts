@@ -20,9 +20,9 @@ import type { ShipState } from './ship';
 /** From one missile to the next (13 s). Ready when the launcher is picked up, and at every new life. */
 export const MISSILE_COOLDOWN_TICKS = 390;
 /** Units a tick. A ship's top speed is THRUST / DRAG, about 17, so a ship can outrun it. */
-export const MISSILE_SPEED = 12;
-/** Most it turns in a tick toward its target: 2.5°, in binary angle units. */
-export const MISSILE_TURN = Math.round((2.5 / 360) * ANGLE_UNITS);
+export const MISSILE_SPEED = 14;
+/** Most it turns in a tick toward its target: 3.5°, in binary angle units. */
+export const MISSILE_TURN = Math.round((3.5 / 360) * ANGLE_UNITS);
 /** It flies this long (5 s), then fizzles. */
 export const MISSILE_LIFE_TICKS = 150;
 /** Its collision circle. */

@@ -86,7 +86,7 @@ describe('missile feel', () => {
             out[name] = { hitPct: Math.round((100 * c.hit) / n), rockPct: Math.round((100 * c.rock) / n), expiredPct: Math.round((100 * c.expired) / n), rockDeathPct: Math.round((100 * c.rockDeath) / n) };
         }
         process.stdout.write(`${JSON.stringify(out)}\n`);
-        // At 12 a tick and 2.5° a tick (#79): most ships that don't run are caught; one that runs flat
+        // At 14 a tick and 3.5° a tick (#79): most ships that don't run are caught; one that runs flat
         // out from the start gets away (a ship's top speed is 17), if it misses the rocks.
         for (const name of ['holds course', 'turns', 'jinks']) expect(out[name].hitPct, name).toBeGreaterThan(55);
         expect(out.flees.hitPct).toBeLessThan(15);

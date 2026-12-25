@@ -161,7 +161,7 @@ describe('Missiles: firing', () => {
 });
 
 describe('Missiles: flight', () => {
-    it('starts ahead of the nose, flies 12 a tick and turns at most 2.5° a tick toward its target', () => {
+    it('starts ahead of the nose, flies 14 a tick and turns at most 3.5° a tick toward its target', () => {
         const a = shooter(5000, 5000);
         // The target sits 25° off the nose, inside the arc, and doesn't move.
         const b = ship(2, 5000 + 500 * Math.cos(25 * Math.PI / 180), 5000 + 500 * Math.sin(25 * Math.PI / 180));
@@ -179,7 +179,7 @@ describe('Missiles: flight', () => {
             turns.push(((now.angle - last.angle + ANGLE_UNITS / 2) & (ANGLE_UNITS - 1)) - ANGLE_UNITS / 2);
             last = { x: now.x, y: now.y, angle: now.angle };
         }
-        expect(Math.max(...turns.map(Math.abs))).toBe(Math.round(2.5 / 360 * ANGLE_UNITS));
+        expect(Math.max(...turns.map(Math.abs))).toBe(Math.round(3.5 / 360 * ANGLE_UNITS));
         expect(turns[0]).toBeGreaterThan(0); // toward the target, clockwise on screen
     });
 
