@@ -3,13 +3,15 @@ import { DROP_BLINK_TICKS, DropKind, KILL_POINTS, TELEGRAPH_TICKS, type Drop, ty
 import type { Interpolator } from '../../interp/Interpolator';
 import type { Session } from '../../net/Session';
 import { FONT, SIZE } from '../font';
-import { COLORS, ICON_R, NAMES, drawDropIcon } from './DropIcon';
+import { COLORS, ICON_R, LABEL, LABEL_DY, LABEL_RANGE, drawDropIcon } from './DropIcon';
 
 /** A drop that opens emerges over this many ticks (0.4 s): it takes the place of an explosion or a breaking rock, so it must not pop. */
 const GROW_TICKS = 12;
 /** How long a pickup note rises and fades (ms). */
 const NOTE_MS = 1400;
 const NOTE_RISE = 46;
+/** The name under a drop: Share Tech Mono once the HUD brings it, the game's own font until then. */
+const LABEL_STYLE = new TextStyle({ fontFamily: ['Share Tech Mono', FONT], fontSize: 12, fill: 0xffffff, align: 'center', letterSpacing: 1, stroke: { color: 0x000000, width: 3 } });
 const NOTE_STYLE = new TextStyle({ fontFamily: FONT, fontSize: SIZE.leader, fill: 0xffffff, align: 'center', stroke: { color: 0x000000, width: 3 } });
 
 /** Where a ship is drawn right now, for the pickup flight to land on. */
@@ -49,6 +51,7 @@ export class DropsView {
     private readonly g = new Graphics();
     private readonly flights: Flight[] = [];
     private readonly notes: Note[] = [];
+    private readonly labels = new Map<number, Text>();
     private gear: Gear | undefined;
     /** What the last frame showed, for scripts (window.__stroids). */
     shown: { drops: Array<{ id: number; kind: number; blinking: boolean }>; flights: number; notes: string[] } = { drops: [], flights: 0, notes: [] };
@@ -63,6 +66,8 @@ export class DropsView {
         this.flights.length = 0;
         for (const n of this.notes) n.text.destroy();
         this.notes.length = 0;
+        for (const t of this.labels.values()) t.destroy();
+        this.labels.clear();
         this.gear = undefined;
         this.shown = { drops: [], flights: 0, notes: [] };
     }
@@ -77,16 +82,28 @@ export class DropsView {
         session.takeTaken((t) => this.flights.push({ drop: t.drop, ship: t.ship, tick: t.tick }));
 
         const seen: typeof this.shown.drops = [];
+        const labelled = new Set<number>();
         for (const d of session.drops.values()) {
             if (tick < d.openTick || tick >= d.expiryTick) continue;
-            // The last 5 s blink; the rest breathes a little, so it reads as something to take.
+            // The last 5 s blink.
             const blinking = tick >= d.expiryTick - DROP_BLINK_TICKS;
             const on = !blinking || Math.floor(nowMs / 160) % 2 === 0;
-            const pulse = 1 + 0.08 * Math.sin(nowMs / 220 + d.id);
             // Just opened: it emerges over GROW_TICKS, fading and growing in, as the blast of a kill fades.
             const grow = Math.min(1, (tick - d.openTick + 1) / GROW_TICKS);
-            if (on) drawDropIcon(g, d.kind, d.x, d.y, pulse * (0.4 + 0.6 * grow), grow);
+            if (on) {
+                drawDropIcon(g, d.kind, d.x, d.y, grow, 1);
+                if (Math.hypot(d.x - own.x, d.y - own.y) < LABEL_RANGE) {
+                    labelled.add(d.id);
+                    this.label(d.id, d.kind, d.x, d.y);
+                }
+            }
             seen.push({ id: d.id, kind: d.kind, blinking });
+        }
+
+        for (const [id, t] of this.labels) {
+            if (labelled.has(id)) continue;
+            t.destroy();
+            this.labels.delete(id);
         }
 
         for (let i = this.flights.length - 1; i >= 0; i--) {
@@ -105,12 +122,25 @@ export class DropsView {
             const ease = k * k * (3 - 2 * k);
             const x = f.drop.x + (target!.x - f.drop.x) * ease;
             const y = f.drop.y + (target!.y - f.drop.y) * ease;
-            drawDropIcon(g, f.drop.kind, x, y, 1 - 0.55 * ease, 1 - 0.3 * ease);
+            drawDropIcon(g, f.drop.kind, x, y, 1, 1 - 0.3 * ease, 1 - 0.55 * ease);
         }
 
         this.noteChanges(session.predictor.state, own, nowMs);
         this.drawNotes(nowMs);
         this.shown = { drops: seen, flights: this.flights.length, notes: this.notes.map((n) => n.text.text) };
+    }
+
+    /** The name under drop `id`, made when the ship comes near and moved with the drop. */
+    private label(id: number, kind: DropKind, x: number, y: number): void {
+        let t = this.labels.get(id);
+        if (!t) {
+            t = new Text({ text: LABEL[kind], style: LABEL_STYLE });
+            t.anchor.set(0.5, 0);
+            t.tint = COLORS[kind];
+            this.camera.addChild(t);
+            this.labels.set(id, t);
+        }
+        t.position.set(x, y + LABEL_DY - 6);
     }
 
     /** A note for what just landed on our own ship: an upgrade (read off the loadout) or a drop's worth of points. */
