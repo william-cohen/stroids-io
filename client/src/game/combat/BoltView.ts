@@ -1,6 +1,7 @@
-import { Graphics, type Container } from 'pixi.js';
+import { Graphics, Text, TextStyle, type Container } from 'pixi.js';
 import { LockKind, ShotResult, asteroidAt, tookBolt, type AsteroidField, type Point, type RockBreak, type Shot } from '@stroids/shared';
 import type { Interpolator } from '../../interp/Interpolator';
+import { FONT, SIZE } from '../font';
 
 /** Plain until the new look (#73): bolts at us red, the rest cyan. */
 const AT_US = 0xff4060;
@@ -13,12 +14,13 @@ const SPARK_MS = 350;
 const SHARDS_MS = 600;
 /** A bolt that struck a ship is judged this many ticks after it lands (a snapshot's span), when the victim's new bubble state has reached the drawing. */
 const JUDGE_TICKS = 2;
-/** The bubble's radius (Bubble.ts), where an absorbed bolt flashes. */
-const BUBBLE_R = 30;
-const ABSORBED_MS = 300;
-const ABSORBED = 0x40e0ff;
 /** A break heard of more than this many ticks after it happened (the list after Welcome) isn't shown. */
 const STALE_BREAK_TICKS = 10;
+/** An absorbed bolt: six blue arcs pop out of the bubble over 0.5 s (#73). */
+const ABSORBED_MS = 500;
+const ABSORBED = 0x5ab4ff;
+/** The word the shooter sees, 84 px above its own ship, rising 8 px as it fades over 0.8 s (#73's feedback slot). */
+const NOTE_MS = 800;
 
 /** Where the drawing is this frame: our own ship's pose and both timelines. */
 export interface Scene {
@@ -61,6 +63,9 @@ export class BoltView {
     private readonly flying: Flying[] = [];
     private readonly bursts: Burst[] = [];
     private readonly landed: Landed[] = [];
+    /** The shooter's one-word result above its own ship ('SHIELDED'): #83's HUD will take this over (its `addNote`). */
+    private readonly note = new Text({ text: 'SHIELDED', style: new TextStyle({ fontFamily: FONT, fontSize: SIZE.enemy, fill: ABSORBED, align: 'center' }) });
+    private noteMs = -1;
     private readonly breaks: RockBreak[] = [];
     private readonly p: Point = { x: 0, y: 0 };
     /** What has been shown, for scripts (window.__stroids). */
@@ -68,6 +73,9 @@ export class BoltView {
 
     constructor(camera: Container) {
         camera.addChild(this.g);
+        this.note.anchor.set(0.5);
+        this.note.visible = false;
+        camera.addChild(this.note);
     }
 
     clear(): void {
@@ -76,6 +84,8 @@ export class BoltView {
         this.bursts.length = 0;
         this.landed.length = 0;
         this.breaks.length = 0;
+        this.noteMs = -1;
+        this.note.visible = false;
     }
 
     /** A shot heard of: its bolt starts now from where its shooter is drawn. */
@@ -100,6 +110,7 @@ export class BoltView {
     update(dtMs: number, scene: Scene): void {
         const g = this.g;
         g.clear();
+        this.updateNote(dtMs, scene);
         for (let i = this.breaks.length - 1; i >= 0; i--) {
             const b = this.breaks[i];
             if (scene.tick < b.tick) continue;
@@ -169,16 +180,35 @@ export class BoltView {
         const state = shot.struck === scene.you ? scene.own : scene.interp.get(shot.struck)?.pose;
         const to = this.shipAt(shot.struck, scene) ?? l.at;
         if (state && tookBolt({ bubble: !!state.bubble, bubbleReadyTick: state.bubbleReadyTick ?? 0 }, shot.landTick)) {
-            // Where the bolt met the bubble: on its ring, toward the shooter.
-            const dx = l.from.x - to.x;
-            const dy = l.from.y - to.y;
-            const d = Math.hypot(dx, dy) || 1;
-            this.bursts.push({ x: to.x + (dx / d) * BUBBLE_R, y: to.y + (dy / d) * BUBBLE_R, ageMs: 0, lifeMs: ABSORBED_MS, color: ABSORBED, rock: false, seed: shot.fireTick, absorbed: true });
+            // Six arcs out of the bubble, starting from the side the bolt came from.
+            const ang = Math.atan2(l.from.y - to.y, l.from.x - to.x);
+            this.bursts.push({ x: to.x, y: to.y, ageMs: 0, lifeMs: ABSORBED_MS, color: ABSORBED, rock: false, seed: ang, absorbed: true });
+            if (shot.shooter === scene.you) this.showShielded();
             this.shown.absorbed++;
         } else {
             this.bursts.push({ x: to.x, y: to.y, ageMs: 0, lifeMs: SPARK_MS, color: l.color, rock: false, seed: shot.fireTick });
             this.shown.hits++;
         }
+    }
+
+    /** The shooter's word for its bolt that a bubble took. */
+    private showShielded(): void {
+        this.noteMs = 0;
+    }
+
+    private updateNote(dtMs: number, scene: Scene): void {
+        if (this.noteMs < 0) return;
+        this.noteMs += dtMs;
+        const u = this.noteMs / NOTE_MS;
+        if (u >= 1 || !scene.own.alive) {
+            this.noteMs = -1;
+            this.note.visible = false;
+            return;
+        }
+        this.note.visible = true;
+        this.note.x = scene.own.x;
+        this.note.y = scene.own.y - 84 - 8 * (1 - (1 - Math.min(1, u / 0.75)) ** 2);
+        this.note.alpha = 1 - Math.max(0, (u - 0.45) / 0.55);
     }
 
     /** Where a ship is drawn: ours at our pose, another at its interp pose. */
@@ -227,9 +257,12 @@ function drawBurst(g: Graphics, b: Burst): void {
     const u = b.ageMs / b.lifeMs;
     const fade = 1 - u;
     if (b.absorbed) {
-        // The bolt meets the bubble: a bright point that shrinks, in a ring that spreads.
-        g.circle(b.x, b.y, 10 * fade + 2).fill({ color: 0xffffff, alpha: fade });
-        g.circle(b.x, b.y, 6 + 18 * u).stroke({ width: 2, color: b.color, alpha: fade });
+        // Six arcs spreading out of the bubble, thinning as they go (b.seed is the bolt's bearing).
+        const e = 1 - (1 - u) * (1 - u);
+        for (let i = 0; i < 6; i++) {
+            const a0 = (i / 6) * Math.PI * 2 + b.seed;
+            g.arc(b.x, b.y, 32 + 30 * e, a0, a0 + 0.55).stroke({ width: 3 * fade + 0.5, color: b.color, alpha: fade });
+        }
         return;
     }
     if (!b.rock) {

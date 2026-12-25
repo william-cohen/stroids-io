@@ -4,43 +4,45 @@ import type { Interpolator } from '../../interp/Interpolator';
 import type { Pose } from '../../predict/Predictor';
 
 /**
- * The shield bubble on screen (#78): a ring round a ship while it is up, a burst when it takes a
- * bolt, a thin arc that fills while it is down, and a flicker as it comes back.
- *
- * This is a plain stand-in until #73 posts the final look: restyle it here (the numbers below and
- * `drawRing`). It is not spawn protection, which blinks the ship's own sprite; this is a ring
- * round the ship, in its own colour. What phase a ship's bubble is in is `bubblePhase`, from the
- * ship's state and the tick it is drawn at, so nothing about it is sent or predicted separately.
+ * The shield bubble on screen (#78), as #73 settled it: a 34 px blue hexagon that turns slowly; when
+ * it takes a bolt it flashes white for 0.25 s; while it is down its outline refills in six pieces
+ * over the 3 s; when it comes back a hexagon expands 22 px and fades over 0.4 s. It is not spawn
+ * protection, which blinks the ship's own sprite. What phase a ship's bubble is in is `bubblePhase`,
+ * from the ship's state and the tick it is drawn at, so nothing about it is sent or predicted
+ * separately.
  */
-const COLOR = 0x40e0ff;
-const RING_R = 30;
-/** The burst grows to this radius. */
-const BURST_R = 56;
-/** How long the burst takes (0.2 s), then the arc shows the recharge. */
-export const POP_TICKS = 6;
-/** The ring flickers back on over its last 0.3 s. */
-export const RETURN_TICKS = 9;
+const BLUE = 0x5ab4ff;
+const HEX_R = 34;
+/** The hit flash (0.25 s), the white of it, then the refill arc shows the recharge. */
+export const POP_TICKS = 7.5;
+/** The coming-back hexagon expands over this long (0.4 s). */
+export const BACK_TICKS = 12;
+const EXPAND = 22;
+/** Turns at 0.3 rad/s. */
+const TURN = 0.3;
 
-export type BubblePhase = 'none' | 'up' | 'popping' | 'down' | 'returning';
+export type BubblePhase = 'none' | 'up' | 'popping' | 'down';
 
 /**
- * What a ship's bubble is doing at `tick` (fractional is fine) and how far through that phase it
- * is, 0 to 1. The pop is the tick the recharge began: `bubbleReadyTick` less BUBBLE_RECHARGE_TICKS.
- * A bubble that was never hit has `bubbleReadyTick` 0, which is long before any tick drawn.
+ * What a ship's bubble is doing at `tick` (fractional is fine): its phase, how far through it
+ * (`progress`, 0 to 1; the refill while down), and `back`, how far the coming-back hexagon has
+ * grown (0 to 1; 1 when there is none). The pop is the tick the recharge began: `bubbleReadyTick`
+ * less BUBBLE_RECHARGE_TICKS. A bubble that was never hit has `bubbleReadyTick` 0: no pop, no return.
  */
-export function bubblePhase(s: Pick<ShipState, 'bubble' | 'bubbleReadyTick'>, tick: number): { phase: BubblePhase; progress: number } {
-    if (!s.bubble) return { phase: 'none', progress: 0 };
+export function bubblePhase(
+    s: Pick<ShipState, 'bubble' | 'bubbleReadyTick'>, tick: number,
+): { phase: BubblePhase; progress: number; back: number } {
+    if (!s.bubble) return { phase: 'none', progress: 0, back: 1 };
     const ready = s.bubbleReadyTick;
-    if (tick >= ready) return { phase: 'up', progress: 1 };
+    if (tick >= ready) return { phase: 'up', progress: 1, back: ready > 0 ? Math.min(1, (tick - ready) / BACK_TICKS) : 1 };
     const since = tick - (ready - BUBBLE_RECHARGE_TICKS);
-    if (since < 0) return { phase: 'up', progress: 1 };
-    if (since < POP_TICKS) return { phase: 'popping', progress: since / POP_TICKS };
-    if (ready - tick <= RETURN_TICKS) return { phase: 'returning', progress: 1 - (ready - tick) / RETURN_TICKS };
-    return { phase: 'down', progress: since / BUBBLE_RECHARGE_TICKS };
+    if (since < 0) return { phase: 'up', progress: 1, back: 1 };
+    if (since < POP_TICKS) return { phase: 'popping', progress: since / POP_TICKS, back: 1 };
+    return { phase: 'down', progress: since / BUBBLE_RECHARGE_TICKS, back: 1 };
 }
 
 /** One bubble as drawn, for scripts (window.__stroids). */
-export interface ShownBubble { id: number; phase: BubblePhase; progress: number }
+export interface ShownBubble { id: number; phase: BubblePhase; progress: number; back: number }
 
 /** Every visible ship's bubble, drawn with one Graphics in the camera's world. */
 export class BubbleView {
@@ -66,41 +68,72 @@ export class BubbleView {
         const shown: ShownBubble[] = [];
         if (own.alive && own.bubble) {
             const b = bubblePhase({ bubble: true, bubbleReadyTick: own.bubbleReadyTick ?? 0 }, tick);
-            drawRing(g, own.x, own.y, b.phase, b.progress, nowMs);
+            drawHex(g, own.x, own.y, b, nowMs);
             shown.push({ id: ownId, ...b });
         }
         for (const track of interp.values()) {
             if (!track.drawn || !track.pose.alive) continue;
             const b = bubblePhase(track.pose, interpTick);
             if (b.phase === 'none') continue;
-            drawRing(g, track.pose.x, track.pose.y, b.phase, b.progress, nowMs);
+            drawHex(g, track.pose.x, track.pose.y, b, nowMs);
             shown.push({ id: track.id, ...b });
         }
         this.shown = shown;
     }
 }
 
-function drawRing(g: Graphics, x: number, y: number, phase: BubblePhase, progress: number, nowMs: number): void {
-    switch (phase) {
-        case 'up': {
-            const r = RING_R + Math.sin(nowMs / 250);
-            g.circle(x, y, r).fill({ color: COLOR, alpha: 0.12 }).stroke({ width: 2, color: COLOR, alpha: 0.85 });
+/** A hexagon's corners, flat, turned by `rot`. */
+function hex(x: number, y: number, r: number, rot: number): number[] {
+    const p: number[] = [];
+    for (let i = 0; i < 6; i++) p.push(x + Math.cos(rot + (i * Math.PI) / 3) * r, y + Math.sin(rot + (i * Math.PI) / 3) * r);
+    return p;
+}
+
+/** `c` moved `k` (0..1) of the way to white. */
+function toWhite(c: number, k: number): number {
+    const ch = (v: number) => Math.round(v + (255 - v) * k);
+    return (ch((c >> 16) & 255) << 16) | (ch((c >> 8) & 255) << 8) | ch(c & 255);
+}
+
+function drawHex(g: Graphics, x: number, y: number, b: { phase: BubblePhase; progress: number; back: number }, nowMs: number): void {
+    const rot = (nowMs / 1000) * TURN;
+    switch (b.phase) {
+        case 'up':
+            g.poly(hex(x, y, HEX_R, rot)).fill({ color: BLUE, alpha: 0.06 }).stroke({ width: 1.5, color: BLUE, alpha: 0.9 });
+            if (b.back < 1) {
+                const e = 1 - (1 - b.back) * (1 - b.back);
+                g.poly(hex(x, y, HEX_R + EXPAND * e, rot)).stroke({ width: 2, color: BLUE, alpha: 1 - b.back });
+            }
+            break;
+        case 'popping': {
+            // Took a bolt: the same hexagon, flashing white.
+            const flash = 1 - b.progress;
+            g.poly(hex(x, y, HEX_R, rot)).fill({ color: BLUE, alpha: 0.06 + 0.2 * flash }).stroke({ width: 1.5 + 2 * flash, color: toWhite(BLUE, flash), alpha: 0.9 });
             break;
         }
-        case 'popping':
-            g.circle(x, y, RING_R + (BURST_R - RING_R) * progress).stroke({ width: 3, color: COLOR, alpha: 0.9 * (1 - progress) });
+        case 'down': {
+            // A faint broken outline, refilled one side at a time over the 3 s.
+            const h = hex(x, y, HEX_R, 0);
+            const at = (i: number, u: number): [number, number] => {
+                const j = (i + 1) % 6;
+                return [h[i * 2] + (h[j * 2] - h[i * 2]) * u, h[i * 2 + 1] + (h[j * 2 + 1] - h[i * 2 + 1]) * u];
+            };
+            for (let i = 0; i < 6; i++) {
+                const [x1, y1] = at(i, 0.2);
+                const [x2, y2] = at(i, 0.4);
+                g.moveTo(x1, y1).lineTo(x2, y2);
+            }
+            g.stroke({ width: 1.5, color: BLUE, alpha: 0.3 });
+            const n = b.progress * 6;
+            for (let i = 0; i < 6; i++) {
+                const u = Math.max(0, Math.min(1, n - i));
+                if (u <= 0) continue;
+                const [x2, y2] = at(i, u);
+                g.moveTo(h[i * 2], h[i * 2 + 1]).lineTo(x2, y2);
+            }
+            g.stroke({ width: 2, color: BLUE, alpha: 0.9 });
             break;
-        case 'down':
-            // A thin dim ring, and an arc round it that fills clockwise from the top as it recharges.
-            g.circle(x, y, RING_R).stroke({ width: 1, color: COLOR, alpha: 0.15 });
-            g.moveTo(x, y - RING_R);
-            g.arc(x, y, RING_R, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * progress);
-            g.stroke({ width: 2, color: COLOR, alpha: 0.5 });
-            break;
-        case 'returning':
-            if (Math.floor(nowMs / 60) % 2 === 0) g.circle(x, y, RING_R).fill({ color: COLOR, alpha: 0.12 }).stroke({ width: 2, color: COLOR, alpha: 0.85 });
-            else g.circle(x, y, RING_R).stroke({ width: 1, color: COLOR, alpha: 0.3 });
-            break;
+        }
         case 'none':
             break;
     }

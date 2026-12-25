@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BUBBLE_RECHARGE_TICKS } from '@stroids/shared';
-import { POP_TICKS, RETURN_TICKS, bubblePhase } from './Bubble';
+import { BACK_TICKS, POP_TICKS, bubblePhase } from './Bubble';
 
 const popped = (at: number) => ({ bubble: true, bubbleReadyTick: at + BUBBLE_RECHARGE_TICKS });
 const phase = (s: Parameters<typeof bubblePhase>[0], tick: number) => bubblePhase(s, tick).phase;
@@ -12,17 +12,21 @@ describe('bubblePhase', () => {
         expect(phase({ bubble: true, bubbleReadyTick: 0 }, 5000)).toBe('up');
     });
 
-    it('goes up, popping, down, returning and up again over the 3 s after a hit', () => {
+    it('goes up, popping, down and up again over the 3 s after a hit, with a coming-back hexagon for 0.4 s', () => {
         const s = popped(1000);
         expect(phase(s, 999)).toBe('up');
         expect(phase(s, 1000)).toBe('popping');
         expect(phase(s, 1000 + POP_TICKS - 0.5)).toBe('popping');
         expect(phase(s, 1000 + POP_TICKS)).toBe('down');
-        expect(phase(s, 1000 + BUBBLE_RECHARGE_TICKS - RETURN_TICKS - 1)).toBe('down');
-        expect(phase(s, 1000 + BUBBLE_RECHARGE_TICKS - RETURN_TICKS)).toBe('returning');
-        expect(phase(s, 1000 + BUBBLE_RECHARGE_TICKS - 1)).toBe('returning');
+        expect(phase(s, 1000 + BUBBLE_RECHARGE_TICKS - 1)).toBe('down');
         // The exact tick it returns on is the tick it blocks again (shared bubbleUp).
-        expect(phase(s, 1000 + BUBBLE_RECHARGE_TICKS)).toBe('up');
+        const ready = 1000 + BUBBLE_RECHARGE_TICKS;
+        expect(phase(s, ready)).toBe('up');
+        expect(bubblePhase(s, ready).back).toBe(0);
+        expect(bubblePhase(s, ready + BACK_TICKS / 2).back).toBeCloseTo(0.5, 9);
+        expect(bubblePhase(s, ready + BACK_TICKS).back).toBe(1);
+        // Never hit: no pop, no return.
+        expect(bubblePhase({ bubble: true, bubbleReadyTick: 0 }, 3).back).toBe(1);
     });
 
     it('fills its recharge arc from 0 to 1 while it is down', () => {
