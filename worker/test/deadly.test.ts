@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INPUT_THRUST, MsgType, RESPAWN_TICKS, SHIELD_LINGER_TICKS, SHIP_RADIUS, TICK_MS, asteroidAt, decodeLeader, encodeHello, encodeInput, makeField, messageType } from '@stroids/shared';
-import { DEFAULT_WORLD_SEED, startSim, type NetOptions } from './netsim';
+import { DEFAULT_WORLD_SEED, WORLD_FROM_ENV, startSim, type NetOptions } from './netsim';
 import { SILENT_MS } from '../../client/src/net/Session';
 import { CLOSE_POLICY, FLOOD_STRIKES, MAX_CATCH_UP, MSG_BURST, STALL_FREE_SPARE } from '../src/World';
 
@@ -117,25 +117,28 @@ describe('life mispredictions come from the first moments after joining, and onl
 });
 
 describe('deaths over a simulated network (real World, real client Sessions)', () => {
-    it.each([
+    it.for([
         { lagMs: 200, jitterMs: 30 },
         { lagMs: 260, jitterMs: 40 }, // the production RTT measured from Australia
         { lagMs: 400, jitterMs: 60 },
         { lagMs: 200, jitterMs: 120 },
-    ])('predicted deaths match the server\'s at $lagMs ms lag and $jitterMs ms jitter', async (net) => {
+    ])('predicted deaths match the server\'s at $lagMs ms lag and $jitterMs ms jitter', { timeout: 60_000 }, async (net, ctx) => {
         const { cs, sim, ...r } = await crowd(net, 4, 300);
         console.log(JSON.stringify(r));
         void cs; void sim;
+        if (WORLD_FROM_ENV && r.serverDeaths <= 20) ctx.skip(`premise: only ${r.serverDeaths} deaths on this world`);
         expect(r.serverDeaths).toBeGreaterThan(20); // wandering really does hit rocks
         expect(r.missed + r.phantom).toBe(0);
-    }, 60_000);
+    });
 
-    it('you die on the tick of contact, before the server can say so, and respawn 3 s later', async () => {
+    it('you die on the tick of contact, before the server can say so, and respawn 3 s later', async (ctx) => {
         const { cs } = await crowd({ lagMs: 200, jitterMs: 30 }, 1, 60);
         const c = cs[0];
         // The first death not held back (one in the first second, while the clock settles, may be).
         const held = new Set(c.session.predictor.heldDeaths);
         const first = c.session.serverDeaths.find((t) => !held.has(t))!;
+        // Some worlds (574268131) leave a lone wanderer alive for the whole minute: nothing to test there.
+        if (WORLD_FROM_ENV && first === undefined) ctx.skip('premise: no death not held back in 60 s on this world');
         expect(c.session.predictor.predictedDeaths).toContain(first);
         // The local clock runs ahead of the server by half the round trip plus the buffer,
         // so the predicted death is drawn at least ~100 ms before Died could arrive.

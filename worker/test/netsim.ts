@@ -73,6 +73,13 @@ export interface SimClient {
 /** The asteroid field's seed when a test does not pick one: every run is the same world. */
 export const DEFAULT_WORLD_SEED = 0x5eed;
 /**
+ * True when WORLD_SEED picks the world (a `random` soak, or a seed being replayed). A test whose
+ * premise depends on the world (that a wandering ship hits a rock, say) skips with a reason when
+ * such a world doesn't meet it, rather than failing; on the fixed default world it is still asserted.
+ */
+export const WORLD_FROM_ENV = !!process.env.WORLD_SEED;
+
+/**
  * For a soak: `WORLD_SEED=random npx vitest run` gives every `startSim()` that picks no seed a
  * new world (each logs its seed), and `WORLD_SEED=123` pins one, to replay a failure. Unset, every
  * run is the DEFAULT_WORLD_SEED world.
