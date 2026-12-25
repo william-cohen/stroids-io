@@ -1,11 +1,11 @@
 import {
     EffectKind, LOCK_TICKS, MISSILE_COOLDOWN_TICKS, MISSILE_SPEED, MissileEnd, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, TICK_RATE, TOP_ROWS, Threat,
-    angleDelta, asteroidAt, breakRock, cosA, makeField, makeNearIndex, sinA,
-    type AsteroidField, type Died, type Drop, type DropTaken, type EffectAt, type Enter, type InputBits, type Leave, type MissileGone, type MissileState,
-    type RockBreak, type Shot, type Snapshot, type Top, type Welcome,
+    angleDelta, asteroidAt, breakRock, cosA, makeField, makeNearIndex, moveMissile, sinA, steerMissile, sweepRocks,
+    type AsteroidField, type NearIndex, type RockContact, type Died, type Drop, type DropTaken, type EffectAt, type Enter, type InputBits, type Leave, type MissileGone, type MissileState,
+    type RockBreak, type ShipState, type Shot, type Snapshot, type Top, type Welcome,
 } from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
-import { MissileTracks } from '../interp/MissileTracks';
+import { MissileTracks, type MissileTrack } from '../interp/MissileTracks';
 import { ServerClock } from './ServerClock';
 import { Predictor, type Pose } from '../predict/Predictor';
 
@@ -109,6 +109,10 @@ export class Session {
     maxAngleError = 0;
     /** The world's asteroid field, from Welcome's seed (the same one every client builds). */
     field: AsteroidField | undefined;
+    /** The drawing's own index on `field`, for our missiles run forward past their newest snapshot. */
+    private drawIndex: NearIndex | undefined;
+    private readonly ownRun: MissileState = { id: 0, shooter: 0, target: 0, x: 0, y: 0, angle: 0, born: 0 };
+    private readonly ownContact: RockContact = { rock: -1, u: 2 };
     /** Our own name, for our row in `topNow` when we are outside the top 3 (the server's Top never names us then). */
     ownName = '';
     /**
@@ -164,6 +168,7 @@ export class Session {
         if (this.field?.seed !== w.seed) this.field = makeField(w.seed, this.asteroidCount);
         // Prediction's own index: the server's tick, the drawing and prediction never share one.
         this.predictor.setLife(makeNearIndex(this.field), w.you);
+        if (this.drawIndex?.field !== this.field) this.drawIndex = makeNearIndex(this.field);
         this.clock.start(w.tick, helloRttMs, nowMs);
     }
 
@@ -459,7 +464,9 @@ export class Session {
      * chasing us comes from prediction, at a tick that moves from `interpTick` at launch to our own
      * (`tick`) over MISSILE_BLEND_TICKS; when prediction ends it (it hit us, or a rock), it bursts there.
      * Every other is drawn behind, at `interpTick`, and bursts when that reaches its end: by the rock it
-     * hit as drawn now (rocks are drawn at our tick), or where it ended.
+     * hit as drawn now (rocks are drawn at our tick), or where it ended. Our own the other way round: at
+     * our tick, so it leaves our nose as we fly, moving to `interpTick` as it nears its target as drawn
+     * (MISSILE_BLEND_FAR to MISSILE_BLEND_NEAR); it bursts when the tick it is drawn at reaches its end.
      */
     private poseMissiles(interpTick: number, tick: number, own: Pose): void {
         const { predictor, missiles, burst } = this;
@@ -485,6 +492,25 @@ export class Session {
                 this.addBurst(id, was.target, was.x, was.y, end?.why ?? predictor.missileEnds.get(id) ?? MissileEnd.Ship);
             }
         }
+        const you = this.welcome?.you;
+        const ownAt = new Map<number, { x: number; y: number; angle: number } | undefined>();
+        for (const t of this.missileTracks.values()) {
+            if (t.shooter !== you || chasing.has(t.id) || burst.has(t.id)) continue;
+            const aim = this.interp.get(t.target)?.pose;
+            // How near its target it really is, both at our tick: smooth from frame to frame.
+            const real = this.ownMissileAt(t, tick, interpTick, aim);
+            const ahead = tick - interpTick;
+            const gap = aim?.alive && real ? Math.hypot(real.x - aim.x - aim.vx * ahead, real.y - aim.y - aim.vy * ahead) : Infinity;
+            // Never back: run on at our tick it may pass through its target, which is drawn behind.
+            const u = (t.blend = Math.max(t.blend, Math.min(1, (MISSILE_BLEND_FAR - gap) / (MISSILE_BLEND_FAR - MISSILE_BLEND_NEAR))));
+            const k = u * u * (3 - 2 * u);
+            const d = tick + (interpTick - tick) * k;
+            if (t.end && d >= t.end.tick) {
+                this.addBurst(t.id, t.target, t.end.x, t.end.y, t.end.why);
+                continue;
+            }
+            ownAt.set(t.id, this.ownMissileAt(t, d, interpTick, aim));
+        }
         this.missileTracks.update(interpTick, (t) => {
             if (chasing.has(t.id) || burst.has(t.id) || !t.end) return;
             let { x, y } = t.end;
@@ -497,7 +523,13 @@ export class Session {
             this.addBurst(t.id, t.target, x, y, t.end.why);
         });
         for (const t of this.missileTracks.values()) {
-            if (chasing.has(t.id) || burst.has(t.id) || !t.drawn) continue;
+            if (chasing.has(t.id) || burst.has(t.id)) continue;
+            if (ownAt.has(t.id)) {
+                const at = ownAt.get(t.id);
+                if (at) missiles.push({ id: t.id, shooter: t.shooter, target: t.target, ...at, chasingUs: false });
+                continue;
+            }
+            if (!t.drawn) continue;
             missiles.push({ id: t.id, shooter: t.shooter, target: t.target, x: t.pose.x, y: t.pose.y, angle: t.pose.angle, chasingUs: false });
         }
     }
@@ -519,6 +551,32 @@ export class Session {
         const u = d - t0;
         if (b) return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, angle: a.angle + angleDelta(b.angle, a.angle) * u };
         return { x: a.x + cosA(a.angle) * MISSILE_SPEED * u, y: a.y + sinA(a.angle) * MISSILE_SPEED * u, angle: a.angle };
+    }
+
+    /**
+     * Our own missile at fractional tick `d`: from its snapshots, or past the newest run forward on the
+     * server's rule, steered at its target (`aim`, drawn at `aimTick`, flying on from there) and held
+     * where it first touches a rock. Drawing only: the server's word (snapshots, its end) replaces it as it comes.
+     */
+    private ownMissileAt(t: MissileTrack, d: number, aimTick: number, aim: ShipState | undefined): { x: number; y: number; angle: number } | undefined {
+        const from = t.newestTick;
+        if (d <= from || t.end || !this.drawIndex) {
+            t.sample(d);
+            return t.drawn ? { x: t.pose.x, y: t.pose.y, angle: t.pose.angle } : undefined;
+        }
+        const m = this.ownRun;
+        t.newest(m);
+        let k = from;
+        for (; k + 1 <= d; k++) {
+            if (aim?.alive) steerMissile(m, aim.x + aim.vx * (k + 1 - aimTick), aim.y + aim.vy * (k + 1 - aimTick));
+            const px = m.x;
+            const py = m.y;
+            moveMissile(m);
+            const rock = sweepRocks(this.drawIndex, k + 1, px, py, m, this.ownContact);
+            if (rock.rock >= 0) return { x: px + (m.x - px) * rock.u, y: py + (m.y - py) * rock.u, angle: m.angle };
+        }
+        const run = MISSILE_SPEED * (d - k);
+        return { x: m.x + cosA(m.angle) * run, y: m.y + sinA(m.angle) * run, angle: m.angle };
     }
 
     private trackedMissileAt(id: number, d: number): { x: number; y: number; angle: number } | undefined {
