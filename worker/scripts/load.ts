@@ -17,7 +17,7 @@
 //   --layout spread|clumped     fly across the whole world, or hover in one crowd (default spread)
 //   --connect-rate N            bots opened per second while ramping (default 25)
 //   --window S                  seconds per table row (default 5)
-//   --stats-url <url>           the dev-only stats route (default: /stats beside --url, on localhost only)
+//   --stats-url <url|none>      the dev-only stats route (default: /stats beside --url, on localhost only)
 //   --pid a,b                   workerd process ids: adds their CPU% and RSS to the table (local only)
 //   --json <file>               every row and step summary as JSON, for charts
 //   --md <file>                 the summary tables and message total as Markdown (for a CI job summary)
@@ -26,6 +26,7 @@
 //   --link-lag-ms N             event-loop lag p99 that counts as saturated (default 100)
 //   --link-behind-ms N          snapshots arriving this far behind wall time (default 500) count as saturated
 //   --link-mbps N               your download link in megabits/s: 80% of it counts as saturated (default: unknown)
+//   --index-base N              number this process's bots from N, so a second process (more load than one core drives) flies different paths
 //   --estimate                  print the plan and the download each step needs, and exit without connecting
 //
 // Telling the World saturating from our own link saturating: every row has "behind ms" (how far snapshot ticks
@@ -35,6 +36,7 @@
 // A dropped bot reconnects after a backoff, and "recon" counts those.
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { cpus, loadavg } from 'node:os';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType, TICK_MS, TICK_RATE, angleDelta,
@@ -76,8 +78,10 @@ if (layout !== 'spread' && layout !== 'clumped') throw new Error('--layout must 
 const steps = [...new Set(
     (argv.get('steps') ?? '50,100,200,400,800').split(',').map(Number).filter((n) => n > 0 && n < maxBots).concat(maxBots),
 )].sort((a, b) => a - b);
-const statsUrl = argv.get('stats-url') ?? (local ? `http://${wsUrl.host}/stats` : undefined);
+const statsArg = argv.get('stats-url') ?? (local ? `http://${wsUrl.host}/stats` : 'none');
+const statsUrl = statsArg === 'none' ? undefined : statsArg;
 const pids = (argv.get('pid') ?? '').split(',').filter(Boolean).map(Number);
+const indexBase = Math.floor(num('index-base', 0));
 const abortOnLink = argv.has('abort-on-link');
 const linkLagMs = num('link-lag-ms', 100);
 const linkBehindMs = num('link-behind-ms', 500);
@@ -363,6 +367,8 @@ interface Window {
     mbExpected: number;
     /** Signals that our own link or CPU is saturated: L event-loop lag, B falling behind, M link full. */
     link: string;
+    /** 1-minute load average of this machine, and its CPU count: other work competing for the CPUs shows here. */
+    load1: number;
     messagesTotal: number;
     loopLagP99: number;
     loadgenCpuPct: number;
@@ -387,7 +393,7 @@ let lastStats: { counters: Record<string, number> } | undefined;
 async function fetchServer(ticks: number): Promise<ServerRow | undefined> {
     if (!statsUrl) return undefined;
     try {
-        const res = await fetch(`${statsUrl}?ticks=${ticks}`, { signal: AbortSignal.timeout(3000) });
+        const res = await fetch(`${statsUrl}?ticks=${ticks}`, { signal: AbortSignal.timeout(8000) });
         if (!res.ok) return undefined;
         const j = (await res.json()) as {
             players: number; sockets: number;
@@ -479,6 +485,7 @@ function mergeWindows(ws: Window[]): Window {
         lateInputs: ws.reduce((a, w) => a + w.lateInputs, 0),
         reconnects: ws.reduce((a, w) => a + w.reconnects, 0),
         behindMs: avg((w) => w.behindMs), mbIn: avg((w) => w.mbIn), mbExpected: avg((w) => w.mbExpected),
+        load1: Math.max(...ws.map((w) => w.load1)),
         link: [...new Set(ws.flatMap((w) => w.link.replace('-', '').split('')))].join('') || '-',
         loopLagP99: Math.max(...ws.map((w) => w.loopLagP99)), loadgenCpuPct: avg((w) => w.loadgenCpuPct),
         server: servers.length
@@ -550,6 +557,7 @@ async function closeWindow(): Promise<Window> {
         mbIn: bytes / seconds / 1e6,
         mbExpected: expectedMbps(live.length, snaps ? others / snaps : 0),
         link: '-',
+        load1: loadavg()[0],
         messagesTotal: sentNow,
         loopLagP99: loopLag.percentile(99) / 1e6,
         loadgenCpuPct: ((cpu.user + cpu.system) / 1000 / (seconds * 1000)) * 100,
@@ -582,7 +590,7 @@ let prevReconnects = 0;
 
 const HEAD = [
     'step', 'bots', 'tick/s', 'snap/s', 'ships', 'int p50', 'int p99', 'int max', 'KB/s in', 'MB/s in', 'exp', 'behind ms', 'msg/s out', 'rtt p50', 'rtt p95', 'late', 'closed', 'recon',
-    'srv tick p50', 'mean', 'p99', 'max', 'srv snap p99', 'wake p99', 'KB/tick', 'srv cpu%', 'rss MB', 'lg lag p99', 'lg cpu%', 'link',
+    'srv tick p50', 'mean', 'p99', 'max', 'srv snap p99', 'wake p99', 'KB/tick', 'srv cpu%', 'rss MB', 'lg lag p99', 'lg cpu%', 'load1', 'link',
 ];
 function cells(w: Window): string[] {
     const s = w.server;
@@ -592,7 +600,7 @@ function cells(w: Window): string[] {
         String(w.lateInputs), String(w.closed), String(w.reconnects),
         s ? f(s.tickP50, 2) : '-', s ? f(s.tickMean, 2) : '-', s ? f(s.tickP99, 2) : '-', s ? f(s.tickMax, 2) : '-', s ? f(s.snapP99, 2) : '-', s ? f(s.lateP99, 1) : '-',
         s ? f(s.kbPerTick, 1) : '-', s?.cpuPct !== undefined ? f(s.cpuPct, 0) : '-', s?.rssMb !== undefined ? f(s.rssMb, 0) : '-',
-        f(w.loopLagP99, 0), f(w.loadgenCpuPct, 0), w.link,
+        f(w.loopLagP99, 0), f(w.loadgenCpuPct, 0), f(w.load1, 1), w.link,
     ];
 }
 const pad = (c: string[]) => c.map((v, i) => v.padStart(Math.max(v.length, HEAD[i].length))).join(' | ');
@@ -603,7 +611,7 @@ const mdHead = `${mdRow(HEAD)}\n${mdRow(HEAD.map(() => '---'))}`;
 
 function describe(): string {
     return `url ${wsUrl.origin}${wsUrl.pathname}  layout ${layout}  input ${inputMode}  steps ${steps.join(',')}  hold ${stepSeconds}s  ` +
-        `window ${windowS}s  frame ${frameHz} Hz  max-messages ${maxMessages}`;
+        `window ${windowS}s  frame ${frameHz} Hz  max-messages ${maxMessages}  cpus ${cpus().length}`;
 }
 
 /** The plan: what each step needs to download, so a link that can't carry the top steps can be told so before it starts. */
@@ -663,7 +671,7 @@ async function main(): Promise<void> {
         // Ramp: open bots at connectRate until there are `target`.
         while (bots.length < target) {
             if (capped) break outer;
-            const b = new Bot(bots.length, onInterval);
+            const b = new Bot(indexBase + bots.length, onInterval);
             bots.push(b);
             b.connect();
             await sleep(1000 / connectRate);
