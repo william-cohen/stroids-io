@@ -35,6 +35,7 @@ export class Threats {
     readonly pointers = new Map<number, { x: number; y: number; a: number; sz: number }>();
     private slot = 0;
     private back: number | undefined;
+    private inbound = false;
 
     constructor(private readonly world: Container, private readonly top: Container) {
         this.glow = new Shape(top);
@@ -55,6 +56,7 @@ export class Threats {
         const t = nowMs / 1000;
         this.slot = slot;
         this.back = back;
+        this.inbound = missileInbound && !!me;
         this.pointers.clear();
         for (const m of this.marks.values()) m.seen = false;
         const ts = me ? rankThreats(threats) : [];
@@ -132,8 +134,12 @@ export class Threats {
             // Clear of the corner block and the top 3.
             if (e.x < 360 && e.y > h - 200) e.y = h - 210;
             if (e.x > w - 330 && e.y < 130) e.y = 140;
-            // And below the warning: there always is one while someone locks you.
-            if (Math.abs(e.x - w / 2) < 360) e.y = Math.max(e.y, warnY(w, h, this.slot) + 76);
+            // And below the warning: there always is one while someone locks you (MISSILE INBOUND's
+            // frame and the LOCKED BY under it reach further down).
+            if (Math.abs(e.x - w / 2) < 360) e.y = Math.max(e.y, warnY(w, h, this.slot) + (this.inbound ? 92 : 76));
+        } else if (Math.abs(e.y - (warnY(w, h, this.slot) + 12)) < (this.inbound ? 64 : 52)) {
+            // A phone's warning is nearly the screen's width: a pointer at its height goes under it.
+            e.y = warnY(w, h, this.slot) + (this.inbound ? 76 : 60);
         }
         const sz = k.locked ? 24 : 18;
         this.pointers.set(k.id, { x: e.x, y: e.y, a: e.a, sz });

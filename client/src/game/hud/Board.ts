@@ -73,10 +73,11 @@ export class Tags {
 
     constructor(private readonly parent: Container) {}
 
-    draw(ships: readonly HudShip[], me: { x: number; y: number; alive: boolean }, lockId: number | undefined, attackers: ReadonlySet<number>, toScreen: (x: number, y: number) => { x: number; y: number }, w: number, h: number): void {
+    /** `pointed`: the ships an edge pointer stands for this frame, which carries their name already. */
+    draw(ships: readonly HudShip[], me: { x: number; y: number; alive: boolean }, lockId: number | undefined, attackers: ReadonlySet<number>, toScreen: (x: number, y: number) => { x: number; y: number }, w: number, h: number, pointed: ReadonlyMap<number, unknown> = new Map()): void {
         for (const t of this.tags.values()) t.seen = false;
         for (const sh of ships) {
-            if (sh.id === lockId) continue;
+            if (sh.id === lockId || pointed.has(sh.id)) continue;
             const at = toScreen(sh.x, sh.y);
             if (at.x < -30 || at.x > w + 30 || at.y < -30 || at.y > h + 30) continue;
             if (!me.alive && underDeath(at.x, at.y + 34, w, h)) continue;

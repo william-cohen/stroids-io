@@ -84,7 +84,7 @@ export class Hud {
         const shared = !!lock && lock.kind === 'ship' && this.attackers.has(lock.id);
         this.threats.draw(s.threats, s.missileInbound, mine, toScreen, s.nowMs, w, h, this.slot, shared ? lock!.id : undefined);
         this.reticle.draw(lock, at, armed, shared, s.nowMs, w, h, shared ? this.threats.pointers.get(lock!.id) : undefined, this.slot);
-        this.tags.draw(s.ships, me, lock?.kind === 'ship' ? lock.id : undefined, this.attackers, toScreen, w, h);
+        this.tags.draw(s.ships, me, lock?.kind === 'ship' ? lock.id : undefined, this.attackers, toScreen, w, h, this.threats.pointers);
         this.notes.draw(s.notes, mine, s.nowMs);
         // Your target, or a ship locking you, behind the corner block or the top 3: that text steps back to 30%.
         const behind = (box: Rect): boolean => {

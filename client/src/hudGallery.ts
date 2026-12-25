@@ -156,6 +156,36 @@ const PRESETS: Record<string, Scene> = {
             s.threats = [{ id: orion.id, name: orion.name, x: -620, y: 60, progress: 0.6, locked: false, since: 100 }];
         },
     },
+    /** Locked by a ship just off the top edge (#90's shots: its pointer under LOCKED BY). */
+    offtop: {
+        ships: [{ ...orion, x: 60, y: -390, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 0.4; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -390, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** The same with its missile on the way: MISSILE INBOUND's taller block. */
+    offtopm: {
+        ships: [{ ...orion, x: 60, y: -390, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 0.4; s.missileInbound = true; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -390, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** Locked by a ship just off the top of a phone, with its missile on the way. */
+    offtopp: {
+        ships: [{ ...orion, x: 60, y: -880, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 0.4; s.missileInbound = true; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -880, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** The same, no missile. */
+    offtopp2: {
+        ships: [{ ...orion, x: 60, y: -880, angle: Math.PI / 2 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 0.4; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -880, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** Locked by a ship whose centre is just past the left edge (#90's shots: its name twice, pointer and tag). */
+    offleft: {
+        ships: [{ ...orion, x: -655, y: 40, angle: 0 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 2.6; s.threats = [{ id: orion.id, name: orion.name, x: -655, y: 40, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** The same on a phone's width. */
+    offleftp: {
+        ships: [{ ...orion, x: -410, y: 40, angle: 0 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 2.6; s.threats = [{ id: orion.id, name: orion.name, x: -410, y: 40, progress: 1, locked: true, since: 100 }]; },
+    },
     /** Violet rocks among plain ones of the same size, near and far (#80: a phone in a bright room). */
     violet: {
         ships: [], rocks: [
