@@ -2,16 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
     ANGLE_UNITS, ASTEROID_SEED, LOCK_GRACE_TICKS, LOCK_RANGE, LOCK_TICKS, LockKind, SNAPSHOT_EVERY, Threat,
     asteroidAt, createShip, isSpecial, killShip, makeField, makeNearIndex, type Point, type ShipState,
+    EffectKind, KILL_POINTS, MsgType, ShotResult, TELEGRAPH_TICKS, decodeEffect, decodeRockBroken, decodeShot, rockGone,
 } from '@stroids/shared';
 import { Combat } from '../src/Combat';
 import { ShipGrid } from '../src/ShipGrid';
 
-interface P { id: number; ship: ShipState }
+interface P { id: number; ship: ShipState; visible: Set<P> }
 
 /** A ship at (x, y), alive and unprotected, facing `deg` degrees (0 is +x, clockwise on screen). */
 function ship(id: number, x: number, y: number, deg = 0): P {
     const s = createShip(x, y, Math.round((deg * ANGLE_UNITS) / 360));
-    return { id, ship: s };
+    return { id, ship: s, visible: new Set() };
 }
 
 /** Put `p` `dist` from `from`, `deg` degrees off `from`'s nose. */
@@ -287,5 +288,95 @@ describe('Combat: special rocks', () => {
         w.runTo(found!.t);
         // Facing out through the wall, everything in the arc is outside it: nothing to lock.
         expect(w.combat.lockOf(a).kind).toBe(LockKind.None);
+    });
+});
+
+describe('Combat: landings (#76)', () => {
+    const shooter = () => ship(1, 5000, 5000);
+    const sent: Array<{ to: number; type: number; msg: ArrayBuffer }> = [];
+    const send = (p: P, msg: ArrayBuffer) => sent.push({ to: p.id, type: new Uint8Array(msg)[0], msg });
+    const hit = (target: P) => ({ aim: { kind: LockKind.Ship, id: target.id, since: 0 }, target, result: ShotResult.Ship, struck: target.id });
+
+    it('a bolt lands on its tick, and only on its victim; a watcher hears of it, a stranger does not', () => {
+        const a = shooter();
+        const b = ship(2, 5300, 5000);
+        const watcher = ship(3, 6000, 6000);
+        const stranger = ship(4, 9000, 9000);
+        watcher.visible.add(b);
+        const players = new Set([a, b, watcher, stranger]);
+        const w = world([...players]);
+        sent.length = 0;
+        w.combat.shoot(a, hit(b), 100, players, send);
+        expect(sent.filter((m) => m.type === MsgType.Shot).map((m) => m.to).sort()).toEqual([1, 2, 3]);
+        expect(decodeShot(sent[0].msg)).toEqual({ shooter: 1, aimKind: LockKind.Ship, aimId: 2, result: ShotResult.Ship, struck: 2, fireTick: 100, landTick: 100 + TELEGRAPH_TICKS });
+        for (let t = 101; t < 100 + TELEGRAPH_TICKS; t++) {
+            w.combat.land(t);
+            expect(w.combat.effectsOf(b)).toEqual([]);
+        }
+        w.combat.land(100 + TELEGRAPH_TICKS);
+        expect(w.combat.effectsOf(b)).toEqual([{ kind: EffectKind.Bolt, value: 1 }]);
+        expect(w.combat.effectsOf(a)).toEqual([]);
+    });
+
+    it('lands what a stall skipped on the first tick stepped after it', () => {
+        const a = shooter();
+        const b = ship(2, 5300, 5000);
+        const w = world([a, b]);
+        w.combat.shoot(a, hit(b), 100, new Set([a, b]), send);
+        w.combat.skipped(101, 140);
+        w.combat.land(115);
+        expect(w.combat.effectsOf(b)).toEqual([]);
+        w.combat.land(141);
+        expect(w.combat.effectsOf(b)).toEqual([{ kind: EffectKind.Bolt, value: 1 }]);
+    });
+
+    it('a victim who leaves takes its landings with it; a shooter who leaves still hits', () => {
+        const a = shooter();
+        const b = ship(2, 5300, 5000);
+        const c = ship(3, 5600, 5000);
+        const w = world([a, b, c]);
+        const players = new Set([a, b, c]);
+        w.combat.shoot(a, hit(b), 100, players, send);
+        w.combat.shoot(c, hit(a), 100, players, send);
+        w.combat.forget(b);
+        w.combat.forget(c);
+        w.combat.land(115);
+        expect(w.combat.effectsOf(b)).toEqual([]);
+        expect(w.combat.effectsOf(a)).toEqual([{ kind: EffectKind.Bolt, value: 3 }]);
+    });
+
+    it('a rock already gone or taken by an earlier bolt lets the next one fly wide; a break goes to everyone', () => {
+        const a = shooter();
+        const b = ship(2, 5300, 5000);
+        const far = ship(3, 9000, 9000);
+        const w = world([a, b, far], 500);
+        const players = new Set([a, b, far]);
+        const rock = { aim: { kind: LockKind.Ship, id: 2, since: 0 }, target: b, result: ShotResult.Rock, struck: 42 };
+        sent.length = 0;
+        w.combat.shoot(a, rock, 100, players, send);
+        expect(sent.filter((m) => m.type === MsgType.RockBroken).map((m) => m.to).sort()).toEqual([1, 2, 3]);
+        expect(decodeRockBroken(sent.find((m) => m.type === MsgType.RockBroken)!.msg)).toEqual([{ index: 42, tick: 115 }]);
+        expect(rockGone(w.field, 42, 115)).toBe(true);
+        sent.length = 0;
+        w.combat.shoot(a, rock, 105, players, send);
+        expect(decodeShot(sent.find((m) => m.type === MsgType.Shot)!.msg)).toMatchObject({ result: ShotResult.Wide, struck: 0 });
+        expect(sent.some((m) => m.type === MsgType.RockBroken)).toBe(false);
+        expect(w.combat.brokenMessage(110)).toBeDefined();
+        expect(decodeRockBroken(w.combat.brokenMessage(110)!)).toEqual([{ index: 42, tick: 115 }]);
+    });
+
+    it('a kill earns its shooter KILL_POINTS, telegraphed to it alone for TELEGRAPH_TICKS later', () => {
+        const a = shooter();
+        const b = ship(2, 5300, 5000);
+        const w = world([a, b]);
+        sent.length = 0;
+        w.combat.killed(1, 200, new Set([a, b]), send);
+        expect(sent.map((m) => m.to)).toEqual([1]);
+        expect(decodeEffect(sent[0].msg)).toEqual({ tick: 200 + TELEGRAPH_TICKS, kind: EffectKind.Points, value: KILL_POINTS });
+        w.combat.land(200 + TELEGRAPH_TICKS);
+        expect(w.combat.effectsOf(a)).toEqual([{ kind: EffectKind.Points, value: KILL_POINTS }]);
+        sent.length = 0;
+        w.combat.killed(99, 200, new Set([a, b]), send); // the killer has left
+        expect(sent).toEqual([]);
     });
 });

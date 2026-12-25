@@ -11,17 +11,23 @@
  *   Welcome   [0]=3  [1] u8 protocol  [2] u16 you  [4] u32 tick  [8] f64 epochMs  [16] u32 seed   20 bytes
  *   Snapshot  [0]=4  [1] u32 tick  [5] u32 ackSeq  [9] i8 inputLead
  *                    [10] u16 leaderId  [12] u32 leaderScore
- *                    [16] u8 lockKind  [17] u16 lockId  [19] u32 lockSince
- *                    [23] Ship you  [51] u16 count  [53] count x (u16 id, u8 threat, Ship)
+ *                    [16] u8 lockKind  [17] u16 lockId  [19] u32 lockSince  [23] u32 laserReady
+ *                    [27] Ship you  [60] u16 count  [62] count x (u16 id, u8 threat, Ship)
  *   Enter     [0]=5  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship came into view
  *   Leave     [0]=6  [1] u16 id                                      3 bytes, a ship left it
- *   Died      [0]=7  [1] u16 id  [3] u32 tick  [7] f32 x  [11] f32 y  15 bytes
+ *   Died      [0]=7  [1] u16 id  [3] u32 tick  [7] f32 x  [11] f32 y  [15] u16 killer  [17] u8 cause   18 bytes
  *   Leader    [0]=8  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    who leads now (id 0: nobody)
+ *   Shot      [0]=9  [1] u16 shooter  [3] u8 aimKind  [5] u16 aimId  [6] u8 result  [7] u16 struck
+ *                    [9] u32 fireTick  [13] u32 landTick                                          17 bytes
+ *   RockBroken [0]=10 [1] u16 count  [3] count x (u16 index, u32 tick)
+ *   Effect    [0]=11 [1] u32 tick  [5] u8 kind  [6] u16 value                                     8 bytes
  *
- *   Ship (28 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
- *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace, bit 3 = shielded),
+ *   Ship (33 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
+ *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace, bit 3 = shielded,
+ *                              bit 4 = missile, bit 5 = bubble),
  *                    u32 respawnTick, u32 score,
- *                    u8 shieldLinger (ticks of shield left once the first thrust has come; 0 until then)
+ *                    u8 shieldLinger (ticks of shield left once the first thrust has come; 0 until then),
+ *                    u8 gear (bits 0-1 lasers, bits 2-3 thrusters), u32 bubbleReadyTick
  *
  * Welcome.protocol is PROTOCOL_VERSION, and stays at byte 1 in every version to come: a client
  * that meets another (or a Welcome it can't decode) is out of date and reloads the page.
@@ -36,8 +42,23 @@
  * everyone whenever the leader changes, and once after Welcome, before any snapshot that
  * names that leader, so the name never depends on the leader being in view.
  *
- * Died is sent on the tick a ship hits an asteroid, to that ship's player and to everyone
- * who has it in view: `tick` is the tick of the hit and (x, y) where it happened.
+ * Died is sent on the tick a ship dies, to that ship's player and to everyone who has it in
+ * view: `tick` is the tick of the hit and (x, y) where it happened. `cause` is DeathCause (a rock,
+ * a bolt, a missile) and `killer` the shooter's id (0 for a rock, or a shooter who has left).
+ *
+ * Shot is one laser bolt (#76), decided on fireTick and landing on landTick (fireTick +
+ * TELEGRAPH_TICKS), sent at once to the shooter, the ship aimed at, and everyone who has either in
+ * view. aimKind and aimId are the lock it was fired on (LockKind, ship id or rock index). result is
+ * ShotResult: Wide (it misses, struck 0), Ship (struck is the ship's id) or Rock (struck is the
+ * index of the rock that took it, which breaks on landTick).
+ *
+ * RockBroken tells everyone which rocks break on which tick (sim/asteroids.ts breakRock), as soon
+ * as the break is decided; once after Welcome it lists every rock still gone or about to break.
+ *
+ * Effect is something landing on your own ship on `tick` (sim/effects.ts), sent only to you,
+ * before that tick: a kill's points, an upgrade. A bolt on you comes as a Shot, not an Effect.
+ *
+ * Snapshot.laserReady is the tick your laser can fire again (at or before Snapshot.tick: ready).
  *
  * Snapshot.tick is the tick whose step produced `you`. Snapshot.ackSeq is the seq of
  * the last input the server applied for you. Snapshot.inputLead is how many ticks
@@ -54,16 +75,17 @@
  * reserved input bits, non-finite floats) gives null.
  */
 import type { ShipState } from '../sim/ship';
-import { INPUT_MASK } from '../sim/ship';
+import { INPUT_MASK, MAX_LASERS, MAX_THRUSTERS } from '../sim/ship';
 import { SHIELD_LINGER_TICKS } from '../sim/collide';
 import { LockKind, Threat, type LockView } from '../sim/combat';
+import { DeathCause, EffectKind, type Effect } from '../sim/effects';
 
 /**
  * Bumped by every change to the wire. A tab left open across a deploy meets a new one in the
  * Welcome and reloads, rather than reconnecting forever with frames it can't read.
- * 1: before #74 (no byte for it). 2: the lock (#74).
+ * 1: before #74 (no byte for it). 2: the lock (#74). 3: the laser (#76).
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export const MsgType = {
     Hello: 1,
@@ -74,6 +96,9 @@ export const MsgType = {
     Leave: 6,
     Died: 7,
     Leader: 8,
+    Shot: 9,
+    RockBroken: 10,
+    Effect: 11,
 } as const;
 export type MsgType = (typeof MsgType)[keyof typeof MsgType];
 
@@ -87,10 +112,13 @@ export const NO_INPUT_LEAD = 127;
 
 export const INPUT_BYTES = 10;
 export const WELCOME_BYTES = 20;
-export const SHIP_BYTES = 28;
-export const DIED_BYTES = 15;
+export const SHIP_BYTES = 33;
+export const DIED_BYTES = 18;
+export const SHOT_BYTES = 17;
+export const EFFECT_BYTES = 8;
 const LOCK_AT = 16;
-const YOU_AT = LOCK_AT + 7;
+const LASER_READY_AT = LOCK_AT + 7;
+const YOU_AT = LASER_READY_AT + 4;
 const COUNT_AT = YOU_AT + SHIP_BYTES;
 const SNAPSHOT_HEADER = COUNT_AT + 2;
 /** Per other ship: u16 id, u8 threat, Ship. */
@@ -103,7 +131,34 @@ export interface Input { seq: number; tick: number; bits: number }
 export interface Welcome { you: number; tick: number; epochMs: number; seed: number }
 export interface Enter { id: number; name: string }
 export interface Leave { id: number }
-export interface Died { id: number; tick: number; x: number; y: number }
+export interface Died {
+    id: number; tick: number; x: number; y: number;
+    /** The shooter's id; 0 for a rock (or when left out). */
+    killer?: number;
+    /** DeathCause; Rock when left out. */
+    cause?: DeathCause;
+}
+
+/** What became of a bolt. On the wire as a u8. */
+export const ShotResult = { Wide: 0, Ship: 1, Rock: 2 } as const;
+export type ShotResult = (typeof ShotResult)[keyof typeof ShotResult];
+
+export interface Shot {
+    shooter: number;
+    aimKind: LockKind;
+    aimId: number;
+    result: ShotResult;
+    /** The ship's id (result Ship), the rock's index (Rock), or 0 (Wide). */
+    struck: number;
+    fireTick: number;
+    landTick: number;
+}
+
+/** One rock breaking on `tick` (sim/asteroids.ts breakRock). */
+export interface RockBreak { index: number; tick: number }
+
+/** An Effect landing on your own ship on `tick`. */
+export interface EffectAt extends Effect { tick: number }
 export interface Leader { id: number; name: string }
 export interface OtherShip {
     id: number;
@@ -120,6 +175,8 @@ export interface Snapshot {
     leaderScore: number;
     /** Your lock. */
     lock: LockView;
+    /** The tick your laser is ready again (at or before `tick`: ready now). */
+    laserReady: number;
     you: ShipState;
     others: OtherShip[];
 }
@@ -225,10 +282,13 @@ function writeShip(v: DataView, at: number, s: ShipState): void {
     v.setFloat32(at + 8, s.vx, true);
     v.setFloat32(at + 12, s.vy, true);
     v.setUint16(at + 16, s.angle, true);
-    v.setUint8(at + 18, (s.thrusting ? 1 : 0) | (s.alive ? 2 : 0) | (s.grace ? 4 : 0) | (s.shielded ? 8 : 0));
+    v.setUint8(at + 18, (s.thrusting ? 1 : 0) | (s.alive ? 2 : 0) | (s.grace ? 4 : 0) | (s.shielded ? 8 : 0)
+        | (s.missile ? 16 : 0) | (s.bubble ? 32 : 0));
     v.setUint32(at + 19, s.respawnTick, true);
     v.setUint32(at + 23, s.score, true);
     v.setUint8(at + 27, s.shieldLinger);
+    v.setUint8(at + 28, s.lasers | (s.thrusters << 2));
+    v.setUint32(at + 29, s.bubbleReadyTick, true);
 }
 
 function readShip(v: DataView, at: number): ShipState | null {
@@ -239,11 +299,16 @@ function readShip(v: DataView, at: number): ShipState | null {
     const angle = v.getUint16(at + 16, true);
     const flags = v.getUint8(at + 18);
     const shieldLinger = v.getUint8(at + 27);
-    if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 15 || shieldLinger > SHIELD_LINGER_TICKS) return null;
+    const gear = v.getUint8(at + 28);
+    const lasers = gear & 3;
+    const thrusters = (gear >> 2) & 3;
+    if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 63 || shieldLinger > SHIELD_LINGER_TICKS) return null;
+    if (gear > 15 || lasers < 1 || lasers > MAX_LASERS || thrusters > MAX_THRUSTERS) return null;
     return {
         x, y, vx, vy, angle,
         thrusting: (flags & 1) !== 0, alive: (flags & 2) !== 0, grace: (flags & 4) !== 0, shielded: (flags & 8) !== 0,
         respawnTick: v.getUint32(at + 19, true), score: v.getUint32(at + 23, true), shieldLinger,
+        lasers, thrusters, missile: (flags & 16) !== 0, bubble: (flags & 32) !== 0, bubbleReadyTick: v.getUint32(at + 29, true),
     };
 }
 
@@ -258,7 +323,7 @@ export function snapshotBytes(otherCount: number): number {
  * a buffer; the returned view covers just the message.
  */
 export function encodeSnapshot(
-    s: { tick: number; ackSeq: number; inputLead: number; leaderId: number; leaderScore: number; lock: LockView; you: ShipState },
+    s: { tick: number; ackSeq: number; inputLead: number; leaderId: number; leaderScore: number; lock: LockView; laserReady: number; you: ShipState },
     others: ReadonlyArray<OtherShip>,
     into?: ArrayBuffer,
 ): Uint8Array {
@@ -275,6 +340,7 @@ export function encodeSnapshot(
     v.setUint8(LOCK_AT, s.lock.kind);
     v.setUint16(LOCK_AT + 1, s.lock.id, true);
     v.setUint32(LOCK_AT + 3, s.lock.since, true);
+    v.setUint32(LASER_READY_AT, s.laserReady, true);
     writeShip(v, YOU_AT, s.you);
     v.setUint16(COUNT_AT, others.length, true);
     let at = SNAPSHOT_HEADER;
@@ -308,7 +374,8 @@ export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot | 
     }
     return {
         tick: v.getUint32(1, true), ackSeq: v.getUint32(5, true), inputLead: v.getInt8(9),
-        leaderId: v.getUint16(10, true), leaderScore: v.getUint32(12, true), lock, you, others,
+        leaderId: v.getUint16(10, true), leaderScore: v.getUint32(12, true), lock,
+        laserReady: v.getUint32(LASER_READY_AT, true), you, others,
     };
 }
 
@@ -369,6 +436,8 @@ export function encodeDied(d: Died): ArrayBuffer {
     v.setUint32(3, d.tick, true);
     v.setFloat32(7, d.x, true);
     v.setFloat32(11, d.y, true);
+    v.setUint16(15, d.killer ?? 0, true);
+    v.setUint8(17, d.cause ?? DeathCause.Rock);
     return v.buffer;
 }
 
@@ -377,8 +446,9 @@ export function decodeDied(data: ArrayBuffer | ArrayBufferView): Died | null {
     if (v.byteLength !== DIED_BYTES || v.getUint8(0) !== MsgType.Died) return null;
     const x = v.getFloat32(7, true);
     const y = v.getFloat32(11, true);
-    if (!Number.isFinite(x + y)) return null;
-    return { id: v.getUint16(1, true), tick: v.getUint32(3, true), x, y };
+    const cause = v.getUint8(17);
+    if (!Number.isFinite(x + y) || cause > DeathCause.Missile) return null;
+    return { id: v.getUint16(1, true), tick: v.getUint32(3, true), x, y, killer: v.getUint16(15, true), cause: cause as DeathCause };
 }
 
 /** Who leads now; id 0 (with an empty name) means nobody. */
@@ -388,4 +458,75 @@ export function encodeLeader(id: number, name: string): ArrayBuffer {
 
 export function decodeLeader(data: ArrayBuffer | ArrayBufferView): Leader | null {
     return decodeIdName(MsgType.Leader, data);
+}
+
+// --- Shot / RockBroken / Effect ---
+
+export function encodeShot(s: Shot): ArrayBuffer {
+    const v = new DataView(new ArrayBuffer(SHOT_BYTES));
+    v.setUint8(0, MsgType.Shot);
+    v.setUint16(1, s.shooter, true);
+    v.setUint8(3, s.aimKind);
+    v.setUint16(4, s.aimId, true);
+    v.setUint8(6, s.result);
+    v.setUint16(7, s.struck, true);
+    v.setUint32(9, s.fireTick, true);
+    v.setUint32(13, s.landTick, true);
+    return v.buffer;
+}
+
+export function decodeShot(data: ArrayBuffer | ArrayBufferView): Shot | null {
+    const v = view(data);
+    if (v.byteLength !== SHOT_BYTES || v.getUint8(0) !== MsgType.Shot) return null;
+    const aimKind = v.getUint8(3);
+    const result = v.getUint8(6);
+    const fireTick = v.getUint32(9, true);
+    const landTick = v.getUint32(13, true);
+    if (aimKind === LockKind.None || aimKind > MAX_LOCK_KIND || result > ShotResult.Rock || landTick < fireTick) return null;
+    return {
+        shooter: v.getUint16(1, true), aimKind: aimKind as LockKind, aimId: v.getUint16(4, true),
+        result: result as ShotResult, struck: v.getUint16(7, true), fireTick, landTick,
+    };
+}
+
+const BREAK_BYTES = 6;
+
+export function encodeRockBroken(breaks: ReadonlyArray<RockBreak>): ArrayBuffer {
+    const v = new DataView(new ArrayBuffer(3 + breaks.length * BREAK_BYTES));
+    v.setUint8(0, MsgType.RockBroken);
+    v.setUint16(1, breaks.length, true);
+    let at = 3;
+    for (const b of breaks) {
+        v.setUint16(at, b.index, true);
+        v.setUint32(at + 2, b.tick, true);
+        at += BREAK_BYTES;
+    }
+    return v.buffer;
+}
+
+export function decodeRockBroken(data: ArrayBuffer | ArrayBufferView): RockBreak[] | null {
+    const v = view(data);
+    if (v.byteLength < 3 || v.getUint8(0) !== MsgType.RockBroken) return null;
+    const count = v.getUint16(1, true);
+    if (v.byteLength !== 3 + count * BREAK_BYTES) return null;
+    const out: RockBreak[] = [];
+    for (let i = 0, at = 3; i < count; i++, at += BREAK_BYTES) out.push({ index: v.getUint16(at, true), tick: v.getUint32(at + 2, true) });
+    return out;
+}
+
+export function encodeEffect(e: EffectAt): ArrayBuffer {
+    const v = new DataView(new ArrayBuffer(EFFECT_BYTES));
+    v.setUint8(0, MsgType.Effect);
+    v.setUint32(1, e.tick, true);
+    v.setUint8(5, e.kind);
+    v.setUint16(6, e.value, true);
+    return v.buffer;
+}
+
+export function decodeEffect(data: ArrayBuffer | ArrayBufferView): EffectAt | null {
+    const v = view(data);
+    if (v.byteLength !== EFFECT_BYTES || v.getUint8(0) !== MsgType.Effect) return null;
+    const kind = v.getUint8(5);
+    if (kind < EffectKind.Bolt || kind > EffectKind.Upgrade) return null;
+    return { tick: v.getUint32(1, true), kind: kind as EffectKind, value: v.getUint16(6, true) };
 }

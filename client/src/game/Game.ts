@@ -5,7 +5,7 @@ import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
     ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
-    decodeDied, decodeEnter, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeEffect, decodeEnter, decodeRockBroken, decodeShot, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
 
@@ -155,10 +155,10 @@ class Game {
                     backoff.reset();
                     session.onWelcome(welcome, performance.now() - helloAt, performance.now());
                     live = true;
-                    // The field is a pure function of the world's seed and the tick: build it once per world.
-                    if (asteroids?.seed !== welcome.seed) {
+                    // Draw the session's field: it knows which rocks are broken.
+                    if (asteroids?.field !== session.field) {
                         asteroids?.destroy();
-                        asteroids = new AsteroidField(rockLayer, sheet, welcome.seed);
+                        asteroids = new AsteroidField(rockLayer, sheet, session.field!);
                     }
                     lastSnapshotAt = performance.now();
                 } else if (type === MsgType.Snapshot) {
@@ -176,6 +176,15 @@ class Game {
                 } else if (type === MsgType.Leader) {
                     const leader = decodeLeader(data);
                     if (leader) session.onLeader(leader);
+                } else if (type === MsgType.Shot) {
+                    const shot = decodeShot(data);
+                    if (shot) session.onShot(shot);
+                } else if (type === MsgType.RockBroken) {
+                    const breaks = decodeRockBroken(data);
+                    if (breaks) session.onRockBroken(breaks);
+                } else if (type === MsgType.Effect) {
+                    const effect = decodeEffect(data);
+                    if (effect) session.onEffect(effect);
                 }
             };
             c.onClose = () => reconnect();

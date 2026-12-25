@@ -7,3 +7,4 @@ export * from './sim/rng';
 export * from './sim/asteroids';
 export * from './sim/collide';
 export * from './sim/combat';
+export * from './sim/effects';
