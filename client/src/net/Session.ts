@@ -1,9 +1,11 @@
 import {
-    EffectKind, LOCK_TICKS, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, Threat, breakRock, makeField, makeNearIndex,
-    type AsteroidField, type Died, type EffectAt, type Enter, type InputBits, type Leader, type Leave, type RockBreak, type Shot,
-    type Snapshot, type Welcome,
+    EffectKind, LOCK_TICKS, MISSILE_SPEED, MissileEnd, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, Threat, angleDelta, asteroidAt,
+    breakRock, cosA, makeField, makeNearIndex, sinA,
+    type AsteroidField, type Died, type EffectAt, type Enter, type InputBits, type Leader, type Leave, type MissileGone, type MissileState,
+    type RockBreak, type Shot, type Snapshot, type Welcome,
 } from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
+import { MissileTracks } from '../interp/MissileTracks';
 import { ServerClock } from './ServerClock';
 import { Predictor, type Pose } from '../predict/Predictor';
 
@@ -23,6 +25,31 @@ export const UNSETTLED_MS = 2000;
 const SNAPSHOT_MS = SNAPSHOT_EVERY * TICK_MS;
 /** Longest an other ship's death waits for the snapshot that has it dead (1 s). */
 const DEATH_WAIT_TICKS = 30;
+/**
+ * A missile chasing us is drawn at our tick, where it really is relative to us; launched, it is
+ * drawn at the interp tick, by its shooter as drawn. It moves from one to the other over its first
+ * MISSILE_BLEND_TICKS of flight (1/3 s), or sooner as it nears us: from MISSILE_BLEND_FAR away to
+ * MISSILE_BLEND_NEAR, so one launched close by is still where it really is before it can touch us.
+ */
+export const MISSILE_BLEND_TICKS = 10;
+export const MISSILE_BLEND_FAR = 300;
+export const MISSILE_BLEND_NEAR = 60;
+
+/** A missile as drawn this frame. */
+export interface DrawnMissile {
+    id: number;
+    shooter: number;
+    target: number;
+    x: number;
+    y: number;
+    /** Binary angle, fractional. */
+    angle: number;
+    /** It is chasing us (drawn at our tick). */
+    chasingUs: boolean;
+}
+
+/** Where a missile ended on screen, for the drawing's burst. */
+export interface MissileBurst { id: number; x: number; y: number; why: MissileEnd }
 
 /**
  * One connection's netcode, without the socket or the screen: the server clock, the
@@ -80,6 +107,16 @@ export class Session {
     private readonly shots: Shot[] = [];
     /** Rock breaks heard of and not yet taken by the drawing (`takeBreaks`), oldest first. */
     private readonly breaks: RockBreak[] = [];
+    /** Missiles as the snapshots show them, behind (the interp tick). */
+    readonly missileTracks = new MissileTracks();
+    /** The missiles drawn this frame (`frame`). */
+    readonly missiles: DrawnMissile[] = [];
+    /** Missile ends the drawing hasn't taken yet (`takeBursts`). */
+    private readonly bursts: MissileBurst[] = [];
+    /** Missiles already shown ending, so none bursts twice. */
+    private readonly burst = new Set<number>();
+    /** The deaths a missile caused us, for tests: the tick (the server's, from MissileGone) and the missile. */
+    readonly missileDeaths: Array<{ tick: number; id: number }> = [];
 
     /** `asteroidCount` is for tests (an empty sky); it must match the server's. */
     constructor(send: (seq: number, tick: number, bits: InputBits) => void, private readonly asteroidCount?: number) {
@@ -146,6 +183,25 @@ export class Session {
         this.predictor.addEffect(e.tick, { kind: e.kind, value: e.value });
     }
 
+    /**
+     * A missile ended. One that hit us kills us on the next tick: if prediction didn't see it coming
+     * (another ship's flight we couldn't know, deaths held) this is the news, as a late Pierce.
+     */
+    onMissileGone(g: MissileGone): void {
+        if (!this.welcome) return;
+        this.missileTracks.ended(g);
+        if (g.why === MissileEnd.Ship && g.struck === this.welcome.you) {
+            this.missileDeaths.push({ tick: g.tick + 1, id: g.id });
+            if (this.missileDeaths.length > 64) this.missileDeaths.shift();
+            this.predictor.addEffect(g.tick + 1, { kind: EffectKind.Pierce, value: g.shooter });
+        }
+    }
+
+    /** Hand every missile end the drawing reached since the last call to `visit`. */
+    takeBursts(visit: (b: MissileBurst) => void): void {
+        for (const b of this.bursts.splice(0)) visit(b);
+    }
+
     /** Hand every shot heard of since the last call to `visit`, oldest first. */
     takeShots(visit: (s: Shot) => void): void {
         for (const s of this.shots.splice(0)) visit(s);
@@ -200,6 +256,7 @@ export class Session {
         this.latest = snap;
         this.lastSnapshotAt = nowMs;
         for (const o of snap.others) this.interp.add(o.id, snap.tick, o.ship);
+        this.missileTracks.add(snap.tick, snap.missiles);
         this.noteThreats(snap);
         this.overdue = this.predictor.overdue(snap);
         if (snap.inputLead !== NO_INPUT_LEAD && snap.inputLead > 0) this.silenced = false;
@@ -272,6 +329,84 @@ export class Session {
         predictor.nowMs = nowMs;
         predictor.advanceTo(target, bits);
         predictor.pose(clock.tick - target, bits, dtMs, pose);
+        this.poseMissiles(clock.interpTick(nowMs), clock.currentTick());
         return true;
     }
+
+    /**
+     * Where to draw each missile this frame (`missiles`), and the ends reached (`takeBursts`). One
+     * chasing us comes from prediction, at a tick that moves from `interpTick` at launch to our own
+     * (`tick`) over MISSILE_BLEND_TICKS; when prediction ends it (it hit us, or a rock), it bursts there.
+     * Every other is drawn behind, at `interpTick`, and bursts when that reaches its end: by the rock it
+     * hit as drawn now (rocks are drawn at our tick), or where it ended.
+     */
+    private poseMissiles(interpTick: number, tick: number): void {
+        const { predictor, missiles, burst } = this;
+        const before = new Map(missiles.map((m) => [m.id, m]));
+        missiles.length = 0;
+        const chasing = new Set<number>();
+        const own = predictor.state;
+        for (const m of predictor.missiles) {
+            chasing.add(m.id);
+            const near = (MISSILE_BLEND_FAR - Math.hypot(m.x - own.x, m.y - own.y)) / (MISSILE_BLEND_FAR - MISSILE_BLEND_NEAR);
+            const k = Math.max(0, Math.min(1, Math.max(near, (interpTick - m.born) / MISSILE_BLEND_TICKS)));
+            const d = interpTick + (tick - interpTick) * k;
+            const at = this.predictedMissileAt(m.id, d) ?? this.trackedMissileAt(m.id, d);
+            if (at) missiles.push({ id: m.id, shooter: m.shooter, target: m.target, ...at, chasingUs: true });
+        }
+        for (const [id, was] of before) {
+            // Chasing us last frame and not now: prediction ended it (or a snapshot said it was gone).
+            if (was.chasingUs && !chasing.has(id) && !burst.has(id)) {
+                const end = this.missileTracks.get(id)?.end;
+                this.addBurst(id, was.x, was.y, end?.why ?? MissileEnd.Ship);
+            }
+        }
+        this.missileTracks.update(interpTick, (t) => {
+            if (chasing.has(t.id) || burst.has(t.id) || !t.end) return;
+            let { x, y } = t.end;
+            if (t.end.why === MissileEnd.Rock && this.field && t.end.struck < this.field.count) {
+                const p = { x: 0, y: 0 };
+                asteroidAt(this.field, t.end.struck, tick, p);
+                x = p.x;
+                y = p.y;
+            }
+            this.addBurst(t.id, x, y, t.end.why);
+        });
+        for (const t of this.missileTracks.values()) {
+            if (chasing.has(t.id) || burst.has(t.id) || !t.drawn) continue;
+            missiles.push({ id: t.id, shooter: t.shooter, target: t.target, x: t.pose.x, y: t.pose.y, angle: t.pose.angle, chasingUs: false });
+        }
+    }
+
+    private addBurst(id: number, x: number, y: number, why: MissileEnd): void {
+        this.burst.add(id);
+        // Ids come round again after 65,535 missiles; keep only the recent ones.
+        if (this.burst.size > 256) this.burst.delete(this.burst.values().next().value!);
+        this.bursts.push({ id, x, y, why });
+        if (this.bursts.length > 64) this.bursts.shift();
+    }
+
+    /** A predicted missile at fractional tick `d`, between the predicted ticks around it (or flying on past the last). */
+    private predictedMissileAt(id: number, d: number): { x: number; y: number; angle: number } | undefined {
+        const t0 = Math.floor(d);
+        const a = find(this.predictor.missilesAt(t0), id);
+        if (!a) return undefined;
+        const b = find(this.predictor.missilesAt(t0 + 1), id);
+        const u = d - t0;
+        if (b) return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, angle: a.angle + angleDelta(b.angle, a.angle) * u };
+        return { x: a.x + cosA(a.angle) * MISSILE_SPEED * u, y: a.y + sinA(a.angle) * MISSILE_SPEED * u, angle: a.angle };
+    }
+
+    private trackedMissileAt(id: number, d: number): { x: number; y: number; angle: number } | undefined {
+        const t = this.missileTracks.get(id);
+        if (!t) return undefined;
+        t.sample(d);
+        return t.drawn ? { x: t.pose.x, y: t.pose.y, angle: t.pose.angle } : undefined;
+    }
+}
+
+function find(list: readonly MissileState[] | undefined, id: number): MissileState | undefined {
+    if (!list) return undefined;
+    for (const m of list) if (m.id === id) return m;
+    return undefined;
 }

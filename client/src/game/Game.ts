@@ -5,7 +5,7 @@ import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
     ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, NO_INPUT_LEAD,
-    decodeDied, decodeEffect, decodeEnter, decodeRockBroken, decodeShot, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeEffect, decodeEnter, decodeMissileGone, decodeRockBroken, decodeShot, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     type Snapshot, type Welcome,
 } from '@stroids/shared';
 
@@ -185,6 +185,9 @@ class Game {
                 } else if (type === MsgType.Effect) {
                     const effect = decodeEffect(data);
                     if (effect) session.onEffect(effect);
+                } else if (type === MsgType.MissileGone) {
+                    const gone = decodeMissileGone(data);
+                    if (gone) session.onMissileGone(gone);
                 }
             };
             c.onClose = () => reconnect();

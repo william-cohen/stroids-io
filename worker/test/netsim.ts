@@ -7,7 +7,7 @@
 import { vi } from 'vitest';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType,
-    decodeDied, decodeEffect, decodeEnter, decodeLeader, decodeLeave, decodeRockBroken, decodeShot, decodeSnapshot, decodeWelcome,
+    decodeDied, decodeEffect, decodeEnter, decodeLeader, decodeLeave, decodeMissileGone, decodeRockBroken, decodeShot, decodeSnapshot, decodeWelcome,
     encodeHello, encodeInput, messageType,
 } from '@stroids/shared';
 import { World, type WorldStats } from '../src/World';
@@ -35,7 +35,7 @@ function rng(seed: number): () => number {
 
 /**
  * One direction of a link: delay lag/2 ± jitter/2, never reordering, and held back during any stall.
- * A message sent `aside` (Died, Leader, Shot, RockBroken, Effect: the rare ones) draws its jitter from `asideRandom`, so
+ * A message sent `aside` (Died, Leader, Shot, RockBroken, Effect, MissileGone: the rare ones) draws its jitter from `asideRandom`, so
  * adding such messages doesn't shift the draws for snapshots: a seed stays the same network.
  */
 function link(opts: NetOptions, random: () => number, stalls?: Stalls, asideRandom = random) {
@@ -62,7 +62,7 @@ function link(opts: NetOptions, random: () => number, stalls?: Stalls, asideRand
 }
 
 /** The rare messages, whose jitter comes from their own random stream (see `link`). */
-const ASIDE = new Set<number>([MsgType.Died, MsgType.Leader, MsgType.Shot, MsgType.RockBroken, MsgType.Effect]);
+const ASIDE = new Set<number>([MsgType.Died, MsgType.Leader, MsgType.Shot, MsgType.RockBroken, MsgType.Effect, MsgType.MissileGone]);
 
 export interface SimClient {
     session: Session;
@@ -161,6 +161,7 @@ export async function startSim(simOpts: { asteroids?: number; seed?: number } = 
                     if (type === MsgType.Shot) c.session.onShot(decodeShot(copy)!);
                     if (type === MsgType.RockBroken) c.session.onRockBroken(decodeRockBroken(copy)!);
                     if (type === MsgType.Effect) c.session.onEffect(decodeEffect(copy)!);
+                    if (type === MsgType.MissileGone) c.session.onMissileGone(decodeMissileGone(copy)!);
                     if (type === MsgType.Snapshot) {
                         c.session.onSnapshot(decodeSnapshot(copy)!, Date.now());
                         c.errors.push(c.session.predictor.lastError);

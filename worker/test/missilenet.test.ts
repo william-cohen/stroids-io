@@ -1,0 +1,184 @@
+/**
+ * Missiles over the simulated network (#79): the real World and real client Sessions. A referee
+ * launches missiles (Missiles.launch) between random wandering ships, and every client's view of its
+ * own deaths is checked against the server's: phantom deaths, how late a death shows, and how far
+ * short of the victim's ship the missile is drawn at that moment.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MISSILE_RADIUS, SHIP_RADIUS, createShip, type ShipState } from '@stroids/shared';
+import type { Missiles } from '../src/Missiles';
+import { startSim, type NetOptions, type SimClient } from './netsim';
+
+beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+interface WP { id: number; ship: ShipState; visible: Set<WP>; lastBits: number }
+interface Inside { players: Map<WebSocket, WP>; missiles: Missiles<WP>; tick: number }
+
+function rng(seed: number): () => number {
+    let a = seed >>> 0;
+    return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+/**
+ * Every `everyMs`, launch a missile at a random live ship from a launcher 250 to 600 away (the lock's
+ * range), aimed at it: a shooter that isn't in the world (id 65000), so none of the ships has to fly
+ * into place, and nothing but the missile is new to any client.
+ */
+function referee(world: unknown, seed: number, everyMs: number) {
+    const w = world as Inside;
+    const random = rng(seed);
+    const launcher: WP = { id: 65000, ship: createShip(0, 0), visible: new Set(), lastBits: 0 };
+    const timer = setInterval(() => {
+        const live = [...w.players.values()].filter((q) => q.ship.alive && !q.ship.shielded);
+        if (!live.length) return;
+        const b = live[Math.floor(random() * live.length)];
+        const a = random() * 2 * Math.PI;
+        const d = 250 + random() * 350;
+        launcher.ship.x = Math.fround(Math.min(10000, Math.max(0, b.ship.x + d * Math.cos(a))));
+        launcher.ship.y = Math.fround(Math.min(10000, Math.max(0, b.ship.y + d * Math.sin(a))));
+        launcher.ship.angle = (Math.round(Math.atan2(b.ship.y - launcher.ship.y, b.ship.x - launcher.ship.x) / (2 * Math.PI) * 4096) + 4096) & 4095;
+        w.missiles.launch(launcher, b, w.tick);
+    }, everyMs);
+    return { stop: () => clearInterval(timer) };
+}
+
+/** How each death a missile caused showed on its victim's screen. */
+interface Shown { tick: number; lateTicks: number; gap: number; ms: number }
+
+/**
+ * Watch `c`'s frames. Each frame, the nearest missile drawn chasing us: how far it is from our ship
+ * as drawn (centre to centre, less the 26 at which they touch). On the frame where our ship is first
+ * drawn dead: that gap as of the last frame a missile was drawn, how many ms before this one that
+ * was, and the predicted tick the death shows on.
+ */
+function watch(c: SimClient) {
+    const shown: Array<{ tick: number; at: number; last: Map<number, { gap: number; at: number }> }> = [];
+    const frame = c.session.frame.bind(c.session);
+    let last = new Map<number, { gap: number; at: number }>();
+    c.session.frame = (now, dt, bits, pose) => {
+        const wasAlive = pose.alive;
+        const r = frame(now, dt, bits, pose);
+        if (!r) return r;
+        if (wasAlive && !pose.alive) {
+            shown.push({ tick: c.session.predictor.tick, at: now, last });
+            last = new Map();
+        }
+        if (pose.alive) {
+            for (const m of c.session.missiles) {
+                last.set(m.id, { gap: Math.hypot(m.x - pose.x, m.y - pose.y) - SHIP_RADIUS - MISSILE_RADIUS, at: now });
+            }
+        }
+        return r;
+    };
+    return shown;
+}
+
+async function run(net: NetOptions, opts: { predict?: boolean; seconds?: number; players?: number; seed?: number } = {}) {
+    const { predict = true, seconds = 60, players = 6, seed = 1 } = opts;
+    const sim = await startSim();
+    const cs = Array.from({ length: players }, (_, i) => sim.join({ ...net, seed: 20 + i }));
+    cs.forEach((c, i) => sim.wander(c, 200 + i + seed * 37));
+    for (const c of cs) c.session.predictor.predictMissiles = predict;
+    if (process.env.DEBUG_MISSED) for (const [i, c] of cs.entries()) {
+        const gone = c.session.onMissileGone.bind(c.session);
+        c.session.onMissileGone = (g) => {
+            const p = c.session.predictor as unknown as { tick: number; deathsHeld: boolean; state: ShipState; lateDeaths: number[]; predictedDeaths: number[]; heldDeaths: number[] };
+            const before = { tick: p.tick, held: p.deathsHeld, alive: p.state.alive, shielded: p.state.shielded };
+            gone(g);
+            if (g.why === 1 && g.struck === c.session.welcome?.you) console.log('gone', i, g.tick, JSON.stringify(before), 'after alive', p.state.alive, 'late', p.lateDeaths.slice(-2), 'pred', p.predictedDeaths.slice(-2), 'held', p.heldDeaths.slice(-2));
+        };
+    }
+    const shownBy = cs.map(watch);
+    await sim.run(5000);
+    const from = sim.stats().tick;
+    const mis0 = cs.map((c) => c.session.predictor.lifeMispredictions);
+    const ref = referee(sim.world, seed, 400);
+    await sim.run(seconds * 1000);
+    ref.stop();
+    await sim.run(6000);
+    const w = sim.world as unknown as Inside;
+    const deaths: Shown[] = [];
+    let phantom = 0;
+    let missed = 0;
+    for (const [i, c] of cs.entries()) {
+        const last = c.session.latest!.tick;
+        const server = new Set(c.session.serverDeaths.filter((t) => t > from && t <= last));
+        const predicted = new Set(c.session.predictor.predictedDeaths.filter((t) => t > from && t <= last));
+        const late = new Set(c.session.predictor.lateDeaths);
+        for (const t of predicted) {
+            if (server.has(t)) continue;
+            phantom++;
+            if (process.env.DEBUG_MISSED) console.log('phantom', i, t, 'server near', [...server].filter((x) => Math.abs(x - t) < 40), 'missile deaths near', c.session.missileDeaths.filter((d) => Math.abs(d.tick - t) < 40));
+        }
+        for (const t of server) {
+            if (!predicted.has(t) && !late.has(t) && !c.session.predictor.heldDeaths.includes(t)) {
+                missed++;
+                if (process.env.DEBUG_MISSED) console.log('missed', i, t, 'missile?', c.session.missileDeaths.some((d) => d.tick === t), 'predicted near', [...predicted].filter((p) => Math.abs(p - t) < 40));
+            }
+        }
+        for (const { tick: d, id } of c.session.missileDeaths) {
+            if (d <= from || d > last || !server.has(d)) continue;
+            const s = shownBy[i].find((x) => x.tick >= d && x.tick <= d + 60);
+            if (!s) continue;
+            // The killer as last drawn: how far from us, and how long before the death showed.
+            const k = s.last.get(id);
+            deaths.push({ tick: d, lateTicks: s.tick - d, gap: k ? k.gap : Infinity, ms: k ? s.at - k.at : Infinity });
+        }
+    }
+    const lates = deaths.map((d) => d.lateTicks).sort((a, b) => a - b);
+    const gaps = deaths.map((d) => d.gap).filter(Number.isFinite).sort((a, b) => a - b);
+    const mss = deaths.map((d) => d.ms).filter(Number.isFinite).sort((a, b) => a - b);
+    const q = (xs: number[], p: number) => (xs.length ? +xs[Math.min(xs.length - 1, Math.floor(p * xs.length))].toFixed(1) : NaN);
+    return {
+        net: `${net.lagMs}/${net.jitterMs}`, predict,
+        fired: w.missiles.stats.fired, hitShips: w.missiles.stats.ships, rocks: w.missiles.stats.rocks,
+        missileDeaths: deaths.length, phantom, missed,
+        lifeMispredictions: cs.reduce((a, c, i) => a + c.session.predictor.lifeMispredictions - mis0[i], 0),
+        missileMispredictions: cs.reduce((a, c) => a + c.session.predictor.missileMispredictions, 0),
+        lateTicks: { median: q(lates, 0.5), p90: q(lates, 0.9), max: lates.at(-1) ?? NaN },
+        gap: { median: q(gaps, 0.5), p90: q(gaps, 0.9), max: +(gaps.at(-1) ?? NaN).toFixed(1) },
+        /** From the missile's last drawn frame to the death drawn. */
+        ms: { median: q(mss, 0.5), p90: q(mss, 0.9), max: +(mss.at(-1) ?? NaN).toFixed(1) },
+        noMissileDrawn: deaths.filter((d) => !Number.isFinite(d.gap)).length,
+    };
+}
+
+const NETS: NetOptions[] = [
+    { lagMs: 0, jitterMs: 0 },
+    { lagMs: 100, jitterMs: 20 },
+    { lagMs: 200, jitterMs: 30 },
+    { lagMs: 300, jitterMs: 60 },
+];
+
+describe('missiles over a simulated network (real World, real client Sessions)', () => {
+    it.for(NETS)('a missile chasing us is run forward with our ship: deaths on time, drawn touching, at $lagMs ms', { timeout: 120_000 }, async (net) => {
+        const r = await run(net);
+        process.stdout.write(`${JSON.stringify(r)}\n`);
+        expect(r.missileDeaths).toBeGreaterThan(25);
+        expect(r.phantom).toBe(0);
+        expect(r.missed).toBe(0);
+        expect(r.lifeMispredictions).toBe(0);
+        // Most on the tick itself; a missile fired close by that hits before we hear of it shows late.
+        expect(r.lateTicks.median).toBe(0);
+        // The killer, as last drawn, touching our ship as drawn (within one tick of its flight).
+        expect(r.gap.p90).toBeLessThan(12);
+    });
+
+    it.for(NETS.slice(1))('red: drawn behind and heard late, a death shows late and far short of the missile, at $lagMs ms', { timeout: 120_000 }, async (net) => {
+        const r = await run(net, { predict: false });
+        process.stdout.write(`${JSON.stringify(r)}\n`);
+        expect(r.missileDeaths).toBeGreaterThan(25);
+        expect(r.missed).toBe(0);
+        // Never a missile's phantom; but a ship that has died and doesn't know it yet can fly on into a
+        // rock, a death the server never has (at most one a run here).
+        expect(r.phantom).toBeLessThanOrEqual(1);
+        expect(r.lateTicks.median).toBeGreaterThan(2);
+        expect(r.gap.median).toBeGreaterThan(20);
+    });
+});

@@ -53,7 +53,7 @@ describe('wire codec', () => {
         const m = { id: 1, shooter: 2, target: 3, x: 0, y: 0, angle: 0, born: 1 };
         expect(encodeSnapshot(header, [{ id: 1, ship: ship() }], undefined, [m, m]).byteLength).toBe(104 + 2 * 17);
         expect(snapshotBytes(1, 2)).toBe(104 + 2 * 17);
-        expect(encodeMissileGone({ id: 1, tick: 1, x: 0, y: 0, why: MissileEnd.Rock, struck: 3 }).byteLength).toBe(18);
+        expect(encodeMissileGone({ id: 1, shooter: 2, tick: 1, x: 0, y: 0, why: MissileEnd.Rock, struck: 3 }).byteLength).toBe(20);
     });
 
     it('puts the protocol in byte 1 of Welcome, and decodes no Welcome of another', () => {
@@ -220,15 +220,15 @@ describe('wire codec', () => {
     });
 
     it('round-trips MissileGone, and rejects malformed ones', () => {
-        const g = { id: 65535, tick: 4_000_000_000, x: Math.fround(9999.5), y: Math.fround(0.1), why: MissileEnd.Ship, struck: 65534 };
+        const g = { id: 65535, shooter: 65534, tick: 4_000_000_000, x: Math.fround(9999.5), y: Math.fround(0.1), why: MissileEnd.Ship, struck: 65534 };
         expect(decodeMissileGone(encodeMissileGone(g))).toEqual(g);
         const bad = new Uint8Array(encodeMissileGone(g));
-        expect(decodeMissileGone(bad.slice(0, 17))).toBeNull();
+        expect(decodeMissileGone(bad.slice(0, 19))).toBeNull();
         const why = bad.slice();
-        why[15] = MissileEnd.Wall + 1;
+        why[17] = MissileEnd.Wall + 1;
         expect(decodeMissileGone(why)).toBeNull();
         const nan = bad.slice();
-        new DataView(nan.buffer).setFloat32(11, NaN, true);
+        new DataView(nan.buffer).setFloat32(13, NaN, true);
         expect(decodeMissileGone(nan)).toBeNull();
         expect(decodeMissileGone(encodeEffect({ tick: 1, kind: EffectKind.Points, value: 1 }))).toBeNull();
     });

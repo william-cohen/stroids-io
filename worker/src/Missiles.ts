@@ -75,9 +75,16 @@ export class Missiles<P extends Fighter> {
             const target = this.combat.lockTarget(p);
             if (!target || !target.ship.alive || target.ship.shielded) continue;
             l.readyAt = t + MISSILE_COOLDOWN_TICKS;
-            this.stats.fired++;
-            this.flying.push({ m: launchMissile(this.newId(), p.id, s, target.id, t), target, shooter: p, seenBy: new Set() });
+            this.launch(p, target, t);
         }
+    }
+
+    /** Launch a missile from `shooter` at `target` on tick `t`, whatever the rules say (`fire` checks them; tests call this). */
+    launch(shooter: P, target: P, t: number): MissileState {
+        this.stats.fired++;
+        const m = launchMissile(this.newId(), shooter.id, shooter.ship, target.id, t);
+        this.flying.push({ m, target, shooter, seenBy: new Set() });
+        return m;
     }
 
     /** A u16 id, never 0, not used by a missile in flight. */
@@ -165,7 +172,7 @@ export class Missiles<P extends Fighter> {
 
     /** Tell whoever had the missile in view, its shooter and its target, how it ended. */
     private end(f: Flying<P>, t: number, why: MissileEnd, struck: number, players: Everyone<P>, send: Send<P>): void {
-        const msg = encodeMissileGone({ id: f.m.id, tick: t, x: f.m.x, y: f.m.y, why, struck });
+        const msg = encodeMissileGone({ id: f.m.id, shooter: f.m.shooter, tick: t, x: f.m.x, y: f.m.y, why, struck });
         for (const p of players.values()) {
             if (f.seenBy.has(p) || p === f.shooter || p === f.target) send(p, msg);
         }

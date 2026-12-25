@@ -23,7 +23,7 @@
  *                    [9] u32 fireTick  [13] u32 landTick                                          17 bytes
  *   RockBroken [0]=10 [1] u16 count  [3] count x (u16 index, u32 tick)
  *   Effect    [0]=11 [1] u32 tick  [5] u8 kind  [6] u16 value                                     8 bytes
- *   MissileGone [0]=12 [1] u16 id  [3] u32 tick  [7] f32 x  [11] f32 y  [15] u8 why  [16] u16 struck   18 bytes
+ *   MissileGone [0]=12 [1] u16 id  [3] u16 shooter  [5] u32 tick  [9] f32 x  [13] f32 y  [17] u8 why  [18] u16 struck   20 bytes
  *
  *   Ship (33 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
  *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace, bit 3 = shielded,
@@ -131,7 +131,7 @@ export const DIED_BYTES = 18;
 export const SHOT_BYTES = 17;
 export const EFFECT_BYTES = 8;
 export const MISSILE_BYTES = 17;
-export const MISSILE_GONE_BYTES = 18;
+export const MISSILE_GONE_BYTES = 20;
 const LOCK_AT = 16;
 const LASER_READY_AT = LOCK_AT + 7;
 const MISSILE_READY_AT = LASER_READY_AT + 4;
@@ -205,6 +205,7 @@ export interface Snapshot {
 /** A missile ended (#79). */
 export interface MissileGone {
     id: number;
+    shooter: number;
     tick: number;
     x: number;
     y: number;
@@ -602,20 +603,24 @@ export function encodeMissileGone(g: MissileGone): ArrayBuffer {
     const v = new DataView(new ArrayBuffer(MISSILE_GONE_BYTES));
     v.setUint8(0, MsgType.MissileGone);
     v.setUint16(1, g.id, true);
-    v.setUint32(3, g.tick, true);
-    v.setFloat32(7, g.x, true);
-    v.setFloat32(11, g.y, true);
-    v.setUint8(15, g.why);
-    v.setUint16(16, g.struck, true);
+    v.setUint16(3, g.shooter, true);
+    v.setUint32(5, g.tick, true);
+    v.setFloat32(9, g.x, true);
+    v.setFloat32(13, g.y, true);
+    v.setUint8(17, g.why);
+    v.setUint16(18, g.struck, true);
     return v.buffer;
 }
 
 export function decodeMissileGone(data: ArrayBuffer | ArrayBufferView): MissileGone | null {
     const v = view(data);
     if (v.byteLength !== MISSILE_GONE_BYTES || v.getUint8(0) !== MsgType.MissileGone) return null;
-    const x = v.getFloat32(7, true);
-    const y = v.getFloat32(11, true);
-    const why = v.getUint8(15);
+    const x = v.getFloat32(9, true);
+    const y = v.getFloat32(13, true);
+    const why = v.getUint8(17);
     if (!Number.isFinite(x + y) || why > MissileEnd.Wall) return null;
-    return { id: v.getUint16(1, true), tick: v.getUint32(3, true), x, y, why: why as MissileEnd, struck: v.getUint16(16, true) };
+    return {
+        id: v.getUint16(1, true), shooter: v.getUint16(3, true), tick: v.getUint32(5, true), x, y, why: why as MissileEnd,
+        struck: v.getUint16(18, true),
+    };
 }
