@@ -65,8 +65,8 @@ describe('netcode over a simulated network (real World, real client Session)', (
     });
 
     // Not 60: the idle close counts from the last input, which can be a 2 s heartbeat before the tab hid.
-    it.each([2, 3, 6, 55])('after a %i s hidden tab, inputs are applied again within a second', async (hiddenS) => {
-        const sim = await startSim();
+    async function hiddenTab(hiddenS: number, seed?: number) {
+        const sim = await startSim({ seed });
         const c = sim.join({ lagMs: 200, jitterMs: 30 });
         sim.wander(c, 3);
         await sim.run(5000);
@@ -87,7 +87,14 @@ describe('netcode over a simulated network (real World, real client Session)', (
         expect(end.droppedEarly - steady.droppedEarly).toBe(0);
         expect(end.droppedLate - steady.droppedLate).toBe(0);
         expect(Math.max(...c.errors)).toBe(0);
-    });
+    }
+
+    it.each([2, 3, 6, 55])('after a %i s hidden tab, inputs are applied again within a second', (hiddenS) => hiddenTab(hiddenS));
+
+    // #67: the ship hit a rock while deaths were held (inputs late just after the tab came back), and the
+    // grace that hold gave it stayed in the predicted frames after the hold ended, until the server's
+    // snapshot had it dead: a prediction error of 10 units. Failed on 1b5ef68; passes since #68 without the fix too.
+    it('after a 55 s hidden tab on world seed 393736923, a death held while inputs were late is predicted once they are not', () => hiddenTab(55, 393736923));
 });
 
 describe('flood limit', () => {

@@ -123,10 +123,16 @@ export class Predictor {
      * is likely not what it will run.
      */
     deathsHeld = false;
-    /** Ticks a first-time step would have killed our ship, had deaths not been held; for tests. */
+    /** Ticks a step (first-time or replayed) would have killed our ship, had deaths not been held; for tests. */
     readonly heldDeaths: number[] = [];
     /** Set by `step` when it held a death back. */
     private held = false;
+    /**
+     * The last tick whose step, first or replayed, held a death back (-1: none since the last
+     * unheld replay). Its frame and every later one carry that grace, so once deaths are no longer
+     * held the next snapshot replays them, even one that matches: the death may be real.
+     */
+    private heldTick = -1;
     /** Snapshots whose life (alive, respawn tick, score or grace) differed from our prediction at that tick. */
     lifeMispredictions = 0;
     /** The asteroid field and our id, from Welcome; until then the ship only flies. */
@@ -162,6 +168,7 @@ export class Predictor {
         const f = this.frame(snap.tick);
         this.record(this.tick, f?.seq ?? 0, f?.bits ?? 0);
         this.settle(snap);
+        this.heldTick = -1;
         this.offset.x = this.offset.y = this.offset.angle = 0;
         this.sendNow = true;
     }
@@ -300,7 +307,8 @@ export class Predictor {
         this.lastError = Math.hypot(p.x - s.x, p.y - s.y);
         this.lastAngleError = Math.abs(angleDelta(p.angle, s.angle));
         const same = sameShip(p, s);
-        if (same && !rebitted) return;
+        const unhold = !this.deathsHeld && this.heldTick > snap.tick;
+        if (same && !rebitted && !unhold) return;
         if (!same) {
             if (p.alive !== s.alive || p.respawnTick !== s.respawnTick || p.score !== s.score || p.grace !== s.grace || p.shielded !== s.shielded || p.shieldLinger !== s.shieldLinger) this.lifeMispredictions++;
             this.corrections++;
@@ -308,9 +316,13 @@ export class Predictor {
         const old = copyShip(this.state, this.before);
         copyShip(s, p);
         const replay = copyShip(s, this.scratch);
+        if (!this.deathsHeld) this.heldTick = -1;
         for (let t = snap.tick + 1; t <= this.tick; t++) {
             const f = this.frame(t)!;
+            this.held = false;
             this.step(replay, f.bits, t);
+            // A death this replay held back is shown late, once the hold ends: count it as held, not missed.
+            if (this.held && !this.heldDeaths.includes(t)) keep(this.heldDeaths, t);
             copyShip(replay, f.state);
         }
         copyShip(replay, this.state);
@@ -340,6 +352,7 @@ export class Predictor {
         if (e !== LifeEvent.Died) return e;
         copyShip(this.unheld, s);
         this.held = true;
+        this.heldTick = Math.max(this.heldTick, t);
         s.grace = true;
         return stepPlayer(s, bits, t, index, id);
     }

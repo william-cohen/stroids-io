@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INPUT_THRUST, MsgType, RESPAWN_TICKS, SHIELD_LINGER_TICKS, SHIP_RADIUS, TICK_MS, asteroidAt, decodeLeader, encodeHello, encodeInput, makeField, messageType } from '@stroids/shared';
-import { DEFAULT_WORLD_SEED, startSim, type NetOptions } from './netsim';
+import { DEFAULT_WORLD_SEED, WORLD_FROM_ENV, startSim, type NetOptions } from './netsim';
 import { SILENT_MS } from '../../client/src/net/Session';
 import { CLOSE_POLICY, FLOOD_STRIKES, MAX_CATCH_UP, MSG_BURST, STALL_FREE_SPARE } from '../src/World';
 
@@ -117,25 +117,28 @@ describe('life mispredictions come from the first moments after joining, and onl
 });
 
 describe('deaths over a simulated network (real World, real client Sessions)', () => {
-    it.each([
+    it.for([
         { lagMs: 200, jitterMs: 30 },
         { lagMs: 260, jitterMs: 40 }, // the production RTT measured from Australia
         { lagMs: 400, jitterMs: 60 },
         { lagMs: 200, jitterMs: 120 },
-    ])('predicted deaths match the server\'s at $lagMs ms lag and $jitterMs ms jitter', async (net) => {
+    ])('predicted deaths match the server\'s at $lagMs ms lag and $jitterMs ms jitter', { timeout: 60_000 }, async (net, ctx) => {
         const { cs, sim, ...r } = await crowd(net, 4, 300);
         console.log(JSON.stringify(r));
         void cs; void sim;
+        if (WORLD_FROM_ENV && r.serverDeaths <= 20) ctx.skip(`premise: only ${r.serverDeaths} deaths on this world`);
         expect(r.serverDeaths).toBeGreaterThan(20); // wandering really does hit rocks
         expect(r.missed + r.phantom).toBe(0);
-    }, 60_000);
+    });
 
-    it('you die on the tick of contact, before the server can say so, and respawn 3 s later', async () => {
+    it('you die on the tick of contact, before the server can say so, and respawn 3 s later', async (ctx) => {
         const { cs } = await crowd({ lagMs: 200, jitterMs: 30 }, 1, 60);
         const c = cs[0];
         // The first death not held back (one in the first second, while the clock settles, may be).
         const held = new Set(c.session.predictor.heldDeaths);
         const first = c.session.serverDeaths.find((t) => !held.has(t))!;
+        // Some worlds (574268131) leave a lone wanderer alive for the whole minute: nothing to test there.
+        if (WORLD_FROM_ENV && first === undefined) ctx.skip('premise: no death not held back in 60 s on this world');
         expect(c.session.predictor.predictedDeaths).toContain(first);
         // The local clock runs ahead of the server by half the round trip plus the buffer,
         // so the predicted death is drawn at least ~100 ms before Died could arrive.
@@ -399,6 +402,20 @@ describe('a stalled world, with real clients over the network', () => {
         [10_000, 3857938078], [10_000, 757901426], [10_000, 1267761086], [10_000, 2728929671], [10_000, 320675268],
     ])('a %i ms stall on world seed %i: no phantom death', async (ms, seed) => {
         const { held } = await stalled(ms, { lagMs: 260, jitterMs: 40 }, false, seed);
+        expect(held).toBe(0);
+    }, 60_000);
+
+    /**
+     * World seeds where, after a 10 s stall, a death the server ran was missed and a later one it
+     * never ran was predicted (#67). The stale snapshots that arrive when the stall ends are
+     * reconciled while deaths are still held, so the replay gives the ship grace through a rock
+     * that really kills it; the first live snapshot matched that replay at its own tick, so nothing
+     * stepped those frames again once the hold was off, and the graced ship flew on into another rock.
+     * Both failed on 1b5ef68; since #68 changed the first inputs' timing they pass without the fix too,
+     * so Predictor.test.ts holds the mechanism itself, and these stay as a record of the shape.
+     */
+    it.each([3770773659, 3526686823])('a 10 s stall on world seed %i: a death held in a replay is stepped again once deaths are not held', async (seed) => {
+        const { held } = await stalled(10_000, { lagMs: 260, jitterMs: 40 }, false, seed);
         expect(held).toBe(0);
     }, 60_000);
 });
