@@ -123,8 +123,9 @@ export class Combat<P extends Fighter> {
     /** The effects landing this tick (`land`), by ship. */
     private readonly due = new Map<P, Effect[]>();
     /**
-     * Called when a bolt decides a rock will break (on `landTick`), once the break is in the field: the
-     * World's way to leave a drop (#77). Set once by whoever owns the Combat.
+     * Called when a bolt or a missile decides a rock will break (on `landTick`), once the break is in the
+     * field: the World's way to leave a drop (#77). Once per break, however many shots decide it. Set
+     * once by whoever owns the Combat.
      */
     onRockBreak: ((index: number, landTick: number, players: Everyone<P>, send: Send<P>) => void) | undefined;
     private readonly lasers = new Map<P, Laser<P>>();
@@ -424,12 +425,15 @@ export class Combat<P extends Fighter> {
     shoot(shooter: P, bolt: Bolt<P>, fireTick: number, players: Everyone<P>, send: Send<P>): void {
         const landTick = fireTick + TELEGRAPH_TICKS;
         let { result, struck } = bolt;
+        // The same break twice on one tick (two bolts, or a bolt and a missile) is still a hit on the
+        // rock (breakRock says yes), but only the first leaves a drop.
+        const fresh = result === ShotResult.Rock && !rockTaken(this.index.field, struck, landTick);
         if (result === ShotResult.Rock && !breakRock(this.index.field, struck, landTick)) {
             // Already gone or taken by an earlier bolt: this one flies on, wide.
             result = ShotResult.Wide;
             struck = 0;
         }
-        if (result === ShotResult.Rock) this.onRockBreak?.(struck, landTick, players, send);
+        if (fresh) this.onRockBreak?.(struck, landTick, players, send);
         if (result === ShotResult.Ship) this.schedule(bolt.target!, landTick, { kind: EffectKind.Bolt, value: shooter.id });
         this.stats.shots++;
         if (result === ShotResult.Ship) this.stats.hits++;

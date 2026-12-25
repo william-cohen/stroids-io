@@ -381,7 +381,8 @@ describe('a drop from a rock', () => {
 
     it('leaves nothing for an ordinary rock, or for a rock another bolt already broke', () => {
         const a = ship(1, 100, 100);
-        const w = world([a], { field });
+        // A field of its own: the one above has had rock 0 broken by the tests before this one.
+        const w = world([a], { field: makeField(ASTEROID_SEED) });
         w.combat.shoot(a, bolt(1), w.t, { values: () => [a] }, w.send);
         expect(w.drops.list).toHaveLength(0);
         // Rock 0 twice: the second bolt flies wide, and leaves no second drop.

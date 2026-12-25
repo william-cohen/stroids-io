@@ -1,6 +1,6 @@
 import {
     EffectKind, INPUT_FIRE_MISSILE, LockKind, MISSILE_COOLDOWN_TICKS, MISSILE_LIFE_TICKS, MissileEnd, TELEGRAPH_TICKS, VIEW_RADIUS,
-    breakRock, encodeMissileGone, encodeRockBroken, launchMissile, moveMissile, outsideWalls, steerMissile, sweepRocks, sweepShip,
+    breakRock, rockTaken, encodeMissileGone, encodeRockBroken, launchMissile, moveMissile, outsideWalls, steerMissile, sweepRocks, sweepShip,
     type MissileState, type NearIndex, type RockContact,
 } from '@stroids/shared';
 import type { Combat, Everyone, Fighter, Send } from './Combat';
@@ -144,11 +144,13 @@ export class Missiles<P extends Fighter> {
             m.x = Math.fround(px + (m.x - px) * rock.u);
             m.y = Math.fround(py + (m.y - py) * rock.u);
             const tick = t + TELEGRAPH_TICKS;
+            // A bolt may have decided this same break already, this tick: then it has left the drop.
+            const fresh = !rockTaken(this.index.field, rock.rock, tick);
             if (breakRock(this.index.field, rock.rock, tick)) {
                 const broke = encodeRockBroken([{ index: rock.rock, tick }]);
                 for (const p of players.values()) send(p, broke);
                 // A special rock leaves a drop (#77), as one a bolt breaks does.
-                this.combat.onRockBreak?.(rock.rock, tick, players, send);
+                if (fresh) this.combat.onRockBreak?.(rock.rock, tick, players, send);
             }
             this.end(f, t, MissileEnd.Rock, rock.rock, players, send);
             return true;
