@@ -22,6 +22,7 @@ import {
     type OtherShip,
     type ShipState,
 } from '@stroids/shared';
+import { Combat } from './Combat';
 import { Lives, type LivesStats } from './lives';
 import { Samples, type Summary } from './samples';
 import { ShipGrid } from './ShipGrid';
@@ -218,6 +219,8 @@ export class World {
     private bytesSent = 0;
     /** Collisions, score and the leader; made once the seed is known. */
     private lives!: Lives<Player>;
+    /** Locks (later, firing): updated on snapshot ticks, with the grid. */
+    private combat!: Combat<Player>;
     /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
     private readonly devSpawn = new Map<WebSocket, { x: number; y: number }>();
     private readonly stats: Omit<WorldStats, 'players' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats> = {
@@ -257,6 +260,7 @@ export class World {
             this.epochMs = epochMs;
             this.seed = seed;
             this.lives = new Lives(seed, this.asteroidCount);
+            this.combat = new Combat(this.lives.index);
             this.tick = this.tickAt(this.now());
         });
     }
@@ -469,7 +473,10 @@ export class World {
     private leave(ws: WebSocket): void {
         this.devSpawn.delete(ws);
         const p = this.players.get(ws);
-        if (p) this.lives.forget(p);
+        if (p) {
+            this.lives.forget(p);
+            this.combat.forget(p);
+        }
         this.players.delete(ws);
         if (this.players.size === 0) this.stopLoop();
     }
@@ -607,6 +614,7 @@ export class World {
         all.length = 0;
         for (const p of this.players.values()) all.push(p);
         grid.build(all);
+        this.combat.update(all, grid, t);
         const enterR2 = VIEW_RADIUS * VIEW_RADIUS;
         const keepR = VIEW_RADIUS + VIEW_LEAVE_MARGIN;
         for (const p of all) {
@@ -625,7 +633,7 @@ export class World {
                     entering.push(o);
                 }
                 o.seen = pass;
-                others.push({ id: o.id, ship: o.ship });
+                others.push({ id: o.id, ship: o.ship, threat: this.combat.threat(o, p, t) });
             }
             // Leave first, then Enter, then the snapshot that holds the new ships: the
             // socket keeps order, so the client has met every id before it sees its state.
@@ -644,7 +652,8 @@ export class World {
             const msg = encodeSnapshot(
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
-                    leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore, you: p.ship,
+                    leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore,
+                    lock: this.combat.lockOf(p), you: p.ship,
                 },
                 others,
                 this.snapshotBuf,

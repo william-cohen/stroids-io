@@ -8,10 +8,11 @@
  *   Input     [0]=2  [1] u32 seq  [5] u32 tick  [9] u8 bits                       10 bytes
  *
  * Server -> client
- *   Welcome   [0]=3  [1] u16 you  [3] u32 tick  [7] f64 epochMs  [15] u32 seed    19 bytes
+ *   Welcome   [0]=3  [1] u8 protocol  [2] u16 you  [4] u32 tick  [8] f64 epochMs  [16] u32 seed   20 bytes
  *   Snapshot  [0]=4  [1] u32 tick  [5] u32 ackSeq  [9] i8 inputLead
  *                    [10] u16 leaderId  [12] u32 leaderScore
- *                    [16] Ship you  [44] u16 count  [46] count x (u16 id, Ship)
+ *                    [16] u8 lockKind  [17] u16 lockId  [19] u32 lockSince
+ *                    [23] Ship you  [51] u16 count  [53] count x (u16 id, u8 threat, Ship)
  *   Enter     [0]=5  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship came into view
  *   Leave     [0]=6  [1] u16 id                                      3 bytes, a ship left it
  *   Died      [0]=7  [1] u16 id  [3] u32 tick  [7] f32 x  [11] f32 y  15 bytes
@@ -21,6 +22,14 @@
  *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace, bit 3 = shielded),
  *                    u32 respawnTick, u32 score,
  *                    u8 shieldLinger (ticks of shield left once the first thrust has come; 0 until then)
+ *
+ * Welcome.protocol is PROTOCOL_VERSION, and stays at byte 1 in every version to come: a client
+ * that meets another (or a Welcome it can't decode) is out of date and reloads the page.
+ *
+ * Snapshot.lock is your lock (sim/combat.ts): lockKind is LockKind (0 none, 1 a ship, 2 a
+ * special rock), lockId the ship's id or the rock's index, lockSince the tick it began; it is
+ * complete once tick - lockSince >= LOCK_TICKS. Each other ship's threat byte is Threat: 0,
+ * 1 it is locking you, 2 it has locked you.
  *
  * Snapshot.leaderId is the ship with the highest score, or 0 while every score is 0;
  * leaderScore is its score at Snapshot.tick. The server sends Leader (with the name) to
@@ -47,6 +56,14 @@
 import type { ShipState } from '../sim/ship';
 import { INPUT_MASK } from '../sim/ship';
 import { SHIELD_LINGER_TICKS } from '../sim/collide';
+import { LockKind, Threat, type LockView } from '../sim/combat';
+
+/**
+ * Bumped by every change to the wire. A tab left open across a deploy meets a new one in the
+ * Welcome and reloads, rather than reconnecting forever with frames it can't read.
+ * 1: before #74 (no byte for it). 2: the lock (#74).
+ */
+export const PROTOCOL_VERSION = 2;
 
 export const MsgType = {
     Hello: 1,
@@ -69,12 +86,17 @@ export const MAX_CLIENT_MESSAGE_BYTES = 2 + MAX_NAME_BYTES;
 export const NO_INPUT_LEAD = 127;
 
 export const INPUT_BYTES = 10;
-export const WELCOME_BYTES = 19;
+export const WELCOME_BYTES = 20;
 export const SHIP_BYTES = 28;
 export const DIED_BYTES = 15;
-const YOU_AT = 16;
-const SNAPSHOT_HEADER = YOU_AT + SHIP_BYTES + 2;
-const OTHER_BYTES = 2 + SHIP_BYTES;
+const LOCK_AT = 16;
+const YOU_AT = LOCK_AT + 7;
+const COUNT_AT = YOU_AT + SHIP_BYTES;
+const SNAPSHOT_HEADER = COUNT_AT + 2;
+/** Per other ship: u16 id, u8 threat, Ship. */
+const OTHER_BYTES = 3 + SHIP_BYTES;
+const MAX_LOCK_KIND = LockKind.Rock;
+const MAX_THREAT = Threat.Locked;
 
 export interface Hello { name: string }
 export interface Input { seq: number; tick: number; bits: number }
@@ -83,7 +105,12 @@ export interface Enter { id: number; name: string }
 export interface Leave { id: number }
 export interface Died { id: number; tick: number; x: number; y: number }
 export interface Leader { id: number; name: string }
-export interface OtherShip { id: number; ship: ShipState }
+export interface OtherShip {
+    id: number;
+    ship: ShipState;
+    /** Whether this ship is locking you. Encoded as Threat.None when left out. */
+    threat?: Threat;
+}
 export interface Snapshot {
     tick: number;
     ackSeq: number;
@@ -91,6 +118,8 @@ export interface Snapshot {
     /** 0 when nobody leads. */
     leaderId: number;
     leaderScore: number;
+    /** Your lock. */
+    lock: LockView;
     you: ShipState;
     others: OtherShip[];
 }
@@ -166,19 +195,26 @@ export function decodeInput(data: ArrayBuffer | ArrayBufferView): Input | null {
 export function encodeWelcome(w: Welcome): ArrayBuffer {
     const v = new DataView(new ArrayBuffer(WELCOME_BYTES));
     v.setUint8(0, MsgType.Welcome);
-    v.setUint16(1, w.you, true);
-    v.setUint32(3, w.tick, true);
-    v.setFloat64(7, w.epochMs, true);
-    v.setUint32(15, w.seed, true);
+    v.setUint8(1, PROTOCOL_VERSION);
+    v.setUint16(2, w.you, true);
+    v.setUint32(4, w.tick, true);
+    v.setFloat64(8, w.epochMs, true);
+    v.setUint32(16, w.seed, true);
     return v.buffer;
+}
+
+/** The protocol a Welcome frame says it speaks (whatever its version's layout), or null if it isn't one. */
+export function welcomeProtocol(data: ArrayBuffer | ArrayBufferView): number | null {
+    const v = view(data);
+    return v.byteLength >= 2 && v.getUint8(0) === MsgType.Welcome ? v.getUint8(1) : null;
 }
 
 export function decodeWelcome(data: ArrayBuffer | ArrayBufferView): Welcome | null {
     const v = view(data);
-    if (v.byteLength !== WELCOME_BYTES || v.getUint8(0) !== MsgType.Welcome) return null;
-    const epochMs = v.getFloat64(7, true);
+    if (v.byteLength !== WELCOME_BYTES || welcomeProtocol(v) !== PROTOCOL_VERSION) return null;
+    const epochMs = v.getFloat64(8, true);
     if (!Number.isFinite(epochMs)) return null;
-    return { you: v.getUint16(1, true), tick: v.getUint32(3, true), epochMs, seed: v.getUint32(15, true) };
+    return { you: v.getUint16(2, true), tick: v.getUint32(4, true), epochMs, seed: v.getUint32(16, true) };
 }
 
 // --- Ship ---
@@ -222,7 +258,7 @@ export function snapshotBytes(otherCount: number): number {
  * a buffer; the returned view covers just the message.
  */
 export function encodeSnapshot(
-    s: { tick: number; ackSeq: number; inputLead: number; leaderId: number; leaderScore: number; you: ShipState },
+    s: { tick: number; ackSeq: number; inputLead: number; leaderId: number; leaderScore: number; lock: LockView; you: ShipState },
     others: ReadonlyArray<OtherShip>,
     into?: ArrayBuffer,
 ): Uint8Array {
@@ -236,12 +272,16 @@ export function encodeSnapshot(
     v.setInt8(9, s.inputLead === NO_INPUT_LEAD ? NO_INPUT_LEAD : Math.max(-128, Math.min(NO_INPUT_LEAD - 1, s.inputLead)));
     v.setUint16(10, s.leaderId, true);
     v.setUint32(12, s.leaderScore, true);
+    v.setUint8(LOCK_AT, s.lock.kind);
+    v.setUint16(LOCK_AT + 1, s.lock.id, true);
+    v.setUint32(LOCK_AT + 3, s.lock.since, true);
     writeShip(v, YOU_AT, s.you);
-    v.setUint16(YOU_AT + SHIP_BYTES, others.length, true);
+    v.setUint16(COUNT_AT, others.length, true);
     let at = SNAPSHOT_HEADER;
     for (const o of others) {
         v.setUint16(at, o.id, true);
-        writeShip(v, at + 2, o.ship);
+        v.setUint8(at + 2, o.threat ?? Threat.None);
+        writeShip(v, at + 3, o.ship);
         at += OTHER_BYTES;
     }
     return new Uint8Array(buf, 0, size);
@@ -250,21 +290,25 @@ export function encodeSnapshot(
 export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot | null {
     const v = view(data);
     if (v.byteLength < SNAPSHOT_HEADER || v.getUint8(0) !== MsgType.Snapshot) return null;
-    const count = v.getUint16(YOU_AT + SHIP_BYTES, true);
+    const count = v.getUint16(COUNT_AT, true);
     if (v.byteLength !== snapshotBytes(count)) return null;
+    const kind = v.getUint8(LOCK_AT);
+    if (kind > MAX_LOCK_KIND) return null;
+    const lock: LockView = { kind: kind as LockKind, id: v.getUint16(LOCK_AT + 1, true), since: v.getUint32(LOCK_AT + 3, true) };
     const you = readShip(v, YOU_AT);
     if (!you) return null;
     const others: OtherShip[] = [];
     let at = SNAPSHOT_HEADER;
     for (let i = 0; i < count; i++) {
-        const ship = readShip(v, at + 2);
-        if (!ship) return null;
-        others.push({ id: v.getUint16(at, true), ship });
+        const threat = v.getUint8(at + 2);
+        const ship = readShip(v, at + 3);
+        if (!ship || threat > MAX_THREAT) return null;
+        others.push({ id: v.getUint16(at, true), threat: threat as Threat, ship });
         at += OTHER_BYTES;
     }
     return {
         tick: v.getUint32(1, true), ackSeq: v.getUint32(5, true), inputLead: v.getInt8(9),
-        leaderId: v.getUint16(10, true), leaderScore: v.getUint32(12, true), you, others,
+        leaderId: v.getUint16(10, true), leaderScore: v.getUint32(12, true), lock, you, others,
     };
 }
 

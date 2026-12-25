@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
+import { NO_LOCK,
     ASTEROID_SEED, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, NO_INPUT_LEAD, TICK_MS, asteroidAt, copyShip, createShip, makeField,
     makeNearIndex, sameShip, shipHitsAsteroid, stepShip,
     type InputBits, type Point, type Snapshot,
@@ -25,7 +25,7 @@ function parkedInPath(from: number) {
 }
 
 const snap = (tick: number, you = createShip(0, 0)): Snapshot => ({
-    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, leaderId: 0, leaderScore: 0, you, others: [],
+    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you, others: [],
 });
 
 describe('Predictor: life', () => {

@@ -4,6 +4,7 @@ import {
     decodeEnter, decodeHello, decodeInput, decodeLeave, decodeSnapshot, decodeWelcome,
     encodeEnter, encodeHello, encodeInput, encodeLeave, encodeSnapshot, encodeWelcome, messageType, stepShip,
     decodeDied, decodeLeader, encodeDied, encodeLeader, killShip,
+    LockKind, NO_LOCK, PROTOCOL_VERSION, Threat, WELCOME_BYTES, welcomeProtocol,
 } from '../src';
 
 const ship = () => {
@@ -27,16 +28,36 @@ describe('wire codec', () => {
         scored.grace = true;
         scored.shielded = true;
         scored.shieldLinger = 17;
-        const snap = { tick: 7, ackSeq: 6, inputLead: -3, leaderId: 65535, leaderScore: 4_000_000_001, you: scored };
-        const others = [{ id: 2, ship: ship() }, { id: 3, ship: createShip(0, 0) }, { id: 4, ship: dead }];
+        const snap = { tick: 7, ackSeq: 6, inputLead: -3, leaderId: 65535, leaderScore: 4_000_000_001, lock: { kind: LockKind.Rock, id: 498, since: 4_000_000_002 }, you: scored };
+        const others = [{ id: 2, threat: Threat.None, ship: ship() }, { id: 3, threat: Threat.Locking, ship: createShip(0, 0) }, { id: 4, threat: Threat.Locked, ship: dead }];
         expect(decodeSnapshot(encodeSnapshot(snap, others))).toEqual({ ...snap, others });
     });
 
     it('has the documented sizes', () => {
         expect(encodeInput(1, 1, 1).byteLength).toBe(10);
-        expect(encodeWelcome({ you: 1, tick: 1, epochMs: 1, seed: 1 }).byteLength).toBe(19);
-        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, []).byteLength).toBe(46);
-        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, [{ id: 1, ship: ship() }]).byteLength).toBe(76);
+        expect(encodeWelcome({ you: 1, tick: 1, epochMs: 1, seed: 1 }).byteLength).toBe(20);
+        // The header is 46 bytes before the lock, plus 7 for it; each other ship 30, plus 1 for its threat.
+        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you: ship() }, []).byteLength).toBe(53);
+        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you: ship() }, [{ id: 1, ship: ship() }]).byteLength).toBe(84);
+    });
+
+    it('puts the protocol in byte 1 of Welcome, and decodes no Welcome of another', () => {
+        const w = new Uint8Array(encodeWelcome({ you: 1, tick: 1, epochMs: 1, seed: 1 }));
+        expect(welcomeProtocol(w)).toBe(PROTOCOL_VERSION);
+        // The Welcome of protocol 1 (before the byte): 19 bytes, `you` where the version is now.
+        const v1 = new Uint8Array(19);
+        v1[0] = MsgType.Welcome;
+        v1[1] = 7;
+        expect(decodeWelcome(v1)).toBeNull();
+        expect(welcomeProtocol(v1)).not.toBe(PROTOCOL_VERSION);
+        const next = w.slice();
+        next[1] = PROTOCOL_VERSION + 1;
+        expect(decodeWelcome(next)).toBeNull();
+        expect(welcomeProtocol(next)).toBe(PROTOCOL_VERSION + 1);
+        const longer = new Uint8Array(WELCOME_BYTES + 4);
+        longer.set(next);
+        expect(welcomeProtocol(longer)).toBe(PROTOCOL_VERSION + 1);
+        expect(welcomeProtocol(new Uint8Array(encodeInput(1, 1, 1)))).toBeNull();
     });
 
     it('cuts long names on a code point boundary and stays under the client cap', () => {
@@ -46,14 +67,14 @@ describe('wire codec', () => {
     });
 
     it('never encodes a real lead as NO_INPUT_LEAD', () => {
-        const lead = (inputLead: number) => decodeSnapshot(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead, leaderId: 0, leaderScore: 0, you: ship() }, []))!.inputLead;
+        const lead = (inputLead: number) => decodeSnapshot(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you: ship() }, []))!.inputLead;
         expect([lead(126), lead(127 + 1), lead(1000), lead(-1000)]).toEqual([126, 126, 126, -128]);
         expect(lead(NO_INPUT_LEAD)).toBe(NO_INPUT_LEAD);
     });
 
     it('reuses a buffer passed in', () => {
         const into = new ArrayBuffer(1000);
-        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, [], into).buffer).toBe(into);
+        expect(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you: ship() }, [], into).buffer).toBe(into);
     });
 
     it('rejects malformed frames with null, never throwing', () => {
@@ -75,18 +96,25 @@ describe('wire codec', () => {
             }
         }
         // A snapshot whose count claims more ships than it carries, and one with a NaN.
-        const snap = new Uint8Array(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, you: ship() }, []));
+        const snap = new Uint8Array(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you: ship() }, []));
         const lying = snap.slice();
-        lying[44] = 5;
+        lying[51] = 5;
         expect(decodeSnapshot(lying)).toBeNull();
         const nan = snap.slice();
-        new DataView(nan.buffer).setFloat32(16, NaN, true);
+        new DataView(nan.buffer).setFloat32(23, NaN, true);
         expect(decodeSnapshot(nan)).toBeNull();
         const flags = snap.slice();
-        flags[16 + 18] = 16; // an unknown flag bit
+        flags[23 + 18] = 16; // an unknown flag bit
         expect(decodeSnapshot(flags)).toBeNull();
+        const kind = snap.slice();
+        kind[16] = 3; // no such lock kind
+        expect(decodeSnapshot(kind)).toBeNull();
+        const threat = new Uint8Array(encodeSnapshot({ tick: 1, ackSeq: 1, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you: ship() }, [{ id: 1, ship: ship() }]));
+        expect(decodeSnapshot(threat)).not.toBeNull();
+        threat[53 + 2] = 3; // no such threat
+        expect(decodeSnapshot(threat)).toBeNull();
         const linger = snap.slice();
-        linger[16 + 27] = 31; // more linger than the rule ever gives
+        linger[23 + 27] = 31; // more linger than the rule ever gives
         expect(decodeSnapshot(linger)).toBeNull();
         expect(messageType(new Uint8Array([]))).toBeNull();
     });

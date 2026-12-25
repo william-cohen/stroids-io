@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
+import { NO_LOCK,
     ASTEROID_SEED, INPUT_LEFT, INPUT_RIGHT, NO_INPUT_LEAD, asteroidAt, copyShip, createShip, makeField, makeNearIndex, shipHitsAsteroid,
     type Point, type ShipState, type Snapshot,
 } from '@stroids/shared';
@@ -29,7 +29,7 @@ function run(inputLead: number): Session {
     const s = new Session(() => {});
     const tick = hit - 3;
     s.onWelcome({ you: 1, tick, epochMs: 0, seed: ASTEROID_SEED }, 100, 0);
-    const snap: Snapshot = { tick, ackSeq: 0, inputLead, leaderId: 0, leaderScore: 0, you: ship, others: [] };
+    const snap: Snapshot = { tick, ackSeq: 0, inputLead, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you: ship, others: [] };
     s.onSnapshot(snap, 0);
     const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false };
     for (let now = 16; now <= 100; now += 16) s.frame(now, 16, 0, pose);
@@ -59,7 +59,7 @@ function noLeads(applied: boolean): Session {
     const s = new Session(() => {});
     const start = hit - 12;
     s.onWelcome({ you: 1, tick: start, epochMs: 0, seed: ASTEROID_SEED }, 0, 0);
-    s.onSnapshot({ tick: start, ackSeq: 0, inputLead: 3, leaderId: 0, leaderScore: 0, you: ship, others: [] }, 0);
+    s.onSnapshot({ tick: start, ackSeq: 0, inputLead: 3, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you: ship, others: [] }, 0);
     const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false };
     let frame = 0;
     for (let k = 1; k <= 8; k++) {
@@ -67,7 +67,7 @@ function noLeads(applied: boolean): Session {
         for (let now = at - 66; now < at; now += 16) s.frame(now, 16, frame++ % 2 ? INPUT_LEFT : INPUT_RIGHT, pose);
         const you = copyShip(ship, createShip(0, 0));
         you.score = s.predictor.state.score;
-        s.onSnapshot({ tick: start + 2 * k, ackSeq: applied ? s.predictor.seq : 0, inputLead: NO_INPUT_LEAD, leaderId: 0, leaderScore: 0, you, others: [] }, at);
+        s.onSnapshot({ tick: start + 2 * k, ackSeq: applied ? s.predictor.seq : 0, inputLead: NO_INPUT_LEAD, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you, others: [] }, at);
     }
     for (let now = 540; now < 700; now += 16) s.frame(now, 16, 0, pose);
     expect(s.predictor.tick).toBeGreaterThan(hit);
@@ -93,7 +93,7 @@ describe('Session: other ships\' deaths', () => {
         s.onEnter({ id: 2, name: 'b' });
         const b = createShip(5000, 5000);
         const snap = (tick: number, ship: ShipState): Snapshot => ({
-            tick, ackSeq: 0, inputLead: 1, leaderId: 0, leaderScore: 0, you: createShip(0, 0), others: [{ id: 2, ship }],
+            tick, ackSeq: 0, inputLead: 1, leaderId: 0, leaderScore: 0, lock: NO_LOCK, you: createShip(0, 0), others: [{ id: 2, ship }],
         });
         s.onSnapshot(snap(100, b), 0);
         s.onDied({ id: 2, tick: 105, x: 5000, y: 5000 });
