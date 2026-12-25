@@ -137,6 +137,26 @@ export interface Temper {
 export const HUNTER_SHARE = 0.2;
 /** Share of the bots that don't hunt that forage instead. */
 export const FORAGER_SHARE = 0.3;
+
+/*
+ * The two numbers the balance table (#80, worker/test/balance.ts) set, side by side so either can be
+ * turned on its own. Against 16 bots, a careful player-like bot lived a median 44 s before and about
+ * 63 s with both; lives where it held no upgrade fell from 42% to 36%, and kills fell from 10 to
+ * 7.6 a minute.
+ */
+/**
+ * Ticks (0.5 s) a bot waits after its lock closes before the laser, on top of its own reaction
+ * (about 0.2 to 1.2 s): the time its target has to see LOCKED BY and get out of the cone. Not the
+ * missile's wait.
+ */
+export const BOT_FIRE_PAUSE = 15;
+/**
+ * Chance, each time a bot that doesn't hunt is ready for a fight, that it picks one with the
+ * nearest ship: FIGHT_CHANCE_BASE, plus FIGHT_CHANCE_AGGRESSION times its aggression (0 to 1).
+ * Was 0.2 and 0.5. A hunter's is 0.9.
+ */
+export const FIGHT_CHANCE_BASE = 0.1;
+export const FIGHT_CHANCE_AGGRESSION = 0.25;
 /** A bot steers for a drop this near, a forager for a special rock this near, and a forager gives a rock up after this long. */
 const DROP_SIGHT = 1000;
 const ROCK_SIGHT = 1100;
@@ -418,7 +438,8 @@ export class Bots<H extends BotShip> {
     /**
      * Fire once it has a ship locked and its laser ready, but not at once: a person sees the lock
      * close, then presses. The wait is rolled each time from its temper, its reaction time and a
-     * share more for a calm bot (about 0.2 to 1.2 s), and it holds the key until the bolt goes.
+     * share more for a calm bot (about 0.2 to 1.2 s), and for the laser BOT_FIRE_PAUSE more; it
+     * holds the key until the bolt goes.
      */
     private fire(rec: Rec<H>, t: number): InputBits {
         // The missile (#79) the same way, on a wait of its own, so the two don't always go together.
@@ -432,7 +453,7 @@ export class Bots<H extends BotShip> {
             rec.fireAt = Infinity;
             return bits;
         }
-        if (rec.fireAt === Infinity) rec.fireAt = t + this.fireWait(rec);
+        if (rec.fireAt === Infinity) rec.fireAt = t + BOT_FIRE_PAUSE + this.fireWait(rec);
         return t >= rec.fireAt ? bits | INPUT_FIRE_LASER : bits;
     }
 
@@ -615,7 +636,7 @@ export class Bots<H extends BotShip> {
 
     /** Pick the nearest ship in reach to fight, if it feels like it. */
     private pickFight(rec: Rec<H>, t: number): void {
-        if (rec.rand() > (rec.temper.hunter ? 0.9 : 0.2 + 0.5 * rec.temper.aggression)) return;
+        if (rec.rand() > (rec.temper.hunter ? 0.9 : FIGHT_CHANCE_BASE + FIGHT_CHANCE_AGGRESSION * rec.temper.aggression)) return;
         const s = rec.h.ship;
         const reach = this.engageRadius(rec);
         const near = this.host.shipsNear(s.x, s.y, reach, this.near);
