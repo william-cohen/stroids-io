@@ -130,7 +130,7 @@ export interface HudTopRow {
 
 export interface HudNote {
     text: string;
-    /** A colour from the HUD's palette (hud/palette.ts). */
+    /** A colour from PALETTE (hud/palette.ts). */
     color: number;
     /** performance.now() when it was added. */
     atMs: number;
