@@ -148,19 +148,23 @@ workerd (a golden-hash test checks this).
   changes. They exist only while a person is connected (the first Hello adds them, the last leave removes them, so an
   empty world still sleeps), 16 of them, one fewer for each person past the fourth. `BOTS=n` overrides the 16; tests and
   load runs use `BOTS=0`. They never count toward `MAX_PLAYERS`.
+- **Locks** are the server's (`worker/src/Combat.ts`): hold a ship or a special rock in your 60° arc within 600
+  for 2 s. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
+  and the server tests ship targets where your screen drew them, from a 16-tick history of positions, up to
+  0.5 s back. Your own ship and the rocks are tested at your predicted tick, as you see them.
 - **The Durable Object sleeps when empty.** The tick loop runs only while someone is connected.
 
 ## Protocol
 
 Binary WebSocket frames on same-origin `/ws`, defined (with byte layouts) in
 [`shared/src/wire/codec.ts`](shared/src/wire/codec.ts). The client sends `Hello{name}` and
-`Input{seq, tick, bits}`; the server sends `Welcome{protocol, you, tick, epochMs, seed}` and
+`Input{seq, tick, bits, viewLag}`; the server sends `Welcome{protocol, you, tick, epochMs, seed}` and
 `Snapshot{tick, ackSeq, inputLead, lock, laserReady, you, others}` (your lock, the tick your laser
 is ready, and for each other ship whether it is locking you). It also sends `Shot{shooter, aim,
 result, struck, fireTick, landTick}`, `RockBroken{index, tick}[]`, `Effect{tick, kind, value}`
 (a hit, points or an upgrade landing on your ship) and `Died{id, tick, x, y, killer, cause}`. Decoders reject anything malformed, and the server caps message size and rate
 per socket. `PROTOCOL_VERSION` goes up with every change to the wire: a tab left open across a
-deploy meets a new one in the Welcome and reloads (at most once a minute). In development Vite proxies `/ws` to `wrangler dev`.
+deploy meets a new one in the Welcome and reloads (once the page has been open a minute). In development Vite proxies `/ws` to `wrangler dev`.
 
 ## Status
 

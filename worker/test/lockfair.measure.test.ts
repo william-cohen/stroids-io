@@ -11,6 +11,11 @@
  * and then replays the lock rule offline for several grace values, comparing the server's answer
  * at tick t with what the shooter's screen showed when its predicted tick was t.
  *
+ * Since #88 the server tests ship targets its view lag back. It records the lag the server used at
+ * each tick and the server's own lock, so section V replays both rules on the same runs: "before"
+ * (targets where they are now) and "after" (where the screen drew them), and checks that the
+ * offline replay of "after" agrees with the server's own lock. The pair does both too.
+ *
  * Skipped unless MEASURE=1 (it takes minutes and asserts nothing). From worker/:
  *   MEASURE=1 npx vitest run test/lockfair.measure.test.ts
  * SEEDS=1,2 and SECONDS=120 make it shorter; LAGS=0,200 keeps only those jitter-30 networks;
@@ -60,21 +65,29 @@ const f2 = (n: number | undefined) => (n === undefined || Number.isNaN(n) ? '–
 
 // ---------------------------------------------------------------- recording
 
-/** Every ship's server state after every tick, from the tick it was first seen. */
-interface Hist { t0: number; x: number[]; y: number[]; a: number[] }
+/**
+ * Every ship's server state after every tick, from the tick it was first seen: also the view lag the
+ * server tested its lock targets with (#88), and its lock (kind and start) as the server had it.
+ */
+interface Hist { t0: number; x: number[]; y: number[]; a: number[]; lag: number[]; lockKind: number[]; lockSince: number[] }
 type HistMap = Map<number, Hist>;
 
 function recordServer(world: unknown): HistMap {
     const hist: HistMap = new Map();
-    const w = world as { step: (t: number) => void; players: Map<unknown, { id: number; ship: { x: number; y: number; angle: number } }> };
+    const w = world as {
+        step: (t: number) => void; players: Map<unknown, { id: number; ship: { x: number; y: number; angle: number } }>;
+        combat: { history: { lagOf(p: unknown): number }; lockOf(p: unknown): { kind: number; since: number } };
+    };
     const orig = w.step.bind(w);
     w.step = (t: number) => {
         orig(t);
         for (const p of w.players.values()) {
             let h = hist.get(p.id);
-            if (!h) hist.set(p.id, h = { t0: t, x: [], y: [], a: [] });
+            if (!h) hist.set(p.id, h = { t0: t, x: [], y: [], a: [], lag: [], lockKind: [], lockSince: [] });
             if (h.t0 + h.x.length !== t) continue; // a gap: never in a netsim without stalls
             h.x.push(p.ship.x); h.y.push(p.ship.y); h.a.push(p.ship.angle);
+            const lock = w.combat.lockOf(p);
+            h.lag.push(w.combat.history.lagOf(p)); h.lockKind.push(lock.kind); h.lockSince.push(lock.since);
         }
     };
     return hist;
@@ -335,14 +348,18 @@ interface Check {
     drawnCos: number[];
 }
 
-/** `rewind`: the server tests the target where it was that many ticks before (lag compensation); 0 is the plain rule. */
-function checkSeries(r: RunResult, rec: Rec, rewind = 0): Check[] {
+/**
+ * `rewind`: the server tests the target where it was that many ticks before (lag compensation); 0 is the
+ * rule before #88. 'server': the view lag the server itself used at each check (#88, as it is now).
+ */
+function checkSeries(r: RunResult, rec: Rec, rewind: number | 'server' = 0): Check[] {
     const out: Check[] = [];
     const sh = r.hist.get(rec.shooterId)!;
     const th = rec.targetIds.map((id) => r.hist.get(id)!);
     for (const t of checks(r)) {
         const s = srvTick(sh, t);
-        const ts = th.map((h) => srvTick(h, t - rewind));
+        const back = rewind === 'server' ? sh.lag[t - sh.t0] : rewind;
+        const ts = th.map((h) => srvTick(h, t - back));
         if (!s || ts.some((x) => !x)) continue;
         const fi = frameAt(rec, t);
         const srvIn = ts.map((x) => lockIn(s, x!.x, x!.y));
@@ -460,6 +477,59 @@ function drawnOutFraction(rec: Rec, a: number, b: number): number {
     return n ? out / n : NaN;
 }
 
+// ---------------------------------------------------------------- view lag (#88)
+
+/**
+ * For each loss, how long after the target really left (the last check before the loss with it in arc and
+ * range at the server's own positions, `truth`) the lock broke, in ticks: how late a dodge breaks it.
+ */
+function dodgeLate(losses: Loss[], truth: Check[]): number[] {
+    const inAt = new Map(truth.map((c) => [c.t, c.srvIn[0]]));
+    return losses.map((l) => {
+        let t = l.lostAt;
+        while (t > l.lostAt - 600 && inAt.get(t) !== true) t -= SNAPSHOT_EVERY;
+        return l.lostAt - t;
+    });
+}
+
+/**
+ * The other half of "when, and only when": runs where the screen showed the target out of arc or range for longer
+ * than the grace (plus a snapshot of slack for rounding) and the lock still held at the end of the run.
+ */
+function keptPastScreen(cs: Check[], g: number): number {
+    let lock = false, away = 0, out = 0, kept = 0, counted = false;
+    for (const c of cs) {
+        if (!lock) {
+            if (c.srvIn[0]) { lock = true; away = 0; }
+            out = 0; counted = false;
+            continue;
+        }
+        away = c.srvIn[0] ? Math.max(0, away - SNAPSHOT_EVERY) : away + SNAPSHOT_EVERY;
+        if (away > g) { lock = false; out = 0; counted = false; continue; }
+        if (c.drawnIn[0] === false) out += SNAPSHOT_EVERY; else { out = 0; counted = false; }
+        if (out > g + SNAPSHOT_EVERY && !counted) { kept++; counted = true; }
+    }
+    return kept;
+}
+
+/** Checks where the offline bucket replay at the server's grace and the server's own lock disagree on held or not. */
+function serverDisagrees(r: RunResult, rec: Rec, cs: Check[]): { n: number; differ: number } {
+    const sh = r.hist.get(rec.shooterId)!;
+    let lock = false, away = 0, n = 0, differ = 0;
+    for (const c of cs) {
+        if (!lock) { if (c.srvIn[0]) { lock = true; away = 0; } }
+        else {
+            away = c.srvIn[0] ? Math.max(0, away - SNAPSHOT_EVERY) : away + SNAPSHOT_EVERY;
+            if (away > LOCK_GRACE_TICKS) lock = false;
+            // Lost and found again on the same check, as the server does.
+            if (!lock && c.srvIn[0]) { lock = true; away = 0; }
+        }
+        n++;
+        if (lock !== (sh.lockKind[c.t - sh.t0] !== 0)) differ++;
+    }
+    return { n, differ };
+}
+
 // ---------------------------------------------------------------- the pair
 
 interface Pick { hypN: number; hypDiffer: number; hypByGap: Map<string, [number, number]>; looseN: number; looseDiffer: number; acquisitions: number; contested: number; differ: number; contestedNoDrawn: number; byGap: Map<string, [number, number]>; lockedTicks: number; notSrvNearest: number; notDrawnNearest: number; wrongRuns: number[]; switches: number; allDiffer: number; all: number }
@@ -551,6 +621,7 @@ function pairPicks(r: RunResult, rec: Rec, cs: Check[], g: number): Pick {
 
 const ALL_NETS: { name: string; net: NetOptions }[] = [
     { name: 'lag 0 / jitter 30', net: { lagMs: 0, jitterMs: 30 } },
+    { name: 'lag 40 / jitter 30', net: { lagMs: 40, jitterMs: 30 } },
     { name: 'lag 100 / jitter 30', net: { lagMs: 100, jitterMs: 30 } },
     { name: 'lag 200 / jitter 30', net: { lagMs: 200, jitterMs: 30 } },
     { name: 'lag 300 / jitter 30', net: { lagMs: 300, jitterMs: 30 } },
@@ -561,6 +632,8 @@ const ONLY_LAGS = process.env.LAGS?.split(',').map(Number);
 const NETS = ALL_NETS.filter(({ net }) => !ONLY_LAGS || (net.jitterMs === 30 && ONLY_LAGS.includes(net.lagMs ?? 0)));
 const SCENARIOS: Scenario[] = ['chase-wander', 'chase-circle', 'dogfight'];
 const GRACES = [0, 6, 10, 14, 20, 30, 40];
+/** For the view lag tables: is a smaller grace enough now? */
+const VL_GRACES = [0, 2, 4, 6, 8, 10, 14];
 const SEEDS = (process.env.SEEDS ?? '1,2,3,4,5').split(',').map(Number);
 const SECONDS = Number(process.env.SECONDS ?? 300);
 
@@ -578,6 +651,12 @@ describe.skipIf(!MEASURE)('lock fairness (MEASURE=1)', () => {
         // Unfair losses by rule, network and grace: the gap the PR first had against the bucket it has now.
         const RULES: Rule[] = ['gap', 'bucket'];
         const byRule = new Map<string, { lost: number; unfair: number; unfairFull: number; minutes: number }>();
+        // Before #88 (rewind 0) against after (the server's own view lag), by network and grace.
+        type VL = { lost: number; unfair: number; late: number[]; kept: number; minutes: number };
+        const vl = new Map<string, VL>();
+        const vlGet = (k: string) => { let e = vl.get(k); if (!e) vl.set(k, e = { lost: 0, unfair: 0, late: [], kept: 0, minutes: 0 }); return e; };
+        const lagSeen = new Map<string, number[]>();
+        const agree = new Map<string, { n: number; differ: number }>();
         const get = (net: string, sc: string): Agg => {
             const k = `${net}|${sc}`;
             let a = agg.get(k);
@@ -603,6 +682,29 @@ describe.skipIf(!MEASURE)('lock fairness (MEASURE=1)', () => {
                                 e.held.push(l.lostAt - l.lastSeen);
                             }
                             e.forgiven += m.forgiven; e.forgivenVisible += m.forgivenVisible;
+                        }
+                    }
+                    for (const rec of r.recs) {
+                        const cs0 = checkSeries(r, rec);
+                        const csV = checkSeries(r, rec, 'server');
+                        const sh = r.hist.get(rec.shooterId)!;
+                        const lags = lagSeen.get(name) ?? [];
+                        for (const c of csV) lags.push(sh.lag[c.t - sh.t0]);
+                        lagSeen.set(name, lags);
+                        const ag = agree.get(name) ?? { n: 0, differ: 0 };
+                        const d = serverDisagrees(r, rec, csV);
+                        ag.n += d.n; ag.differ += d.differ;
+                        agree.set(name, ag);
+                        for (const [when, series] of [['before', cs0], ['after', csV]] as const) {
+                            for (const g of VL_GRACES) {
+                                const m = lockMachine(r, rec, series, g);
+                                const e = vlGet(`${name}|${when}|${g}`);
+                                e.lost += m.losses.length;
+                                e.unfair += m.losses.filter((l) => !l.fair).length;
+                                e.late.push(...dodgeLate(m.losses, cs0));
+                                e.kept += keptPastScreen(series, g);
+                                e.minutes += (SECONDS - WARMUP_S) / 60;
+                            }
                         }
                     }
                     for (const rec of r.recs) {
@@ -632,6 +734,30 @@ describe.skipIf(!MEASURE)('lock fairness (MEASURE=1)', () => {
                 }
             }
         }
+
+        // ---- view lag (#88)
+        out('## V. Testing targets where the screen drew them (#88): before (the server\'s positions now) against after (its view lag back)');
+        out();
+        out('All three scenarios pooled. Unfair: lost while the screen showed the target in arc and range. Kept past the screen: the screen showed it out for longer than the grace and the lock still held. Dodge late: from the last check the target was really in the arc (the server\'s positions now) to the loss.');
+        out();
+        out('| network | view lag used (ticks) p50 / max | server and replay agree (checks) | grace | unfair / 5 min, before → after | kept past the screen / 5 min, before → after | lost / 5 min, before → after | dodge late (ms) mean, before → after | p95, before → after |');
+        out('|---|---|---|---:|---|---|---|---|---|');
+        for (const { name } of NETS) {
+            const lags = sortNum(lagSeen.get(name) ?? []);
+            const ag = agree.get(name)!;
+            for (const g of VL_GRACES) {
+                const b = vl.get(`${name}|before|${g}`)!, a = vl.get(`${name}|after|${g}`)!;
+                const per5 = (e: VL, n: number) => f2((n / e.minutes) * 5);
+                const ms = (xs: number[], p?: number) => {
+                    if (!xs.length) return '–';
+                    const v = p === undefined ? xs.reduce((x, y) => x + y, 0) / xs.length : pct(sortNum(xs), p);
+                    return f1(v * TICK_MS);
+                };
+                const head = g === VL_GRACES[0] ? `${name} | ${pct(lags, 50)} / ${lags[lags.length - 1]} | ${f2((1 - ag.differ / ag.n) * 100)}%` : ' | | ';
+                out(`| ${head} | ${g} | ${per5(b, b.unfair)} → ${per5(a, a.unfair)} | ${per5(b, b.kept)} → ${per5(a, a.kept)} | ${per5(b, b.lost)} → ${per5(a, a.lost)} | ${ms(b.late)} → ${ms(a.late)} | ${ms(b.late, 95)} → ${ms(a.late, 95)} |`);
+            }
+        }
+        out();
 
         // ---- the grace's rule
         out('## 0. Gap against leaky bucket: losses and unfair losses per 5 min of lock-holding pursuit, all scenarios');
@@ -723,17 +849,22 @@ describe.skipIf(!MEASURE)('lock fairness (MEASURE=1)', () => {
         const PAIR_NETS = process.env.ONLY === 'lock' ? [] : NETS;
         const pairAgg = new Map<string, Pick[]>();
         for (const { name, net } of PAIR_NETS) {
-            const picks: Pick[] = [];
+            const before: Pick[] = [];
+            const after: Pick[] = [];
             let minutes = 0;
             for (const seed of [...SEEDS, ...SEEDS.map((s) => s + 10)]) {
                 const r = await runScenario('pair', net, seed, SECONDS);
                 const rec = r.recs[0];
-                picks.push(pairPicks(r, rec, checkSeries(r, rec), LOCK_GRACE_TICKS));
+                before.push(pairPicks(r, rec, checkSeries(r, rec), LOCK_GRACE_TICKS));
+                after.push(pairPicks(r, rec, checkSeries(r, rec, 'server'), LOCK_GRACE_TICKS));
                 minutes += r.minutes;
                 progress(`pair ${name} seed ${seed}`);
             }
-            pairAgg.set(name, picks);
-            (picks as unknown as { minutes: number }).minutes = minutes;
+            // Before #88 (the server's positions now) and after (its view lag back), on the same runs.
+            for (const [when, picks] of [['before', before], ['after', after]] as const) {
+                pairAgg.set(`${name} · ${when}`, picks);
+                (picks as unknown as { minutes: number }).minutes = minutes;
+            }
         }
         out('Pick if the lock were acquired at this snapshot tick: the server takes the target nearest the nose among those in arc and range; the screen\'s pick is the target nearest the nose in the shooter\'s drawn picture at the predicted tick equal to that server tick (in arc or not). Counted at every snapshot tick where both targets are in arc and range on the server. "Strict" is the brief\'s band (60 to 150 apart, both 300 to 550 away); "loose" is 40 to 200 apart, both within 600. "Real acquisitions" are the lock\'s own first acquisitions in the strict band (the lock is usually kept, so these are few).');
         out();

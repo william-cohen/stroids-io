@@ -1,14 +1,18 @@
 // The lock fuzzed through a real World (bots on, rocks on): random joins, leaves, idle kicks, deaths,
 // shield flips and stalls, with invariants checked on every snapshot tick against a model written from
 // issue #74, not from Combat.ts. From the attack on #82, kept as a regression test.
+// Since #88 people also send inputs with a view lag (drifting, jumping, 255), and there are respawns
+// and leave-and-rejoins inside the lag's window. The model keeps its own history of where every ship
+// was and its own smoothed lag (from #88's text: clamp to VIEW_LAG_MAX, a tick per update), and tests
+// targets there.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    ANGLE_UNITS, LOCK_GRACE_TICKS, LOCK_RANGE, LOCK_TICKS, LockKind, MsgType, SNAPSHOT_EVERY, Threat,
-    decodeSnapshot, decodeWelcome, encodeHello, killShip, messageType, type ShipState, type Snapshot,
+    ANGLE_UNITS, LOCK_GRACE_TICKS, LOCK_RANGE, LOCK_TICKS, LockKind, MsgType, SNAPSHOT_EVERY, Threat, VIEW_LAG_MAX,
+    decodeSnapshot, decodeWelcome, encodeHello, encodeInput, killShip, messageType, type ShipState, type Snapshot,
 } from '@stroids/shared';
 import { World } from '../src/World';
 
-interface Ship { id: number; ship: ShipState; ws?: WebSocket; lastInputAt?: number }
+interface Ship { id: number; ship: ShipState; ws?: WebSocket; lastInputAt?: number; viewLag?: number }
 interface Internals {
     players: Map<WebSocket, Ship>;
     everyone: Set<Ship>;
@@ -19,6 +23,8 @@ interface Internals {
         locks: Map<Ship, { kind: number; id: number; since: number; target?: Ship }>;
         lockOf(p: Ship): { kind: number; id: number; since: number };
         update(...a: unknown[]): void;
+        record(...a: unknown[]): void;
+        history: { lagOf(p: Ship): number; size: number };
     };
 }
 
@@ -56,14 +62,23 @@ function fakeSocket(onSnap: (s: Snapshot) => void, state: { you: number }) {
 
 // --- the model: geometry from the issue text, floats, borderline-tolerant ---
 const ARC = Math.PI / 6;
-function geom(h: ShipState, o: ShipState) {
+function geom(h: ShipState, o: { x: number; y: number }) {
     const dx = o.x - h.x, dy = o.y - h.y, d = Math.hypot(dx, dy);
     const ang = (h.angle * 2 * Math.PI) / ANGLE_UNITS;
     const off = d === 0 ? Math.PI : Math.acos(Math.max(-1, Math.min(1, (dx * Math.cos(ang) + dy * Math.sin(ang)) / d)));
     return { d, off };
 }
-const definitelyIn = (h: ShipState, o: ShipState) => { const g = geom(h, o); return g.d < LOCK_RANGE - 2 && g.off < ARC - 0.004; };
-const definitelyOut = (h: ShipState, o: ShipState) => { const g = geom(h, o); return g.d > LOCK_RANGE + 2 || g.off > ARC + 0.004; };
+const definitelyIn = (h: ShipState, o: Pos) => { const g = geom(h, o); return g.d < LOCK_RANGE - 2 && g.off < ARC - 0.004; };
+const definitelyOut = (h: ShipState, o: Pos) => { const g = geom(h, o); return g.d > LOCK_RANGE + 2 || g.off > ARC + 0.004; };
+
+// --- the model's view lag (#88): where each ship was, and each shooter's smoothed lag ---
+interface Pos { x: number; y: number }
+interface Past { from: number; last: number; life: number; at: Map<number, Pos>; lag: number }
+/** Where `o` was `back` ticks before t, or where its run (one life, no gaps) began if later. */
+function thenOf(past: Past | undefined, o: Ship, back: number, t: number): Pos {
+    if (!past || past.last !== t) return o.ship;
+    return past.at.get(Math.max(past.from, t - back)) ?? o.ship;
+}
 
 describe('the lock, fuzzed through a real World', () => {
     for (const seed of [1, 2, 3, 4, 5, 6]) {
@@ -96,12 +111,45 @@ describe('the lock, fuzzed through a real World', () => {
             interface M { kind: number; target?: Ship; since: number; gap: number; wasValid: boolean }
             const model = new Map<Ship, M>();
             let prevT = -1;
+            const pasts = new Map<Ship, Past>();
+            let lagsSeen = 0, lagMax = 0;
+            const origRecord = w.combat.record.bind(w.combat);
+            w.combat.record = (...a: unknown[]) => {
+                origRecord(...a);
+                const t = a[1] as number;
+                for (const p of w.everyone) {
+                    let past = pasts.get(p);
+                    if (!past) pasts.set(p, past = { from: t, last: -1, life: -1, at: new Map(), lag: 0 });
+                    if (!p.ship.alive) { past.last = -1; continue; }
+                    // A new run: a new life, a gap, or a jump no ship can fly in a tick (17.2 a tick at most; 19 is the line).
+                    const prev = past.at.get(t - 1);
+                    const jump = !!prev && Math.hypot(p.ship.x - prev.x, p.ship.y - prev.y) > 19;
+                    if (past.last !== t - 1 || past.life !== p.ship.respawnTick || jump) { past.from = t; past.life = p.ship.respawnTick; past.at.clear(); }
+                    past.last = t;
+                    past.at.set(t, { x: p.ship.x, y: p.ship.y });
+                    past.at.delete(t - 20);
+                }
+                for (const k of [...pasts.keys()]) if (!w.everyone.has(k)) pasts.delete(k);
+            };
 
             const check = (t: number) => {
                 const everyone = [...w.everyone];
+                // The lag each shooter is tested with: what it last sent, clamped, a tick per update at most.
+                for (const h of everyone) {
+                    const past = pasts.get(h);
+                    if (!past) { say(`t=${t} ship ${h.id} has no history`); continue; }
+                    const want = Math.min(VIEW_LAG_MAX, Math.max(0, h.viewLag ?? 0));
+                    past.lag += Math.sign(want - past.lag);
+                    const got = w.combat.history.lagOf(h);
+                    if (got !== past.lag) say(`t=${t} ship ${h.id}: server view lag ${got}, model ${past.lag} (sent ${h.viewLag})`);
+                    if (got < 0 || got > VIEW_LAG_MAX) say(`t=${t} ship ${h.id}: view lag ${got} outside 0..${VIEW_LAG_MAX}`);
+                    lagsSeen++; lagMax = Math.max(lagMax, got);
+                }
+                const then = (h: Ship, o: Ship) => thenOf(pasts.get(o), o, pasts.get(h)?.lag ?? 0, t);
                 const skipped = prevT >= 0 ? t - prevT - SNAPSHOT_EVERY : 0;
                 // leak and dangling references
                 if (w.combat.locks.size !== everyone.length) say(`t=${t} locks.size ${w.combat.locks.size} != everyone ${everyone.length}`);
+                if (w.combat.history.size !== everyone.length) say(`t=${t} history.size ${w.combat.history.size} != everyone ${everyone.length}`);
                 for (const [p, l] of w.combat.locks) {
                     if (!w.everyone.has(p)) say(`t=${t} lock held by a ship that left (id ${p.id})`);
                     if (l.target && !w.everyone.has(l.target)) say(`t=${t} lock on a ship that left (id ${l.target.id})`);
@@ -124,7 +172,11 @@ describe('the lock, fuzzed through a real World', () => {
                         if (prev && prev.kind === LockKind.Ship && prev.target === o) {
                             // `since` never moves while a lock lasts, stalls included, so a victim's countdown stays exact.
                             if (l.since !== prev.since) say(`t=${t} ship ${h.id}: same target ${o.id}, since moved ${prev.since} -> ${l.since} (skip ${skipped})`);
-                        } else if (l.since !== t) say(`t=${t} ship ${h.id}: new target ${o.id} but since=${l.since} (not t)`);
+                        } else {
+                            if (l.since !== t) say(`t=${t} ship ${h.id}: new target ${o.id} but since=${l.since} (not t)`);
+                            // A new lock only on a ship the screen showed in the arc: never from before a respawn, a leave or a stall.
+                            if (definitelyOut(h.ship, then(h, o))) say(`t=${t} ship ${h.id} began a lock on ${o.id} where the screen had it out of the arc`);
+                        }
                     } else if (l.kind === LockKind.Rock) {
                         if (prev && prev.kind === LockKind.Rock && prev.target === undefined && l.id === (prev as unknown as { id: number }).id) {
                             // same rock: since preserved (+skip)
@@ -135,12 +187,12 @@ describe('the lock, fuzzed through a real World', () => {
                     const m: M = prev ?? { kind: 0, since: 0, gap: 0, wasValid: false };
                     if (l.kind === LockKind.Ship && l.target) {
                         if (prev && prev.kind === LockKind.Ship && prev.target === l.target) {
-                            m.gap = definitelyOut(h.ship, l.target.ship) ? m.gap + SNAPSHOT_EVERY : 0;
+                            m.gap = definitelyOut(h.ship, then(h, l.target)) ? m.gap + SNAPSHOT_EVERY : 0;
                             if (m.gap > LOCK_GRACE_TICKS + SNAPSHOT_EVERY) say(`t=${t} ship ${h.id} kept ${l.target.id} out of the arc for ${m.gap} ticks`);
                         } else m.gap = 0;
                     } else m.gap = 0;
                     if (holderOk) {
-                        const safe = everyone.filter((o) => o !== h && o.ship.alive && !o.ship.shielded && definitelyIn(h.ship, o.ship));
+                        const safe = everyone.filter((o) => o !== h && o.ship.alive && !o.ship.shielded && definitelyIn(h.ship, then(h, o)));
                         if (safe.length && l.kind !== LockKind.Ship) say(`t=${t} ship ${h.id} has ${safe.length} ship(s) clearly in arc+range (e.g. ${safe[0].id}) but lock kind=${l.kind}`);
                     }
                     m.kind = l.kind; m.target = l.target; m.since = l.since;
@@ -176,7 +228,19 @@ describe('the lock, fuzzed through a real World', () => {
             w.combat.update = (...a: unknown[]) => { orig(...a); check(a[2] as number); };
 
             join(); join();
-            let lockedTicks = 0, rocksLocked = 0, stalls = 0;
+            let lockedTicks = 0, rocksLocked = 0, stalls = 0, respawns = 0, rejoins = 0;
+            // Each socket's input seq and the view lag it sends: drifting, with jumps.
+            const sent = new Map<WebSocket, { seq: number; lag: number }>();
+            const sendInputs = () => {
+                for (const { ws } of sockets) {
+                    if (rnd() < 0.6) continue;
+                    const st = sent.get(ws) ?? { seq: 0, lag: Math.floor(rnd() * 16) };
+                    const r = rnd();
+                    st.lag = r < 0.05 ? 255 : r < 0.1 ? 0 : r < 0.13 ? Math.floor(rnd() * 256) : Math.max(0, Math.min(20, st.lag + Math.round((rnd() - 0.5) * 3)));
+                    sent.set(ws, st);
+                    world.webSocketMessage(ws, encodeInput(++st.seq, w.tick + 2, 0, st.lag));
+                }
+            };
             for (let step = 0; step < 1800; step++) {
                 const r = rnd();
                 const people = [...w.players.values()];
@@ -209,12 +273,29 @@ describe('the lock, fuzzed through a real World', () => {
                 } else if (r < 0.115 && stalls < 6) {
                     stalls++;
                     vi.setSystemTime(Date.now() + 500 + Math.floor(rnd() * 4000)); // the next wake sees a stall and skips ticks
+                } else if (r < 0.135) {
+                    // A respawn inside the view lag's window, with no tick dead between: a new life somewhere else.
+                    const all = [...w.everyone]; const o = all[Math.floor(rnd() * all.length)];
+                    if (o.ship.alive) {
+                        respawns++;
+                        o.ship.respawnTick = w.tick + 1;
+                        o.ship.x = Math.fround(Math.max(0, Math.min(10000, o.ship.x + (rnd() - 0.5) * 1200)));
+                        o.ship.y = Math.fround(Math.max(0, Math.min(10000, o.ship.y + (rnd() - 0.5) * 1200)));
+                        o.ship.shielded = rnd() < 0.3;
+                    }
+                } else if (r < 0.145 && sockets.length > 1) {
+                    // Leave and come straight back: a new ship, maybe with a recycled id, inside the window.
+                    rejoins++;
+                    leave(Math.floor(rnd() * sockets.length));
+                    join();
                 }
+                sendInputs();
                 await vi.advanceTimersByTimeAsync(34);
                 for (const h of w.everyone) { const l = w.combat.locks.get(h); if (l?.kind === LockKind.Ship && w.tick - l.since >= LOCK_TICKS) lockedTicks++; if (l?.kind === LockKind.Rock) rocksLocked++; }
             }
-            console.log(`seed ${seed}: ticks ${w.tick}, completed-lock ticks ${lockedTicks}, rock-lock ticks ${rocksLocked}, stalls ${stalls}, people ${w.players.size}, ships ${w.everyone.size}`);
+            console.log(`seed ${seed}: ticks ${w.tick}, completed-lock ticks ${lockedTicks}, rock-lock ticks ${rocksLocked}, stalls ${stalls}, respawns ${respawns}, rejoins ${rejoins}, view lags checked ${lagsSeen} (max ${lagMax}), people ${w.players.size}, ships ${w.everyone.size}`);
             expect(violations).toEqual([]);
+            expect(lagMax).toBe(VIEW_LAG_MAX);
             if (seed !== 4) expect(lockedTicks).toBeGreaterThan(0);
         }, 60_000);
     }

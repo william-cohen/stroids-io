@@ -78,6 +78,12 @@ export class Session {
      * snapshot carries it (a ship within lock range is always in view).
      */
     readonly threats = new Map<number, { since: number; locked: boolean }>();
+    /**
+     * How many ticks behind the predicted tick other ships are drawn, as of the last frame: the
+     * predicted tick less the interp tick. Every input carries it, so the server tests our lock
+     * targets where we saw them (#88).
+     */
+    viewLag = 0;
     /** Shots heard of and not yet taken by the drawing (`takeShots`), oldest first. */
     private readonly shots: Shot[] = [];
     /** Rock breaks heard of and not yet taken by the drawing (`takeBreaks`), oldest first. */
@@ -87,9 +93,12 @@ export class Session {
     /** Drops taken, heard of and not yet taken by the drawing (`takeTaken`), oldest first. */
     private readonly taken: Array<{ drop: Drop; ship: number; tick: number }> = [];
 
-    /** `asteroidCount` is for tests (an empty sky); it must match the server's. */
-    constructor(send: (seq: number, tick: number, bits: InputBits) => void, private readonly asteroidCount?: number) {
-        this.predictor = new Predictor(send);
+    /**
+     * `send` puts one input on the wire, with `viewLag` (see the field). `asteroidCount` is for
+     * tests (an empty sky); it must match the server's.
+     */
+    constructor(send: (seq: number, tick: number, bits: InputBits, viewLag: number) => void, private readonly asteroidCount?: number) {
+        this.predictor = new Predictor((seq, tick, bits) => send(seq, tick, bits, this.viewLag));
     }
 
     onWelcome(w: Welcome, helloRttMs: number, nowMs: number): void {
@@ -311,7 +320,9 @@ export class Session {
         const { clock, predictor } = this;
         clock.advanceTo(nowMs);
         this.holdDeaths(nowMs);
-        this.interp.update(clock.interpTick(nowMs));
+        const interpTick = clock.interpTick(nowMs);
+        this.interp.update(interpTick);
+        this.viewLag = Math.max(0, clock.tick - interpTick);
         const target = Math.floor(clock.tick);
         for (const [id, d] of this.drops) if (d.expiryTick < target) this.drops.delete(id);
         if (!predictor.started || target - predictor.tick > MAX_CATCH_UP_TICKS) predictor.reset(this.latest);

@@ -116,6 +116,34 @@ describe('Session: other ships\' deaths', () => {
     });
 });
 
+describe('Session: view lag (#88)', () => {
+    it('sends with every input how far behind the predicted tick it draws other ships', () => {
+        const sent: { tick: number; viewLag: number }[] = [];
+        const s = new Session((_seq, tick, _bits, viewLag) => sent.push({ tick, viewLag }), 0);
+        const ship = createShip(5000, 5000);
+        s.onWelcome({ you: 1, tick: 1000, epochMs: 0, seed: ASTEROID_SEED }, 100, 0);
+        const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false };
+        let bits = 0;
+        for (let now = 0, tick = 1000; now <= 2000; now += 16) {
+            if (now % 66 < 16) {
+                const snap: Snapshot = { tick, ackSeq: 0, inputLead: 2, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: copyShip(ship, createShip(0, 0)), others: [] };
+                s.onSnapshot(snap, now);
+                tick += 2;
+            }
+            bits ^= INPUT_LEFT; // a new input every frame
+            s.frame(now, 16, bits, pose);
+            const lag = s.clock.tick - s.clock.interpTick(now);
+            expect(s.viewLag).toBeCloseTo(Math.max(0, lag), 9);
+        }
+        expect(sent.length).toBeGreaterThan(5); // the send cap allows a few a second
+        // A round trip of 100 ms (3 ticks), the lead and the interp delay: several ticks, never negative.
+        const last = sent[sent.length - 1].viewLag;
+        expect(last).toBeGreaterThan(3);
+        expect(last).toBeLessThan(15);
+        expect(Math.min(...sent.map((x) => x.viewLag))).toBeGreaterThanOrEqual(0);
+    });
+});
+
 describe('Session: drops (#77)', () => {
     const drop = (id: number, openTick = 100, expiryTick = 700) => ({ id, kind: 1 as const, x: 500, y: 600, openTick, expiryTick });
 

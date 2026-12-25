@@ -1,5 +1,5 @@
 import {
-    DeathCause, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_RANGE, LockKind, RESPAWN_TICKS, ShotResult, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
+    DeathCause, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_RANGE, LockKind, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
     hitChance, inArc, inLockRange, insideWalls, isSpecial, makeNearIndex, rockTaken, rocksInTheWay,
     type AsteroidField, type Died, type NearIndex, type Point, type Shot,
 } from '@stroids/shared';
@@ -52,6 +52,7 @@ export class HudFeed {
         s.me.death = undefined;
         this.lastHit = undefined;
         this.died = undefined;
+        this.judged.lockAt = this.judged.candidateAt = this.noseAt = NaN;
     }
 
     /** A bolt was heard of. One fired at us is remembered, to say who killed us before Died arrives. */
@@ -127,7 +128,10 @@ export class HudFeed {
         s.lock = undefined;
         s.threats = [];
         s.candidate = false;
-        if (!snap || !field || you === undefined || !pose.alive) return s;
+        if (!snap || !field || you === undefined || !pose.alive) {
+            this.noseAt = NaN; // dead: the nose kept is from before
+            return s;
+        }
         if (this.index?.field !== field) this.index = makeNearIndex(field);
 
         const lock = shownLock(snap.lock, tick);
@@ -138,7 +142,7 @@ export class HudFeed {
                 s.lock = {
                     kind: lock.kind === LockKind.Ship ? 'ship' : 'rock', id: lock.id, x: at.x, y: at.y,
                     name: lock.kind === LockKind.Ship ? session.interp.get(lock.id)?.name ?? '' : '',
-                    progress: lock.progress, locked: lock.locked, inCone: this.covers(pose, at), hit: Math.round(hitChance(n) * 100),
+                    progress: lock.progress, locked: lock.locked, inCone: this.lockSeen(lock.kind, lock.id, at, session, field, tick), hit: Math.round(hitChance(n) * 100),
                 };
             }
         }
@@ -148,7 +152,11 @@ export class HudFeed {
             const since = session.threats.get(t.id)?.since ?? 0;
             s.threats.push({ id: t.id, name: track.name, x: track.pose.x, y: track.pose.y, progress: t.progress, locked: t.locked, since });
         }
-        s.candidate = this.inCone(pose, session, tick);
+        if (this.judged.candidateAt !== this.judgeTick(tick)) {
+            this.judged.candidateAt = this.judgeTick(tick);
+            this.judged.candidate = this.inCone(session, tick);
+        }
+        s.candidate = this.judged.candidate;
         return s;
     }
 
@@ -168,31 +176,77 @@ export class HudFeed {
         return session.interp.get(id)?.name || this.names.get(id) || '';
     }
 
-    /** Whether (x, y) is in our cone now, by the server's rule. */
-    private covers(pose: Pose, at: Point): boolean {
-        const nose = this.aim(pose);
+    /*
+     * The cone, judged as the server judges it (#88), so FIRE and the bright cone show what it
+     * would let us shoot. The server tests at each snapshot tick and a bolt goes on the latest test,
+     * so the HUD tests on the first frame of each snapshot tick and holds that till the next one.
+     * It tests our ship as stepped to that tick (the server's "now"; the drawn pose is a fraction
+     * of a tick further on, under the keys held now), a ship where this screen draws it (the server
+     * looks our view lag back for it), and a rock at that snapshot tick (rocks are where they are,
+     * for both). Measured on the netsim (worker/test/hudcone.test.ts), a nose sweeping across the
+     * cone's edge: FIRE disagrees with the test a press would get on 1.0% of frames at lag 0 and
+     * 0.3% at 200 (9 to 10% for each frame from the drawn pose), each time with the target within
+     * two ticks' flight of the edge.
+     */
+
+    /** The server's latest test at or before `tick`: the snapshot tick it falls in. */
+    private judgeTick(tick: number): number {
+        const t = Math.floor(tick);
+        return t - (((t % SNAPSHOT_EVERY) + SNAPSHOT_EVERY) % SNAPSHOT_EVERY);
+    }
+
+    /** Whether our lock's target is in the cone, tested once per snapshot tick (see above). */
+    private lockSeen(kind: LockKind, id: number, at: Point, session: Session, field: AsteroidField, tick: number): boolean {
+        const j = this.judged, u = this.judgeTick(tick);
+        if (j.lockAt !== u || j.kind !== kind || j.id !== id) {
+            j.lockAt = u;
+            j.kind = kind;
+            j.id = id;
+            j.lock = this.lockSees(kind, id, at, session, field, tick);
+        }
+        return j.lock;
+    }
+
+    /** The HUD's last test of the cone: the snapshot tick it was for, and what it found. */
+    private readonly judged = { lockAt: NaN, kind: LockKind.None as LockKind, id: -1, lock: false, candidateAt: NaN, candidate: false };
+
+    /** Whether our lock's target is in the cone: the ship as drawn (`at`), a rock at the snapshot tick. */
+    private lockSees(kind: LockKind, id: number, at: Point, session: Session, field: AsteroidField, tick: number): boolean {
+        const nose = this.aim(session, tick);
+        if (kind === LockKind.Rock) {
+            asteroidAt(field, id, this.judgeTick(tick), this.p);
+            at = this.p;
+        }
         return inLockRange(nose, at.x, at.y) && inArc(nose, at.x, at.y);
     }
 
-    /** Our nose as the server's lock rule takes it: position and a whole binary angle. */
-    private aim(pose: Pose): { x: number; y: number; angle: number } {
-        const nose = this.nose;
-        nose.x = pose.x;
-        nose.y = pose.y;
-        nose.angle = Math.round(pose.angle) & 4095;
+    /**
+     * Our nose as the server's lock rule takes it, a whole binary angle: as stepped on the first
+     * frame of this snapshot tick, kept for the rest of it (a lock heard of later is still tested from there).
+     */
+    private aim(session: Session, tick: number): { x: number; y: number; angle: number } {
+        const u = this.judgeTick(tick), nose = this.nose;
+        if (this.noseAt !== u) {
+            const s = session.predictor.state;
+            this.noseAt = u;
+            nose.x = s.x;
+            nose.y = s.y;
+            nose.angle = Math.round(s.angle) & 4095;
+        }
         return nose;
     }
+    private noseAt = NaN;
 
     /** Whether anything lockable is in the cone now: a ship that isn't protected, or a special rock inside the walls. */
-    private inCone(pose: Pose, session: Session, tick: number): boolean {
-        const nose = this.aim(pose);
+    private inCone(session: Session, tick: number): boolean {
+        const nose = this.aim(session, tick);
         for (const track of session.interp.values()) {
             const q = track.pose;
             if (track.drawn && q.alive && !q.shielded && inLockRange(nose, q.x, q.y) && inArc(nose, q.x, q.y)) return true;
         }
         this.candidate = false;
-        this.tickNow = Math.floor(tick);
-        asteroidsNear(this.index!, tick, pose.x, pose.y, LOCK_RANGE, this.visitRock);
+        this.tickNow = this.judgeTick(tick);
+        asteroidsNear(this.index!, this.tickNow, nose.x, nose.y, LOCK_RANGE, this.visitRock);
         return this.candidate;
     }
 

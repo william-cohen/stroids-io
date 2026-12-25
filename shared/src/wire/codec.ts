@@ -5,7 +5,7 @@
  *
  * Client -> server
  *   Hello     [0]=1  [1] u8 nameLen  [2..] UTF-8 name (nameLen <= MAX_NAME_BYTES)
- *   Input     [0]=2  [1] u32 seq  [5] u32 tick  [9] u8 bits                       10 bytes
+ *   Input     [0]=2  [1] u32 seq  [5] u32 tick  [9] u8 bits  [10] u8 viewLag       11 bytes
  *
  * Server -> client
  *   Welcome   [0]=3  [1] u8 protocol  [2] u16 you  [4] u32 tick  [8] f64 epochMs  [16] u32 seed   20 bytes
@@ -97,8 +97,9 @@ import { DropKind, type Drop } from '../sim/drops';
  * Bumped by every change to the wire. A tab left open across a deploy meets a new one in the
  * Welcome and reloads, rather than reconnecting forever with frames it can't read.
  * 1: before #74 (no byte for it). 2: the lock (#74). 3: the laser (#76). 4: the top 3 (#83). 5: drops (#77).
+ * 6: view lag on Input (#88).
  */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export const MsgType = {
     Hello: 1,
@@ -125,7 +126,7 @@ export const MAX_CLIENT_MESSAGE_BYTES = 2 + MAX_NAME_BYTES;
 /** Snapshot.inputLead when no input arrived since the previous snapshot. */
 export const NO_INPUT_LEAD = 127;
 
-export const INPUT_BYTES = 10;
+export const INPUT_BYTES = 11;
 export const WELCOME_BYTES = 20;
 export const SHIP_BYTES = 33;
 export const DIED_BYTES = 18;
@@ -149,7 +150,11 @@ const MAX_LOCK_KIND = LockKind.Rock;
 const MAX_THREAT = Threat.Locked;
 
 export interface Hello { name: string }
-export interface Input { seq: number; tick: number; bits: number }
+/**
+ * `viewLag`: how many ticks behind its predicted tick the client draws other ships, rounded (any
+ * u8; the server clamps it to VIEW_LAG_MAX). The server tests lock targets that far back (#88).
+ */
+export interface Input { seq: number; tick: number; bits: number; viewLag: number }
 export interface Welcome { you: number; tick: number; epochMs: number; seed: number }
 export interface Enter { id: number; name: string }
 export interface Leave { id: number }
@@ -259,12 +264,14 @@ export function decodeHello(data: ArrayBuffer | ArrayBufferView): Hello | null {
 
 // --- Input ---
 
-export function encodeInput(seq: number, tick: number, bits: number): ArrayBuffer {
+/** `viewLag` is clamped to a u8 here (see Input); 0 for a sender that draws nobody (a bot, a test). */
+export function encodeInput(seq: number, tick: number, bits: number, viewLag = 0): ArrayBuffer {
     const v = new DataView(new ArrayBuffer(INPUT_BYTES));
     v.setUint8(0, MsgType.Input);
     v.setUint32(1, seq, true);
     v.setUint32(5, tick, true);
     v.setUint8(9, bits);
+    v.setUint8(10, Math.max(0, Math.min(255, Math.round(viewLag) || 0)));
     return v.buffer;
 }
 
@@ -273,7 +280,7 @@ export function decodeInput(data: ArrayBuffer | ArrayBufferView): Input | null {
     if (v.byteLength !== INPUT_BYTES || v.getUint8(0) !== MsgType.Input) return null;
     const bits = v.getUint8(9);
     if (bits & ~INPUT_MASK) return null;
-    return { seq: v.getUint32(1, true), tick: v.getUint32(5, true), bits };
+    return { seq: v.getUint32(1, true), tick: v.getUint32(5, true), bits, viewLag: v.getUint8(10) };
 }
 
 // --- Welcome ---

@@ -175,8 +175,8 @@ export async function startSim(simOpts: { asteroids?: number; seed?: number; bot
             readyState: 1,
         } as unknown as WebSocket;
         sockets.push(ws);
-        c.session = new Session((seq, tick, bits) => {
-            const msg = encodeInput(seq, tick, bits);
+        c.session = new Session((seq, tick, bits, viewLag) => {
+            const msg = encodeInput(seq, tick, bits, viewLag);
             up(() => toWorld(() => world.webSocketMessage(ws, msg)));
         }, simOpts.asteroids);
         c.ws = ws;
