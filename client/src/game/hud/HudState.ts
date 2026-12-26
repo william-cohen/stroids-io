@@ -17,6 +17,8 @@ export interface HudState {
     touch: boolean;
     /** performance.now(), for pulses and fades. */
     nowMs: number;
+    /** A page card (how to play, rename) is over where the top 3 is drawn (#109): the top 3 steps aside. */
+    cardOverTop: boolean;
     /** The world point at the screen's centre, and the zoom (screen px per world unit). */
     view: { x: number; y: number; scale: number };
 
@@ -163,7 +165,7 @@ export function addNote(s: HudState, text: string, color: number, nowMs: number)
 /** A HudState with nothing in it: the HUD before the first snapshot. */
 export function emptyHud(width: number, height: number, touch: boolean, name: string): HudState {
     return {
-        width, height, touch, nowMs: 0, view: { x: 0, y: 0, scale: 1 },
+        width, height, touch, nowMs: 0, cardOverTop: false, view: { x: 0, y: 0, scale: 1 },
         me: { name, score: 0, alive: false, x: 0, y: 0, angle: 0, respawnLeft: 0, respawnTotal: RESPAWN_TICKS / TICK_RATE, death: undefined },
         laser: { owned: true, left: 0, cooldown: LASER_COOLDOWN_TICKS / TICK_RATE, shots: 1 },
         missile: { owned: false, left: 0, cooldown: MISSILE_COOLDOWN_TICKS / TICK_RATE, shots: 1 },

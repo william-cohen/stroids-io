@@ -18,6 +18,10 @@ const THRUST_SIGN = `<svg ${SIGN}><path d="M-7-2 0-9 7-2 M-7 4 0-3 7 4 M-7 10 0 
 export interface Howto {
     /** Call every frame with what the player holds. */
     frame(bits: InputBits): void;
+    /** Out of the way while another card (rename, #109) is up; back, if it was up, when that one goes. */
+    hush(on: boolean): void;
+    /** Where the card is on the page while it shows. */
+    box(): DOMRect | undefined;
 }
 
 export interface HowtoContext {
@@ -28,8 +32,9 @@ export interface HowtoContext {
 export function makeHowto(ctx: HowtoContext): Howto {
     const card = new ShipCard(ctx);
     let button: HTMLButtonElement | undefined;
+    let hushed = false;
     const state = new HowtoState(safeStorage(), (up) => {
-        card.show(up);
+        card.show(up && !hushed);
         button?.classList.toggle('up', up);
     });
     card.onClose = () => state.dismiss();
@@ -40,7 +45,14 @@ export function makeHowto(ctx: HowtoContext): Howto {
         // `?` is Shift+/ . The card never takes focus, so the game keeps every other key.
         if (e.key === '?' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) toggle();
     });
-    return { frame: (bits) => state.observe(bits) };
+    return {
+        frame: (bits) => state.observe(bits),
+        hush: (on) => {
+            hushed = on;
+            card.show(state.up && !hushed);
+        },
+        box: () => card.box(),
+    };
 }
 
 /** Keep a fixed element placed relative to the canvas's box. */
@@ -136,5 +148,9 @@ class ShipCard {
 
     show(up: boolean): void {
         this.el.classList.toggle('gone', !up);
+    }
+
+    box(): DOMRect | undefined {
+        return this.el.classList.contains('gone') ? undefined : this.el.getBoundingClientRect();
     }
 }

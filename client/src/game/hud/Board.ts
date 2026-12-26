@@ -23,7 +23,7 @@ export class Top3 {
 
     /** `fade` dims the desktop rows (something you are fighting is behind them). */
     draw(top: readonly HudTopRow[], w: number, fade = 1): void {
-        this.parent.alpha = isPhone(w) ? 1 : fade;
+        this.parent.alpha = fade;
         if (isPhone(w)) {
             for (const r of this.rows) this.hideRow(r);
             const first = top[0];

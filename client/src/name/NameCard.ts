@@ -79,9 +79,9 @@ export class NameCard {
         this.el.addEventListener('pointerdown', (e) => e.stopPropagation());
     }
 
-    /** Put the card on the page; `focus` also puts the caret in the field with its name selected. */
-    mount(focus: boolean): void {
-        document.body.appendChild(this.el);
+    /** Put the card in `parent` (the page's body unless the screen holds it); `focus` also puts the caret in the field with its name selected. */
+    mount(focus: boolean, parent: HTMLElement = document.body): void {
+        parent.appendChild(this.el);
         if (focus) this.focus();
     }
 

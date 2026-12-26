@@ -24,6 +24,7 @@ import { BoltView, type Scene } from './combat/BoltView';
 import { MissileView } from './combat/MissileView';
 import { Hud } from './hud/Hud';
 import { addNote } from './hud/HudState';
+import { topRect, type Rect } from './hud/layout';
 import { HudFeed } from './HudFeed';
 import { readSafeArea } from './safeArea';
 import { checkProtocol } from '../net/protocol';
@@ -125,6 +126,7 @@ class Game {
         let missileView: MissileView;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
+        let renameCard: ReturnType<typeof makeRename> | undefined;
 
         // Numbers for the overlay and for scripts (window.__stroids).
         const stats: DebugStats = {
@@ -338,8 +340,17 @@ class Game {
                 state.nowMs = now;
                 state.me.alive = false;
             }
+            state.cardOverTop = cardOver(topRect(state.width));
             hud.draw(state);
             mobile?.setVisible(state.me.alive);
+        }
+
+        /** Whether a page card (how to play, rename) is over `r`, a rectangle of the canvas, so the top 3 can step aside. */
+        function cardOver(r: Rect): boolean {
+            for (const b of [howto?.box(), renameCard?.box()]) {
+                if (b && b.left < r[2] && b.right > r[0] && b.top < r[3] && b.bottom > r[1]) return true;
+            }
+            return false;
         }
 
         function frame(): void {
@@ -475,13 +486,14 @@ class Game {
             hud = new Hud(camera, camera.getChildIndex(rockLayer), gui);
             window.addEventListener('resize', resize);
             howto = makeHowto({ canvas: app.canvas, mobile: IS_MOBILE });
-            makeRename({
+            renameCard = makeRename({
                 canvas: app.canvas,
                 current: () => name,
                 onRename: rename,
                 onTyping: (open) => {
                     // No key or button reaches the ship while the field is open, and what was held is let go.
                     controls.hold(open);
+                    howto?.hush(open); // one card at a time
                     typing = open && IS_MOBILE;
                     if (!typing && resizeWhileTyping) {
                         resizeWhileTyping = false;

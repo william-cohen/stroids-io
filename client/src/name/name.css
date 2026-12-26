@@ -13,8 +13,15 @@
     background-color: rgba(0, 0, 0, 0.94);
     text-shadow: 0 0 2px #000, 0 0 3px #000;
 }
-/* The screen before joining: centred, near the top so a phone's keyboard stays clear of it. */
-.name-card.first { left: 50%; top: max(14vh, calc(env(safe-area-inset-top) + 24px)); transform: translateX(-50%); width: min(360px, calc(100vw - 32px)); }
+/* The screen before joining (#109): STROIDS over the card, centred in the window, a slow sky behind. It is a
+   canvas of its own: the game is not up yet. */
+.name-screen {
+    position: fixed; inset: 0; z-index: 24; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background: #000;
+}
+.name-screen .sky { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.name-screen .logo { position: relative; margin-bottom: 28px; font-size: 44px; letter-spacing: 14px; text-indent: 14px; color: #9ee6b4; text-shadow: 0 0 2px #000, 0 0 6px #000; }
+.name-card.first { position: relative; width: min(360px, calc(100vw - 32px)); }
 /* The rename card hangs from the key (top right), which it leaves showing; it is seen only while up. */
 .name-card.rename {
     right: max(24px, env(safe-area-inset-right)); top: calc(max(24px, env(safe-area-inset-top)) + 28px);
@@ -23,8 +30,10 @@
 .name-card.rename.up { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 150ms ease-out; }
 
 .name-card .field::selection { color: #000; background: #9ee6b4; }
-.name-card .title { margin: 0 0 12px; font-size: 14px; letter-spacing: 2px; color: #9ee6b4; padding-right: 30px; }
+.name-card .title { margin: 0 0 12px; font-size: 14px; letter-spacing: 2px; color: #9ee6b4; }
 .name-card.first .title { padding-right: 0; }
+/* The × (26 px, 36 on a touch screen) sits in the card's corner: the title's block is as tall, so the field never meets it. */
+.name-card.rename .title { min-height: 28px; padding-right: 36px; margin-bottom: 14px; }
 /* 18 px: a field under 16 px makes iOS zoom the page when it takes focus, and the page stays zoomed. */
 .name-card .field {
     display: block; width: 100%; box-sizing: border-box; margin: 0; padding: 8px 10px; font: inherit; font-size: 18px; line-height: 1.2;
@@ -51,11 +60,20 @@
     .name-card.rename { left: 16px; right: 16px; top: max(10px, env(safe-area-inset-top)); width: auto; }
     .howto-reopen.name-key.up { visibility: hidden; }
 }
-/* A phone on its side: the same card, tighter, the button beside the field. */
+/* A phone (upright): the screen sits high enough that the keyboard leaves it showing. */
+@media (max-width: 699px) {
+    .name-screen { justify-content: flex-start; padding-top: calc(env(safe-area-inset-top) + 9vh); }
+    .name-screen .logo { font-size: 34px; letter-spacing: 10px; text-indent: 10px; margin-bottom: 20px; }
+}
+/* A phone on its side: the same card, tighter, and STROIDS gives way while the field is in use (the field wins). */
 @media (max-height: 500px) {
     .name-card { padding: 10px 14px 12px; }
     .name-card .title { margin-bottom: 8px; }
-    .name-card.first { top: max(8px, env(safe-area-inset-top)); width: min(480px, calc(100vw - 32px)); }
+    .name-card.rename .title { margin-bottom: 8px; }
+    .name-screen { justify-content: flex-start; padding-top: calc(env(safe-area-inset-top) + 8px); }
+    .name-screen .logo { font-size: 26px; letter-spacing: 8px; text-indent: 8px; margin-bottom: 10px; }
+    .name-screen:focus-within .logo { display: none; }
+    .name-card.first { width: min(480px, calc(100vw - 32px)); }
     .name-card.rename { left: auto; right: max(14px, env(safe-area-inset-right)); width: min(480px, calc(100vw - 28px)); }
     .name-card .row { margin-top: 4px; }
     .name-card .go { margin-top: 8px; height: 36px; }

@@ -31,6 +31,9 @@ export function renameKey(w: number): { x: number; y: number } {
 /** What the rename key moves the top 3 and the "?" down by: its height and a gap. */
 export const KEY_DROP = KEY + 8;
 
+/** Where the top 3 is drawn, the rename key with it: a phone's one line, or the desktop's three rows. */
+export const topRect = (w: number): Rect => (isPhone(w) ? [w - 260, 0, w, 44 + KEY_DROP] : top3Rect(w));
+
 /** The desktop top 3: the rename key above three rows and your own. */
 export const top3Rect = (w: number): Rect => [w - M - 210, 0, w, 96 + KEY_DROP];
 
@@ -54,7 +57,7 @@ export type Rect = [number, number, number, number];
  */
 export function quietRects(w: number, h: number, slot = 0, dead = false): Rect[] {
     const warn = warnRect(w, warnY(w, h, slot)), extra: Rect[] = dead ? [deathRect(w, h)] : [];
-    if (isPhone(w)) return [[0, 0, 170, 56], [w - 260, 0, w, 44 + KEY_DROP], [0, h - 200, w, h], warn, ...extra];
+    if (isPhone(w)) return [[0, 0, 170, 56], topRect(w), [0, h - 200, w, h], warn, ...extra];
     return [cornerRect(h), top3Rect(w), [w - 80, h - 80, w, h], warn, ...extra];
 }
 

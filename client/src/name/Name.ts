@@ -1,4 +1,6 @@
 import { NameCard } from './NameCard';
+import { drift } from './Sky';
+import { FONT } from '../game/font';
 import { place } from '../howto/Howto';
 import { renameKey } from '../game/hud/layout';
 
@@ -10,14 +12,27 @@ import { renameKey } from '../game/hud/layout';
  */
 export function askName(suggestion: string, mobile: boolean): Promise<string> {
     return new Promise((resolve) => {
+        // STROIDS over the card, a slow sky behind both: all up before the game's renderer is, and gone when PLAY is pressed.
+        const screen = document.createElement('div');
+        screen.className = 'name-screen';
+        screen.style.fontFamily = `"${FONT}", monospace`;
+        const sky = document.createElement('canvas');
+        sky.className = 'sky';
+        const logo = document.createElement('div');
+        logo.className = 'logo';
+        logo.textContent = 'STROIDS';
+        screen.append(sky, logo);
+        const stop = drift(sky);
         const card = new NameCard({
             mode: 'first', value: suggestion, fallback: suggestion,
             onSubmit: (name) => {
-                card.remove();
+                stop();
+                screen.remove();
                 resolve(name);
             },
         });
-        card.mount(!mobile);
+        document.body.appendChild(screen);
+        card.mount(!mobile, screen);
     });
 }
 
@@ -36,7 +51,7 @@ export interface RenameContext {
  * card hangs under it, as the how-to card hangs by the ship. Escape, ×, a tap outside it or the key again closes the card
  * and keeps the old name.
  */
-export function makeRename(ctx: RenameContext): { readonly open: boolean } {
+export function makeRename(ctx: RenameContext): { readonly open: boolean; box(): DOMRect | undefined } {
     let open = false;
     const card = new NameCard({
         mode: 'rename', value: ctx.current(), fallback: ctx.current(),
@@ -89,6 +104,6 @@ export function makeRename(ctx: RenameContext): { readonly open: boolean } {
         ctx.onTyping(false);
     }
 
-    return { get open() { return open; } };
+    return { get open() { return open; }, box: () => (open ? card.el.getBoundingClientRect() : undefined) };
 }
 
