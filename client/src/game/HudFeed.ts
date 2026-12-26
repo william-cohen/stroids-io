@@ -6,6 +6,7 @@ import {
 } from '@stroids/shared';
 import type { Session } from '../net/Session';
 import type { Pose } from '../predict/Predictor';
+import { bubblePhase } from './combat/Bubble';
 import { shownLock, shownThreats } from './combat/lockState';
 import { addNote, emptyHud, type HudDeath, type HudState } from './hud/HudState';
 import { PALETTE } from './hud/palette';
@@ -66,20 +67,22 @@ export class HudFeed {
     }
 
     /**
-     * What the player holds this frame. A trigger that fires nothing says why, once per press:
-     * Q with the laser ready but nothing locked in the cone (the server waits for a lock) says
+     * What the player holds this frame (keys or touch buttons). A trigger that fires nothing says
+     * why, once per press: a weapon still charging says CHARGING and its seconds left (the owner,
+     * #100), first; then Q with nothing locked in the cone (the server waits for a lock) says
      * NO LOCK; E without the launcher says NO MISSILE, and with it ready but no ship locked
-     * (a missile needs one; a rock won't do) NO LOCK. A weapon still charging says nothing: its
-     * bar shows why.
+     * (a missile needs one; a rock won't do) NO LOCK.
      */
     pressed(bits: number, nowMs: number): void {
         const q = (bits & INPUT_FIRE_LASER) !== 0, e = (bits & INPUT_FIRE_MISSILE) !== 0, s = this.state;
-        if (q && !this.firing && s.me.alive && s.laser.owned && s.laser.left <= 0 && !(s.lock?.locked && s.lock.inCone)) {
-            addNote(s, 'NO LOCK', PALETTE.grey, nowMs);
+        if (q && !this.firing && s.me.alive && s.laser.owned) {
+            if (s.laser.left > 0) charging(s, s.laser.left, nowMs);
+            else if (!(s.lock?.locked && s.lock.inCone)) addNote(s, 'NO LOCK', PALETTE.mid, nowMs);
         }
         if (e && !this.launching && s.me.alive) {
-            if (!s.missile.owned) addNote(s, 'NO MISSILE', PALETTE.grey, nowMs);
-            else if (s.missile.left <= 0 && !(s.lock?.locked && s.lock.kind === 'ship')) addNote(s, 'NO LOCK', PALETTE.grey, nowMs);
+            if (!s.missile.owned) addNote(s, 'NO MISSILE', PALETTE.mid, nowMs);
+            else if (s.missile.left > 0) charging(s, s.missile.left, nowMs);
+            else if (!(s.lock?.locked && s.lock.kind === 'ship')) addNote(s, 'NO LOCK', PALETTE.mid, nowMs);
         }
         this.firing = q;
         this.launching = e;
@@ -91,11 +94,11 @@ export class HudFeed {
     /** One of our own bolts landed: its word goes in the feedback slot. */
     /** `past`: a rock behind the target took the bolt, which reads as a miss. */
     onLanded(shot: Shot, absorbed: boolean, nowMs: number, past = false): void {
-        if (absorbed) addNote(this.state, 'SHIELDED', PALETTE.blue, nowMs);
-        else if (shot.result === ShotResult.Wide || past) addNote(this.state, 'MISS', PALETTE.grey, nowMs);
-        else if (shot.result === ShotResult.Rock) addNote(this.state, 'BLOCKED', PALETTE.grey, nowMs);
+        if (absorbed) addNote(this.state, 'SHIELDED', PALETTE.light, nowMs);
+        else if (shot.result === ShotResult.Wide || past) addNote(this.state, 'MISS', PALETTE.mid, nowMs);
+        else if (shot.result === ShotResult.Rock) addNote(this.state, 'BLOCKED', PALETTE.mid, nowMs);
         // The score itself rises when the Points effect lands.
-        else addNote(this.state, `KILL +${KILL_POINTS}`, PALETTE.green, nowMs);
+        else addNote(this.state, `KILL +${KILL_POINTS}`, PALETTE.mine, nowMs);
     }
 
     /** The server says a ship died; ours, and the cause and the killer's name, are kept for the death screen. */
@@ -143,6 +146,9 @@ export class HudFeed {
         s.missileInbound = pose.alive && m.inbound !== undefined;
         s.thrusters = state.thrusters;
         s.bubble = state.bubble;
+        // Down (popping or refilling) as Bubble.ts draws it: the seconds until it's back.
+        const bp = bubblePhase(state, tick).phase;
+        s.bubbleLeft = bp === 'popping' || bp === 'down' ? Math.max(0, (state.bubbleReadyTick - tick) / TICK_RATE) : 0;
 
         s.top = session.topNow().map((r) => ({ rank: r.rank, name: r.name, score: r.score, you: r.you }));
 
@@ -167,7 +173,7 @@ export class HudFeed {
         if (this.index?.field !== field) this.index = makeNearIndex(field);
 
         const lock = shownLock(snap.lock, tick);
-        if (this.lost(lock, snap, field)) addNote(s, 'LOST', PALETTE.grey, nowMs);
+        if (this.lost(lock, snap, field)) addNote(s, 'LOST', PALETTE.mid, nowMs);
         if (lock) {
             const at = this.targetAt(lock.kind, lock.id, session, field, tick);
             if (at) {
@@ -319,4 +325,10 @@ export class HudFeed {
         if (shooter) return { cause: 'missile', killer: this.nameOf(shooter, session) };
         return { cause: 'rock', killer: '' };
     }
+}
+
+/** `CHARGING 3.2` in the feedback slot, the seconds rounded up: a new one takes the place of the last, so mashing doesn't stack them. */
+function charging(s: HudState, left: number, nowMs: number): void {
+    for (let i = s.notes.length - 1; i >= 0; i--) if (s.notes[i].text.startsWith('CHARGING')) s.notes.splice(i, 1);
+    addNote(s, `CHARGING ${(Math.ceil(left * 10 - 1e-6) / 10).toFixed(1)}`, PALETTE.mid, nowMs);
 }

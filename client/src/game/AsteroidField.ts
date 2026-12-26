@@ -6,14 +6,15 @@ const TAU = Math.PI * 2;
 import { PALETTE } from './hud/palette';
 
 /**
- * Special rocks (lockable, they leave a drop) are violet, a colour nothing else uses (#73): the
- * body tinted, the same art added on top in violet so it stays bright, and a soft glow behind.
+ * Special rocks (lockable, they leave a drop) glow the green of the things that are good for you
+ * (#98): the body tinted toward it, the same art added on top in the green so it stays bright, a
+ * soft glow behind, and a broken ring round it, so it reads by shape as well as by colour.
  */
-const SPECIAL_TINT = PALETTE.violet;
+const SPECIAL_TINT = PALETTE.specialTint;
 /** The glow reaches this far past the rock's edge, and is this opaque at the edge. */
 const GLOW_REACH = 28;
 const GLOW_EDGE_ALPHA = 1;
-/** How strongly the violet copy of the art is added over the tinted rock. */
+/** How strongly the green copy of the art is added over the tinted rock. */
 export const SPECIAL_LIT = 0.9;
 
 /**
@@ -35,6 +36,14 @@ function glowFor(r: number): Texture {
     }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, px, px);
+    // The ring: four arcs 9 units out from the rock's edge, with gaps (drawn at twice the size).
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 4; i++) {
+        ctx.beginPath();
+        ctx.arc(px / 2, px / 2, (r + 9) * 2, (i * Math.PI) / 2 + 0.25, (i * Math.PI) / 2 + Math.PI / 2 - 0.25);
+        ctx.stroke();
+    }
     glowTexture = Texture.from(c);
     return glowTexture;
 }
@@ -48,11 +57,11 @@ export function specialRock(rock: Sprite, r: number, glows: Container, over: Con
     const glow = new Sprite(glowFor(r));
     glow.anchor.set(0.5);
     glow.scale.set(0.5);
-    glow.tint = PALETTE.violetGlow;
+    glow.tint = PALETTE.mine;
     glows.addChild(glow);
     const lit = new Sprite(rock.texture);
     lit.anchor.set(0.5);
-    lit.tint = PALETTE.violetGlow;
+    lit.tint = PALETTE.mine;
     lit.blendMode = 'add';
     lit.alpha = SPECIAL_LIT;
     over.addChild(lit);
@@ -79,7 +88,7 @@ class AsteroidField {
     /** This drawing code's own index, so it never fights prediction or the server over the cells. */
     private readonly near;
     private readonly sprites: Array<Sprite | undefined>;
-    /** A special rock's glow (behind every rock) and its bright violet overlay. */
+    /** A special rock's glow and ring (behind every rock) and its bright overlay. */
     private readonly glows: Array<{ glow: Sprite; lit: Sprite } | undefined>;
     private readonly glowLayer = new Container();
     private alphaAt: RockAlpha | undefined;

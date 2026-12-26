@@ -16,22 +16,27 @@ your score at 0 and none of your upgrades. A new ship is shielded from rocks unt
 after it. You score 10 points a second alive, 250 for a kill and 100 for a Points drop.
 
 **Locking and firing.** Combat is semi-realtime, as in *FTL*: you aim with your nose, not your thumb.
-- Keep a ship (or a violet rock) in the green cone ahead of you, within 600, for 2 s, and it locks:
-  LOCKING, then LOCKED, with the chance to hit (HIT 80%) under it. Then Q fires. Q without a lock says NO LOCK.
+- Keep a ship (or a glowing rock with a ring round it) in the dotted cone ahead of you, within 600, for 2 s,
+  and it locks: a dashed ring closes on it, then goes solid with the chance to hit over it (80%). `Q  80%` in
+  green means Q fires now, and the corner says `Q LASER READY`. Q without a lock says NO LOCK; Q while the laser
+  charges says CHARGING and the seconds left.
 - Each rock near the bolt's path (a rock past the target counts too) may take it instead: the chance falls to
   0.65 times as much for each. A bolt lands 0.5 s after it is fired, and says how it went: KILL +250, MISS,
   BLOCKED (a rock took it), SHIELDED (their bubble took it). The laser is ready again 7 s after it fires.
-- Someone locking on to you shows as LOCKING YOU, then LOCKED BY and their name, with a pointer if they are off
-  screen. Turn out of their cone and fly, or put a rock between you, before they fire.
+- Someone locking on to you shows in red: LOCKING, then LOCKED, at the top, a ring round you and round them (their
+  name tag says who), the screen's edge glowing, and a pointer if they are off screen. Turn out of their cone
+  and fly, or put a rock between you, before they fire.
 
-**Upgrades.** A violet rock you shoot, and a ship you kill, leave a drop: fly into it within 20 s to take it.
+**Upgrades.** A glowing rock you shoot, and a ship you kill, leave a drop: fly into it within 20 s to take it.
+Your shield and thrusters show by your score as the drops' own signs: the blue shield, its bar filling while it
+recharges, and a chevron lit for each thruster level out of three.
 - A laser: one more bolt a shot, up to 3.
 - Thrusters: 12% more thrust a level, up to 3.
 - A shield bubble: it takes a bolt, then is down for 3 s.
 - A missile launcher: E fires a missile at the ship you have locked (13 s between missiles). It homes, but slowly,
-  and a ship at full speed can outrun it; a rock stops it, and it goes through a bubble. MISSILE INBOUND means one is
-  after you. E with no launcher says NO MISSILE; E without a ship locked says NO LOCK (a missile needs a ship, not
-  a rock).
+  and a ship at full speed can outrun it; a rock stops it, and it goes through a bubble. MISSILE, framed and
+  flashing, means one is after you. E with no launcher says NO MISSILE; E without a ship locked says NO LOCK (a
+  missile needs a ship, not a rock).
 - Points: 100. An upgrade you already have the most of is worth 100 points instead.
 
 The how-to card says the short version the first time you play (and once more for anyone who closed the old card).
@@ -241,7 +246,7 @@ The 2026 revival so far:
 - [x] Drop React; upgrade PixiJS 4 to 8
 - [x] Deploy: live on Cloudflare Workers (#34)
 - [x] Bots, so someone alone still meets someone (#75)
-- [x] Combat, FTL-style (#72): lock-on, the laser, telegraphed shots, violet rocks and their drops,
+- [x] Combat, FTL-style (#72): lock-on, the laser, telegraphed shots, glowing rocks and their drops,
       upgrades, missiles, the HUD and the how-to card
 - [ ] Name entry (for now `?name=` or a random `TestDev_N`)
 - [ ] Sound

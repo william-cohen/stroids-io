@@ -1,10 +1,11 @@
 import { Graphics, type Container } from 'pixi.js';
 import { ANGLE_UNITS, MissileEnd } from '@stroids/shared';
+import { PALETTE } from '../hud/palette';
 import type { DrawnMissile, MissileBurst } from '../../net/Session';
 
-/** The look from #73: red is what can kill you, green the rest. */
-const INBOUND = 0xff3b3b;
-const OTHER = 0x5dff8a;
+/** The HUD's colours (#98): red is what can kill you, the soft green the rest. */
+const INBOUND = PALETTE.danger;
+const OTHER = PALETTE.mine;
 /** Trail points kept per missile, one a frame. */
 const TRAIL_POINTS = 20;
 const BURST_MS = 450;
@@ -80,7 +81,7 @@ export class MissileView {
     }
 }
 
-function drawTrail(g: Graphics, t: Trail, color: number): void {
+export function drawTrail(g: Graphics, t: Trail, color: number): void {
     const n = t.xs.length;
     for (let i = 1; i < n; i++) {
         const u = i / n;
@@ -91,7 +92,7 @@ function drawTrail(g: Graphics, t: Trail, color: number): void {
 }
 
 /** A dart pointing along `a` (radians; forward is (cos a, sin a), as in the sim). */
-function drawDart(g: Graphics, x: number, y: number, a: number, color: number): void {
+export function drawDart(g: Graphics, x: number, y: number, a: number, color: number): void {
     const fx = Math.cos(a);
     const fy = Math.sin(a);
     const nose = 9;

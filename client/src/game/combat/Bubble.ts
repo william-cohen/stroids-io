@@ -2,16 +2,17 @@ import { Graphics, type Container } from 'pixi.js';
 import { BUBBLE_RECHARGE_TICKS, type ShipState } from '@stroids/shared';
 import type { Interpolator } from '../../interp/Interpolator';
 import type { Pose } from '../../predict/Predictor';
+import { PALETTE } from '../hud/palette';
 
 /**
- * The shield bubble on screen (#78), as #73 settled it: a 34 px blue hexagon that turns slowly; when
+ * The shield bubble on screen (#78), as #73 settled it: a 34 px blue hexagon (the one blue, #100) that turns slowly; when
  * it takes a bolt it flashes white for 0.25 s; while it is down its outline refills in six pieces
  * over the 3 s; when it comes back a hexagon expands 22 px and fades over 0.4 s. It is not spawn
  * protection, which blinks the ship's own sprite. What phase a ship's bubble is in is `bubblePhase`,
  * from the ship's state and the tick it is drawn at, so nothing about it is sent or predicted
  * separately.
  */
-const BLUE = 0x5ab4ff;
+const BLUE = PALETTE.shield;
 const HEX_R = 34;
 /** The hit flash (0.25 s), the white of it, then the refill arc shows the recharge. */
 export const POP_TICKS = 7.5;
@@ -95,7 +96,7 @@ function toWhite(c: number, k: number): number {
     return (ch((c >> 16) & 255) << 16) | (ch((c >> 8) & 255) << 8) | ch(c & 255);
 }
 
-function drawHex(g: Graphics, x: number, y: number, b: { phase: BubblePhase; progress: number; back: number }, nowMs: number): void {
+export function drawHex(g: Graphics, x: number, y: number, b: { phase: BubblePhase; progress: number; back: number }, nowMs: number): void {
     const rot = (nowMs / 1000) * TURN;
     switch (b.phase) {
         case 'up':

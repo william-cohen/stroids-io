@@ -158,13 +158,13 @@ export class DropsView {
         const now = gearOf(s);
         this.gear = now;
         if (!was || !s.alive || !own.alive) return;
-        if (now.lasers > was.lasers) this.note(`LASER x${now.lasers}`, PALETTE.green, nowMs);
-        else if (now.thrusters > was.thrusters) this.note(`THRUSTERS x${now.thrusters}`, PALETTE.green, nowMs);
-        else if (now.bubble && !was.bubble) this.note('SHIELD', PALETTE.blue, nowMs);
-        else if (now.missile && !was.missile) this.note('MISSILE', PALETTE.green, nowMs);
+        if (now.lasers > was.lasers) this.note(`LASER x${now.lasers}`, PALETTE.mine, nowMs);
+        else if (now.thrusters > was.thrusters) this.note(`THRUSTERS x${now.thrusters}`, PALETTE.mine, nowMs);
+        else if (now.bubble && !was.bubble) this.note('SHIELD', PALETTE.light, nowMs);
+        else if (now.missile && !was.missile) this.note('MISSILE', PALETTE.mine, nowMs);
         else {
             const text = pointsNote(now.score - was.score);
-            if (text) this.note(text, PALETTE.green, nowMs);
+            if (text) this.note(text, PALETTE.mine, nowMs);
         }
     }
 
