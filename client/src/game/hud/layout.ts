@@ -20,8 +20,19 @@ export const warnRect = (w: number, y: number): Rect => (isPhone(w) ? [w / 2 - 1
 /** The desktop corner: the score and a line for each weapon. */
 export const cornerRect = (h: number): Rect => [0, h - M - 90, 320, h];
 
-/** The desktop top 3: three rows and your own. */
-export const top3Rect = (w: number): Rect => [w - M - 210, 0, w, 96];
+/**
+ * The rename key (#109), top right: the corner the top 3 keeps. A desktop's top 3 and every "?" start below it, `KEY_DROP`
+ * lower than they would; a phone's one leader line sits to its left. Canvas CSS px, the key's top left.
+ */
+export function renameKey(w: number): { x: number; y: number } {
+    const ph = isPhone(w), r = Math.max(ph ? 14 : M, safe.right), t = Math.max(ph ? 14 : M, safe.top);
+    return { x: w - r - KEY, y: ph ? t - 4 : t - 6 };
+}
+/** What the rename key moves the top 3 and the "?" down by: its height and a gap. */
+export const KEY_DROP = KEY + 8;
+
+/** The desktop top 3: the rename key above three rows and your own. */
+export const top3Rect = (w: number): Rect => [w - M - 210, 0, w, 96 + KEY_DROP];
 
 /** Whether a circle at (x, y) of radius r touches rectangle `b`. */
 export function circleInRect(b: Rect, x: number, y: number, r: number): boolean {
@@ -43,7 +54,7 @@ export type Rect = [number, number, number, number];
  */
 export function quietRects(w: number, h: number, slot = 0, dead = false): Rect[] {
     const warn = warnRect(w, warnY(w, h, slot)), extra: Rect[] = dead ? [deathRect(w, h)] : [];
-    if (isPhone(w)) return [[0, 0, 170, 56], [w - 260, 0, w, 44], [0, h - 200, w, h], warn, ...extra];
+    if (isPhone(w)) return [[0, 0, 170, 56], [w - 260, 0, w, 44 + KEY_DROP], [0, h - 200, w, h], warn, ...extra];
     return [cornerRect(h), top3Rect(w), [w - 80, h - 80, w, h], warn, ...extra];
 }
 

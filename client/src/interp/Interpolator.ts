@@ -17,7 +17,7 @@ export class Track {
     private count = 0;
     private head = 0;
 
-    constructor(readonly id: number, readonly name: string) {}
+    constructor(readonly id: number, public name: string) {}
 
     get newestTick(): number {
         return this.count ? this.ticks[(this.head + this.count - 1) % KEEP] : -Infinity;
@@ -115,6 +115,13 @@ export class Interpolator {
             this.retired.push(old);
         }
         this.tracks.set(id, new Track(id, name));
+    }
+
+    /** A ship in view has a new name (#109): the track and any copy of it still playing out after a re-entry. */
+    rename(id: number, name: string): void {
+        const t = this.tracks.get(id);
+        if (t) t.name = name;
+        for (const r of this.retired) if (r.id === id) r.name = name;
     }
 
     leave(id: number): void {

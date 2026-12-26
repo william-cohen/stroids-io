@@ -6,6 +6,7 @@
  * Client -> server
  *   Hello     [0]=1  [1] u8 nameLen  [2..] UTF-8 name (nameLen <= MAX_NAME_BYTES)
  *   Input     [0]=2  [1] u32 seq  [5] u32 tick  [9] u8 bits  [10] u8 viewLag       11 bytes
+ *   Rename    [0]=15 [1] u8 nameLen  [2..] UTF-8 name    a new name for the same ship (#109)
  *
  * Server -> client
  *   Welcome   [0]=3  [1] u8 protocol  [2] u16 you  [4] u32 tick  [8] f64 epochMs  [16] u32 seed   20 bytes
@@ -17,6 +18,7 @@
  *                    then u16 missiles, missiles x Missile (17 bytes: u16 id, u16 shooter, u16 target,
  *                    f32 x, f32 y, u16 angle, u8 age)
  *   Enter     [0]=5  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship came into view
+ *   Renamed   [0]=16 [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship already in view has a new name
  *   Leave     [0]=6  [1] u16 id                                      3 bytes, a ship left it
  *   Died      [0]=7  [1] u16 id  [3] u32 tick  [7] f32 x  [11] f32 y  [15] u16 killer  [17] u8 cause   18 bytes
  *   Top       [0]=8  [1] u8 count (0..3)  [2..] count x (u16 id, u8 nameLen, UTF-8 name)   who is in the top 3
@@ -111,9 +113,9 @@ import { DropKind, type Drop } from '../sim/drops';
  * Bumped by every change to the wire. A tab left open across a deploy meets a new one in the
  * Welcome and reloads, rather than reconnecting forever with frames it can't read.
  * 1: before #74 (no byte for it). 2: the lock (#74). 3: the laser (#76). 4: the top 3 (#83). 5: drops (#77).
- * 6: view lag on Input (#88). 7: missiles (#79). 8: the bubble is down 5 s, not 3 (#101).
+ * 6: view lag on Input (#88). 7: missiles (#79). 8: the bubble is down 5 s, not 3 (#101). 9: Rename and Renamed (#109).
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 
 export const MsgType = {
     Hello: 1,
@@ -130,6 +132,8 @@ export const MsgType = {
     Drops: 12,
     DropTaken: 13,
     MissileGone: 14,
+    Rename: 15,
+    Renamed: 16,
 } as const;
 export type MsgType = (typeof MsgType)[keyof typeof MsgType];
 
@@ -168,6 +172,9 @@ const MAX_LOCK_KIND = LockKind.Rock;
 const MAX_THREAT = Threat.Locked;
 
 export interface Hello { name: string }
+/** A ship that is already in view has a new name; `Rename` (client to server) carries just the name. */
+export interface Rename { name: string }
+export interface Renamed { id: number; name: string }
 /**
  * `viewLag`: how many ticks behind its predicted tick the client draws other ships, rounded (any
  * u8; the server clamps it to VIEW_LAG_MAX). The server tests lock targets that far back (#88).
@@ -294,6 +301,23 @@ export function decodeHello(data: ArrayBuffer | ArrayBufferView): Hello | null {
     } catch {
         return null;
     }
+}
+
+// --- Rename ---
+
+/** The same bytes as Hello's but its own type: the ship you already have gets a new name. */
+export function encodeRename(name: string): ArrayBuffer {
+    const out = new Uint8Array(encodeHello(name));
+    out[0] = MsgType.Rename;
+    return out.buffer;
+}
+
+export function decodeRename(data: ArrayBuffer | ArrayBufferView): Rename | null {
+    const v = view(data);
+    if (v.byteLength < 2 || v.getUint8(0) !== MsgType.Rename) return null;
+    const bytes = new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+    bytes[0] = MsgType.Hello;
+    return decodeHello(bytes);
 }
 
 // --- Input ---
@@ -524,6 +548,14 @@ function decodeIdName(type: MsgType, data: ArrayBuffer | ArrayBufferView): { id:
     } catch {
         return null;
     }
+}
+
+export function encodeRenamed(id: number, name: string): ArrayBuffer {
+    return encodeIdName(MsgType.Renamed, id, name);
+}
+
+export function decodeRenamed(data: ArrayBuffer | ArrayBufferView): Renamed | null {
+    return decodeIdName(MsgType.Renamed, data);
 }
 
 export const LEAVE_BYTES = 3;

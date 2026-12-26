@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
     MAX_CLIENT_MESSAGE_BYTES, MAX_NAME_BYTES, MsgType, NO_INPUT_LEAD, createShip,
-    decodeEnter, decodeHello, decodeInput, decodeLeave, decodeSnapshot, decodeWelcome,
-    encodeEnter, encodeHello, encodeInput, encodeLeave, encodeSnapshot, encodeWelcome, messageType, stepShip,
+    decodeEnter, decodeHello, decodeInput, decodeLeave, decodeRename, decodeRenamed, decodeSnapshot, decodeWelcome,
+    encodeEnter, encodeHello, encodeInput, encodeLeave, encodeRename, encodeRenamed, encodeSnapshot, encodeWelcome, messageType, stepShip,
     decodeDied, decodeTop, encodeDied, encodeTop, killShip,
     LockKind, NO_LOCK, PROTOCOL_VERSION, Threat, WELCOME_BYTES, welcomeProtocol,
     DeathCause, EffectKind, INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_THRUST, KILL_POINTS, ShotResult,
@@ -19,6 +19,12 @@ const ship = () => {
 describe('wire codec', () => {
     it('round-trips every message', () => {
         expect(decodeHello(encodeHello('Ada 🚀'))).toEqual({ name: 'Ada 🚀' });
+        expect(decodeRename(encodeRename('Ada 🚀'))).toEqual({ name: 'Ada 🚀' });
+        expect(decodeRenamed(encodeRenamed(513, 'Ada 🚀'))).toEqual({ id: 513, name: 'Ada 🚀' });
+        // A Rename is not a Hello, and a Renamed is not an Enter: each decoder takes only its own type.
+        expect(decodeHello(encodeRename('x'))).toBeNull();
+        expect(decodeRename(encodeHello('x'))).toBeNull();
+        expect(decodeEnter(encodeRenamed(1, 'x'))).toBeNull();
         expect(decodeInput(encodeInput(4_000_000_000, 123456, 5))).toEqual({ seq: 4_000_000_000, tick: 123456, bits: 5, viewLag: 0 });
         expect(decodeInput(encodeInput(1, 2, 0, 7.4))?.viewLag).toBe(7);
         // Any u8 goes on the wire (the server clamps); out of range or NaN is clamped to a u8 here.
@@ -66,7 +72,7 @@ describe('wire codec', () => {
         // the version's own number; one that is would still fail on length).
         const v1 = new Uint8Array(19);
         v1[0] = MsgType.Welcome;
-        v1[1] = 9;
+        v1[1] = 200;
         expect(decodeWelcome(v1)).toBeNull();
         expect(welcomeProtocol(v1)).not.toBe(PROTOCOL_VERSION);
         const next = w.slice();
@@ -103,6 +109,10 @@ describe('wire codec', () => {
             new Uint8Array([MsgType.Hello, 5, 65]), // short
             new Uint8Array([MsgType.Hello, 1, 0xff]), // bad UTF-8
             new Uint8Array([MsgType.Hello, 100, ...new Array(100).fill(65)]), // too long
+            new Uint8Array([MsgType.Rename, 5, 65]), // short
+            new Uint8Array([MsgType.Rename, 1, 0xff]), // bad UTF-8
+            new Uint8Array([MsgType.Rename, 100, ...new Array(100).fill(65)]), // too long
+            new Uint8Array([MsgType.Renamed, 1, 0, 5, 65]), // short
             new Uint8Array([MsgType.Input, 1, 0, 0, 0, 1, 0, 0, 0]), // short
             new Uint8Array([MsgType.Input, 1, 0, 0, 0, 1, 0, 0, 0, 0x20]), // reserved high bits
             new Uint8Array([MsgType.Welcome, 0, 0]),
@@ -110,7 +120,7 @@ describe('wire codec', () => {
             new Uint8Array(new Uint8Array(encodeInput(1, 1, 1))).map((b, i) => (i === 0 ? 99 : b)),
         ];
         for (const b of bad) {
-            for (const decode of [decodeHello, decodeInput, decodeWelcome, decodeSnapshot]) {
+            for (const decode of [decodeHello, decodeRename, decodeRenamed, decodeInput, decodeWelcome, decodeSnapshot]) {
                 expect(decode(b)).toBeNull();
             }
         }

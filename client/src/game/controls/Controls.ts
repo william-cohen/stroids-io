@@ -18,6 +18,7 @@ class Controls {
     /** Fire (and the missile) stays held until then, after a tap (see FIRE_TAP_MS). */
     private fireUntil = 0;
     private missileUntil = 0;
+    private held = false;
 
     bits(now = performance.now()): InputBits {
         return (this.thrust ? INPUT_THRUST : 0) | (this.left ? INPUT_LEFT : 0) | (this.right ? INPUT_RIGHT : 0)
@@ -25,7 +26,23 @@ class Controls {
             | (this.missile || now < this.missileUntil ? INPUT_FIRE_MISSILE : 0);
     }
 
+    /**
+     * While the name field is open (#109) no key or button reaches the ship: whatever is held is let go,
+     * and nothing counts until `hold(false)`. A key still down then must be pressed again.
+     */
+    hold(on: boolean): void {
+        this.held = on;
+        if (on) this.releaseAll();
+    }
+
+    /** Let go of every key and button, and the tap that was still being held. */
+    releaseAll(): void {
+        this.thrust = this.left = this.right = this.fire = this.missile = false;
+        this.fireUntil = this.missileUntil = 0;
+    }
+
     protected set(key: ControlKey, down: boolean): void {
+        if (this.held && down) return;
         if (key === 'fire' && down && !this.fire) this.fireUntil = performance.now() + FIRE_TAP_MS;
         if (key === 'missile' && down && !this.missile) this.missileUntil = performance.now() + FIRE_TAP_MS;
         this[key] = down;

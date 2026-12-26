@@ -1,0 +1,63 @@
+/* The name card and its key (#109): the how-to card's look (soft green brackets over a dark backing, light type, one
+   green button) and the "?" key's. The key is the "?"'s own class with a pencil in it. */
+.howto-reopen.name-key { display: flex; align-items: center; justify-content: center; }
+.howto-reopen.name-key svg { width: 14px; height: 14px; display: block; }
+/* A thumb finds a 26 px key by its 44 px square. */
+@media (pointer: coarse) { .howto-reopen.name-key::after { content: ''; position: absolute; inset: -9px; } }
+
+.name-card {
+    position: fixed; z-index: 25; box-sizing: border-box; width: 330px; padding: 14px 16px 16px; text-align: left;
+    color: #e2e9e4; font-size: 16px; line-height: 1.3;
+    background: var(--brackets);
+    /* More solid than the how-to card's: the rename card can sit over it. */
+    background-color: rgba(0, 0, 0, 0.94);
+    text-shadow: 0 0 2px #000, 0 0 3px #000;
+}
+/* The screen before joining: centred, near the top so a phone's keyboard stays clear of it. */
+.name-card.first { left: 50%; top: max(14vh, calc(env(safe-area-inset-top) + 24px)); transform: translateX(-50%); width: min(360px, calc(100vw - 32px)); }
+/* The rename card hangs from the key (top right), which it leaves showing; it is seen only while up. */
+.name-card.rename {
+    right: max(24px, env(safe-area-inset-right)); top: calc(max(24px, env(safe-area-inset-top)) + 28px);
+    opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 150ms ease-out, visibility 0s 150ms;
+}
+.name-card.rename.up { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 150ms ease-out; }
+
+.name-card .field::selection { color: #000; background: #9ee6b4; }
+.name-card .title { margin: 0 0 12px; font-size: 14px; letter-spacing: 2px; color: #9ee6b4; padding-right: 30px; }
+.name-card.first .title { padding-right: 0; }
+/* 18 px: a field under 16 px makes iOS zoom the page when it takes focus, and the page stays zoomed. */
+.name-card .field {
+    display: block; width: 100%; box-sizing: border-box; margin: 0; padding: 8px 10px; font: inherit; font-size: 18px; line-height: 1.2;
+    color: #e2e9e4; caret-color: #9ee6b4; background: transparent; border: 1.5px solid #8f9b94; border-radius: 0; outline: none;
+    -webkit-appearance: none; appearance: none;
+}
+.name-card .field:focus { border-color: #9ee6b4; }
+.name-card .field::placeholder { color: #8f9b94; opacity: 1; }
+.name-card .row { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 13px; color: #8f9b94; }
+.name-card .go {
+    display: block; margin-top: 14px; padding: 0 18px; height: 36px; box-sizing: border-box; font: inherit; font-size: 16px; letter-spacing: 2px;
+    color: #000; background: #9ee6b4; border: 1.5px solid #9ee6b4; border-radius: 0; cursor: pointer;
+}
+.name-card .go:hover, .name-card .go:focus-visible { background: #c4f2d3; border-color: #c4f2d3; outline: none; }
+.name-card .x {
+    position: absolute; top: 8px; right: 16px; width: 26px; height: 26px; padding: 0; box-sizing: border-box;
+    font: inherit; font-size: 16px; color: #8f9b94; background: none; border: 1px solid #8f9b94; cursor: pointer;
+}
+.name-card .x:hover, .name-card .x:focus-visible { color: #e2e9e4; border-color: #e2e9e4; outline: none; }
+@media (pointer: coarse) { .name-card .go { height: 44px; } .name-card .x { width: 36px; height: 36px; top: 4px; right: 10px; } }
+
+/* A phone: the card takes the top of the screen, over the key, so the keyboard cannot cover it. */
+@media (max-width: 699px), (max-height: 500px) {
+    .name-card.rename { left: 16px; right: 16px; top: max(10px, env(safe-area-inset-top)); width: auto; }
+    .howto-reopen.name-key.up { visibility: hidden; }
+}
+/* A phone on its side: the same card, tighter, the button beside the field. */
+@media (max-height: 500px) {
+    .name-card { padding: 10px 14px 12px; }
+    .name-card .title { margin-bottom: 8px; }
+    .name-card.first { top: max(8px, env(safe-area-inset-top)); width: min(480px, calc(100vw - 32px)); }
+    .name-card.rename { left: auto; right: max(14px, env(safe-area-inset-right)); width: min(480px, calc(100vw - 28px)); }
+    .name-card .row { margin-top: 4px; }
+    .name-card .go { margin-top: 8px; height: 36px; }
+}
+@media (prefers-reduced-motion: reduce) { .name-card.rename, .name-card.rename.up { transition: none; } }

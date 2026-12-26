@@ -19,8 +19,10 @@ import {
     createShip,
     heldUpgrades,
     decodeHello,
+    decodeRename,
     decodeInput,
     encodeEnter,
+    encodeRenamed,
     encodeLeave,
     encodeSnapshot,
     encodeWelcome,
@@ -81,6 +83,12 @@ const TIMING_SAMPLES = 600;
 /** Per-socket message budget: inputs come only on change, at most 15/s, so this leaves room for jitter bursts. */
 export const MSG_RATE = 60;
 export const MSG_BURST = 120;
+/**
+ * A Rename costs this many messages of that budget (#109): it is told to everyone who has the ship in view,
+ * and to everyone if it is in the top 3. A real person renames a few times a visit; this lets 6 go at once and
+ * 3 a second after, and a socket sending more is over budget like any flood.
+ */
+export const RENAME_COST = 20;
 /**
  * This many over-budget messages within FLOOD_WINDOW_MS and the socket is closed as a flood.
  * A real client sends at most 15/s and never goes over; 60 drops in a second means sending at
@@ -186,6 +194,8 @@ export interface WorldStats extends LivesStats, CombatStats {
     droppedEarly: number;
     droppedMalformed: number;
     droppedRate: number;
+    /** Renames applied (#109): a name that did not change is not one. */
+    renames: number;
     kicked: number;
     snapshotsSent: number;
     snapshotBytes: number;
@@ -284,7 +294,7 @@ export class World {
     /** Dev-only loadouts asked for in the upgrade URL, until Hello. */
     private readonly devLoadout = new Map<WebSocket, Upgrade[]>();
     private readonly stats: Omit<WorldStats, 'players' | 'bots' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats | keyof CombatStats> = {
-        loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, kicked: 0,
+        loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, renames: 0, kicked: 0,
         snapshotsSent: 0, snapshotBytes: 0, othersSent: 0, enters: 0, leaves: 0,
     };
     private readonly helloTimeoutMs: number;
@@ -400,7 +410,8 @@ export class World {
             this.stats.droppedLate++;
             return;
         }
-        if (player && !this.spendToken(player)) {
+        const cost = typeof message !== 'string' && messageType(message) === MsgType.Rename ? RENAME_COST : 1;
+        if (player && !this.spendToken(player, cost)) {
             this.stats.droppedRate++;
             const now = this.now();
             if (now - player.strikesAt > FLOOD_WINDOW_MS) {
@@ -423,6 +434,7 @@ export class World {
         switch (messageType(message)) {
             case MsgType.Hello: return this.onHello(ws, message);
             case MsgType.Input: return this.onInput(player, message);
+            case MsgType.Rename: return this.onRename(player, message);
             default: this.stats.droppedMalformed++;
         }
     }
@@ -509,6 +521,29 @@ export class World {
         if (broken) ws.send(broken);
         const drops = this.drops.listMessage();
         if (drops) ws.send(drops);
+    }
+
+    /**
+     * A new name for a ship already in the world (#109): its score, upgrades and place are kept. Everyone who has the ship in
+     * view hears Renamed, and everyone hears Top again if it is in the top 3, so every name a client keeps follows. Ships
+     * that come into view later get the new name in their Enter.
+     */
+    private onRename(player: Person | undefined, message: ArrayBuffer): void {
+        const rename = decodeRename(message);
+        if (!player || !rename) {
+            this.stats.droppedMalformed++;
+            return;
+        }
+        const name = sanitizeName(rename.name);
+        if (name === player.name) return;
+        player.name = name;
+        this.stats.renames++;
+        const told = encodeRenamed(player.id, name);
+        for (const q of this.players.values()) if (q.visible.has(player)) this.trySend(q, told);
+        if (this.lives.top.includes(player)) {
+            const top = this.lives.topMessage();
+            for (const q of this.players.values()) this.trySend(q, top);
+        }
     }
 
     private onInput(player: Person | undefined, message: ArrayBuffer): void {
@@ -653,12 +688,12 @@ export class World {
         this.stallTicks = wall - this.tick;
     }
 
-    private spendToken(p: Person): boolean {
+    private spendToken(p: Person, cost = 1): boolean {
         const t = this.now();
         p.tokens = Math.min(MSG_BURST, p.tokens + ((t - p.tokensAt) * MSG_RATE) / 1000);
         p.tokensAt = t;
-        if (p.tokens < 1) return false;
-        p.tokens -= 1;
+        if (p.tokens < cost) return false;
+        p.tokens -= cost;
         return true;
     }
 

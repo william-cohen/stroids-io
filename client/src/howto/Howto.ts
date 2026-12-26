@@ -1,7 +1,8 @@
 import { BUBBLE_RECHARGE_TICKS, LASER_COOLDOWN_TICKS, LOCK_TICKS, TICK_RATE, type InputBits } from '@stroids/shared';
 import { FONT } from '../game/font';
-import { isPhone, safe } from '../game/hud/layout';
+import { KEY_DROP, isPhone, renameKey, safe } from '../game/hud/layout';
 import { HowtoState } from './state';
+import { safeStorage } from '../name/store';
 import './howto.css';
 
 /**
@@ -27,7 +28,7 @@ export interface HowtoContext {
 export function makeHowto(ctx: HowtoContext): Howto {
     const card = new ShipCard(ctx);
     let button: HTMLButtonElement | undefined;
-    const state = new HowtoState(storage(), (up) => {
+    const state = new HowtoState(safeStorage(), (up) => {
         card.show(up);
         button?.classList.toggle('up', up);
     });
@@ -42,17 +43,8 @@ export function makeHowto(ctx: HowtoContext): Howto {
     return { frame: (bits) => state.observe(bits) };
 }
 
-/** `localStorage` throws on access in some private modes. */
-function storage(): Storage | undefined {
-    try {
-        return window.localStorage;
-    } catch {
-        return undefined;
-    }
-}
-
 /** Keep a fixed element placed relative to the canvas's box. */
-function place(el: HTMLElement, canvas: HTMLCanvasElement, at: (r: DOMRect) => { left: number; top: number; width?: number }): void {
+export function place(el: HTMLElement, canvas: HTMLCanvasElement, at: (r: DOMRect) => { left: number; top: number; width?: number }): void {
     const apply = () => {
         const p = at(canvas.getBoundingClientRect());
         el.style.left = `${p.left}px`;
@@ -72,8 +64,9 @@ function reopenButton(ctx: HowtoContext, toggle: () => void): HTMLButtonElement 
     b.setAttribute('aria-label', 'How to play');
     b.style.fontFamily = `"${FONT}", monospace`;
     // A phone on its side has its buttons along the foot: the "?" goes up the right edge, under the top 3.
-    place(b, ctx.canvas, (r) => (isPhone(r.width) ? { left: r.right - Math.max(14, safe.right) - 26, top: r.top + 38 }
-        : ctx.mobile ? { left: r.right - Math.max(24, safe.right) - 26, top: r.top + Math.max(24, safe.top) + 76 } : { left: r.right - 50, top: r.bottom - 50 }));
+    // The rename key (#109) has the corner: the "?" sits under it.
+    place(b, ctx.canvas, (r) => (isPhone(r.width) ? { left: r.right - Math.max(14, safe.right) - 26, top: r.top + renameKey(r.width).y + KEY_DROP }
+        : ctx.mobile ? { left: r.right - Math.max(24, safe.right) - 26, top: r.top + Math.max(24, safe.top) + 76 + KEY_DROP } : { left: r.right - 50, top: r.bottom - 50 }));
     b.addEventListener('click', (e) => {
         e.stopPropagation();
         toggle();
