@@ -32,6 +32,8 @@ export interface Scene {
     interpTick: number;
     interp: Interpolator;
     field: AsteroidField;
+    /** Whether a ship was already dead when a bolt landed on it on a tick (Session.diedBefore). */
+    diedBefore: (id: number, tick: number) => boolean;
 }
 
 interface Flying {
@@ -47,6 +49,8 @@ interface Flying {
     landedMs: number;
     /** A rock past what it was aimed at took it: drawn as a miss that goes on into the rock. */
     past: boolean;
+    /** The ship it struck was dead already (an earlier bolt, a rock or a missile got it first): the bolt flies on, unseen by the HUD. */
+    dead: boolean;
 }
 
 interface Burst { x: number; y: number; ageMs: number; lifeMs: number; color: number; rock: boolean; seed: number; absorbed?: boolean }
@@ -68,10 +72,11 @@ export class BoltView {
     private readonly breaks: RockBreak[] = [];
     private readonly p: Point = { x: 0, y: 0 };
     /** What has been shown, for scripts (window.__stroids). */
-    readonly shown = { bolts: 0, hits: 0, absorbed: 0, wide: 0, rocks: 0, breaks: 0, late: 0 };
+    readonly shown = { bolts: 0, hits: 0, absorbed: 0, wide: 0, rocks: 0, breaks: 0, late: 0, dead: 0 };
     /**
      * One of our own bolts has landed, for its word in the HUD's feedback slot: a miss or a rock on
-     * the frame it is drawn landing, a ship once its bubble has said whether it took the bolt.
+     * the frame it is drawn landing, a bubble that took one once it has said so. A bolt that kills says
+     * nothing: the kill's word comes with the points the server pays for it (HudFeed.onEffect).
      */
     onLanded: (shot: Shot, absorbed: boolean, past: boolean) => void = () => {};
 
@@ -104,7 +109,7 @@ export class BoltView {
             asteroidAt(scene.field, shot.struck, shot.landTick, end);
             past = along(from, aim, end) > 1;
         }
-        this.flying.push({ shot, from: { x: from.x, y: from.y }, startTick, predicted, side: shot.fireTick % 2 ? 1 : -1, to: { x: to.x, y: to.y }, landedMs: -1, past });
+        this.flying.push({ shot, from: { x: from.x, y: from.y }, startTick, predicted, side: shot.fireTick % 2 ? 1 : -1, to: { x: to.x, y: to.y }, landedMs: -1, past, dead: false });
         this.shown.bolts++;
     }
 
@@ -172,15 +177,17 @@ export class BoltView {
         }
         if (f.landedMs < 0) {
             f.landedMs = 0;
+            f.dead = shot.result === ShotResult.Ship && scene.diedBefore(shot.struck, shot.landTick);
             if (shot.shooter === scene.you && shot.result !== ShotResult.Ship) this.onLanded(shot, false, f.past);
-            if (shot.result === ShotResult.Ship) {
+            if (f.dead) this.shown.dead++;
+            else if (shot.result === ShotResult.Ship) {
                 // Spark or absorbed? The victim's bubble says, once its state past the landing is drawn.
                 this.landed.push({ shot, from: f.from, at: { x: f.to.x, y: f.to.y }, predicted: f.predicted, color });
             } else if (shot.result === ShotResult.Rock) this.shown.rocks++;
             else this.shown.wide++;
         }
-        if (shot.result !== ShotResult.Wide) return false;
-        // Wide: on past the target, fading.
+        if (shot.result !== ShotResult.Wide && !f.dead) return false;
+        // Wide, or at a ship that is dead: on past where the target was, fading.
         f.landedMs += dtMs;
         if (f.landedMs >= WIDE_ON_MS) return false;
         const u = 1 + f.landedMs / WIDE_ON_MS / 2;
@@ -193,6 +200,7 @@ export class BoltView {
     /** A bolt that struck a ship, once the ship's state past the landing is in: a bubble that took it flashes, else a spark. */
     private judge(l: Landed, scene: Scene): void {
         const { shot } = l;
+        if (scene.diedBefore(shot.struck, shot.landTick)) return; // its death was heard of since the bolt landed
         const state = shot.struck === scene.you ? scene.own : scene.interp.get(shot.struck)?.pose;
         const to = this.shipAt(shot.struck, scene) ?? l.at;
         if (state && tookBolt({ bubble: !!state.bubble, bubbleReadyTick: state.bubbleReadyTick ?? 0 }, shot.landTick)) {
@@ -203,7 +211,6 @@ export class BoltView {
             this.shown.absorbed++;
         } else {
             this.bursts.push({ x: to.x, y: to.y, ageMs: 0, lifeMs: SPARK_MS, color: l.color, rock: false, seed: shot.fireTick });
-            if (shot.shooter === scene.you) this.onLanded(shot, false, false);
             this.shown.hits++;
         }
     }

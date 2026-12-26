@@ -194,7 +194,10 @@ class Game {
                     if (breaks) session.onRockBroken(breaks);
                 } else if (type === MsgType.Effect) {
                     const effect = decodeEffect(data);
-                    if (effect) session.onEffect(effect);
+                    if (effect) {
+                        session.onEffect(effect);
+                        feed.onEffect(effect);
+                    }
                 } else if (type === MsgType.MissileGone) {
                     const gone = decodeMissileGone(data);
                     if (gone) session.onMissileGone(gone);
@@ -277,7 +280,7 @@ class Game {
                 missileView.clear();
                 return;
             }
-            const scene: Scene = { you, own: pose, tick, interpTick: session.clock.interpTick(now), interp: session.interp, field };
+            const scene: Scene = { you, own: pose, tick, interpTick: session.clock.interpTick(now), interp: session.interp, field, diedBefore: (id, t) => session.diedBefore(id, t) };
             session.takeShots((s) => {
                 feed.onShot(s, session);
                 bolts.addShot(s, scene);

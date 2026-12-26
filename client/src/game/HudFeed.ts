@@ -1,8 +1,8 @@
 import {
     INPUT_FIRE_LASER, INPUT_FIRE_MISSILE,
-    DeathCause, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_RANGE, LockKind, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
+    DeathCause, EffectKind, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_RANGE, LockKind, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TELEGRAPH_TICKS, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
     hitChance, inArc, inLockRange, insideWalls, isSpecial, makeNearIndex, rockTaken, rocksInTheWay,
-    type AsteroidField, type Died, type NearIndex, type Point, type Shot, type Snapshot,
+    type AsteroidField, type Died, type EffectAt, type NearIndex, type Point, type Shot, type Snapshot,
 } from '@stroids/shared';
 import type { Session } from '../net/Session';
 import type { Pose } from '../predict/Predictor';
@@ -24,6 +24,8 @@ export class HudFeed {
     private readonly p: Point = { x: 0, y: 0 };
     /** The last bolt known to strike us: who fired it and the tick it lands. */
     private lastHit: { shooter: string; landTick: number } | undefined;
+    /** The ticks of kills the server is paying us for, whose word is not yet said (`onEffect`), earliest first. */
+    private readonly kills: number[] = [];
     /** What killed us, once the server's Died says (it overrides the guess from `lastHit`). */
     private died: { tick: number; death: HudDeath } | undefined;
     private nose = { x: 0, y: 0, angle: 0 };
@@ -53,6 +55,7 @@ export class HudFeed {
         s.me.death = undefined;
         this.lastHit = undefined;
         this.died = undefined;
+        this.kills.length = 0;
         this.held = undefined;
         this.judged.lockAt = this.judged.candidateAt = this.noseAt = NaN;
     }
@@ -88,14 +91,28 @@ export class HudFeed {
     private firing = false;
     private launching = false;
 
-    /** One of our own bolts landed: its word goes in the feedback slot. */
-    /** `past`: a rock behind the target took the bolt, which reads as a miss. */
+    /**
+     * One of our own bolts landed that didn't kill: its word goes in the feedback slot. `past`: a rock
+     * behind the target took the bolt, which reads as a miss. A kill's word is `onEffect`'s.
+     */
     onLanded(shot: Shot, absorbed: boolean, nowMs: number, past = false): void {
         if (absorbed) addNote(this.state, 'SHIELDED', PALETTE.blue, nowMs);
         else if (shot.result === ShotResult.Wide || past) addNote(this.state, 'MISS', PALETTE.grey, nowMs);
         else if (shot.result === ShotResult.Rock) addNote(this.state, 'BLOCKED', PALETTE.grey, nowMs);
-        // The score itself rises when the Points effect lands.
-        else addNote(this.state, `KILL +${KILL_POINTS}`, PALETTE.green, nowMs);
+    }
+
+    /**
+     * The server told us of points landing. A kill's (KILL_POINTS, 15 ticks after the kill) is the server
+     * paying us for it, once, wherever the victim is and whatever killed it: its word, KILL +250, is said
+     * when the kill is drawn (`update`, at the interp tick), not when a bolt lands, which a volley's later
+     * bolts do on a ship already dead.
+     */
+    onEffect(e: EffectAt): void {
+        if (e.kind !== EffectKind.Points || e.value !== KILL_POINTS) return;
+        const at = e.tick - TELEGRAPH_TICKS;
+        let i = this.kills.length;
+        while (i > 0 && this.kills[i - 1] > at) i--;
+        this.kills.splice(i, 0, at);
     }
 
     /** The server says a ship died; ours, and the cause and the killer's name, are kept for the death screen. */
@@ -118,6 +135,11 @@ export class HudFeed {
         s.view.y = view.center.y;
         s.view.scale = view.scale.x;
         s.pingMs = pingMs;
+        // A kill we are paid for is said as it is drawn: the interp tick has reached it.
+        while (this.kills.length && this.kills[0] <= session.clock.interpTick(nowMs)) {
+            this.kills.shift();
+            addNote(s, `KILL +${KILL_POINTS}`, PALETTE.green, nowMs);
+        }
         const snap = session.latest, field = session.field, you = session.welcome?.you;
         const state = session.predictor.state;
         const me = s.me;
