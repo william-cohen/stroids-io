@@ -15,7 +15,7 @@ import Controls from './controls/Controls';
 import Player from './Player';
 import Enemy from './Enemy';
 import AsteroidField from './AsteroidField';
-import Star from './Star';
+import Star, { fitSky } from './Star';
 import Explosion from './Explosion';
 import DebugOverlay, { type DebugStats } from './DebugOverlay';
 import { DropsView } from './combat/DropsView';
@@ -350,6 +350,7 @@ class Game {
                 turnFrame = null;
             }
 
+            Star.setView(camera.center.x, camera.center.y, camera.worldScreenWidth, camera.worldScreenHeight, camera.scale.x);
             for (const star of stars) star.update();
             graphics.clear();
             for (const star of stars) star.draw(graphics);
@@ -405,6 +406,7 @@ class Game {
             camera.resize(width, height, GAME_SIZE, GAME_SIZE);
             gui.resize(width, height, GAME_SIZE, GAME_SIZE);
             feed.resize(width, height);
+            fitSky(stars, width, height);
             mobile?.layout(width, height);
         }
 
@@ -434,12 +436,8 @@ class Game {
             howto = makeHowto({ canvas: app.canvas, mobile: IS_MOBILE });
 
             Star.setMaxBounds(GAME_SIZE, GAME_SIZE);
-            Star.setScreenBounds(1000, 1000);
             stars = [];
-            const NUM_STARS = Math.round(CANVAS_WIDTH * CANVAS_HEIGHT * 0.000045);
-            for (let i = 0; i < NUM_STARS; i++) {
-                stars.push(new Star(3, player), new Star(2, player), new Star(1, player));
-            }
+            fitSky(stars, CANVAS_WIDTH, CANVAS_HEIGHT);
 
             // Before the renderer, in the same animation frame, so input shows on the next paint.
             app.ticker.add(frame, undefined, UPDATE_PRIORITY.HIGH);
