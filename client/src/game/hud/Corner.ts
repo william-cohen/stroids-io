@@ -60,7 +60,7 @@ class Weapon {
             ln(g, bx, y, bx + 58, y, 1.5, P.faint, 1);
             ln(g, bx, y, bx + 58 * q, y, 3, P.mid, 1);
         });
-        if (armed && ready) this.armedBox.draw(`a${x}|${y}`, (g) => boxS(g, x - 5, y - 11, 21, 22, 1.5, A, 1)).alpha = 0.55 + 0.45 * pulse(nowMs / 1000, 1.5);
+        if (armed && ready) this.armedBox.draw(`a${x}|${y}`, (g) => boxS(g, x - 5, y - 10, 21, 20, 1.5, A, 1)).alpha = 0.55 + 0.45 * pulse(nowMs / 1000, 1.5);
         else this.armedBox.hide();
     }
 
@@ -117,7 +117,7 @@ class Signs {
         this.g = new Shape(parent);
     }
 
-    /** Draw from (x, y), the middle of the score's line; returns the width used. */
+    /** Draw from (x, y), the middle of the score's line, after the score; returns the width used. */
     draw(s: HudState, x: number, y: number): number {
         const up = s.bubble && s.bubbleLeft <= 0;
         if (up && !this.wasUp) this.backAtMs = s.nowMs;
@@ -139,7 +139,7 @@ class Signs {
             }
             if (th) for (let i = 0; i < 3; i++) {
                 const lit = 2 - i < th; // the bottom chevron is level 1
-                drawChevron(g, i, cx, y + 1, SIGN_S, lit ? P.mine : P.dim, lit ? 1 : 0.3);
+                drawChevron(g, i, cx, y + 1, SIGN_S, lit ? P.mine : P.dim, lit ? 1 : 0.45);
             }
         });
         return (sh ? SIGN_W : 0) + (th ? SIGN_W : 0);
@@ -207,9 +207,9 @@ export class Corner {
             this.missile.drawRow(s.missile, missileArmed, x, bottom, s.nowMs);
         }
         this.score.set(fmt(me.score), { size: 22, fill: P.light }, x, y, me.alive ? 0.92 : 0.5);
-        // The signs: on a desktop in the READY column, so they read with the weapon lines; on a phone after the score, clear of the buttons.
+        // The signs: after the score, in the corner's block; not over READY, which would read as the shield's (#100's cold critic).
         this.last = s;
-        const after = x + this.score.width + 12, sx = touch ? after : Math.max(x + 140, after);
+        const sx = x + this.score.width + 14;
         const used = this.signs.draw(s, sx, y);
         this.lag.set(s.pingMs >= 120 ? `LAG ${Math.round(s.pingMs)} ms` : '', { size: 12, fill: P.white, ls: 1 }, used ? sx + used + 8 : x + this.score.width + 16, y);
     }

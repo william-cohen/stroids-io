@@ -144,6 +144,7 @@ const PRESETS: Record<string, Scene> = {
     /** Locked with the laser ready: `Q  52%` over the target, Q boxed in the corner. */
     armed: {
         ships: [{ ...vega, bubble: true }, lyra], rocks: ROCKS,
+        fx: (g, nowMs, k) => (drawHex(g, 0, 0, UP, nowMs), drawHex(g, vega.x * k, vega.y * k, UP, nowMs), []),
         state: (s) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.thrusters = 2; s.missile.owned = true; s.missile.left = 6; lock(s, vega, 1.5, 52); s.bubble = true; },
     },
     /** Locked on you by Orion while Atlas is still locking, and you are locking Atlas. */
