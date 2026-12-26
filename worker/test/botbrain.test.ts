@@ -3,12 +3,12 @@ import {
     ANGLE_UNITS, ASTEROID_SEED, INPUT_FIRE_LASER, SHIP_RADIUS, angleDelta, asteroidAt, createShip, makeField, makeNearIndex, stepShip, wrapAngle,
     type InputBits, type Point,
 } from '@stroids/shared';
-import { BOT_FIRE_PAUSE, Bots, type BotHost, type BotShip } from '../src/bots';
+import { ACE, BOT_FIRE_PAUSE, BOT_TARGET, Bots, type BotHost, type BotShip } from '../src/bots';
 
 interface H extends BotShip { name: string; drive: (t: number) => InputBits }
 
 /** A host with no World: ships fly under `stepShip` only, so a brain can be watched on its own. */
-function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; canFire?: (b: H, t: number) => boolean; people?: BotShip[] } = {}) {
+function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; lockedShip?: (b: H) => BotShip | undefined; canFire?: (b: H, t: number) => boolean; people?: BotShip[] } = {}) {
     const index = makeNearIndex(makeField(ASTEROID_SEED, opts.rocks ?? 0));
     const ships: H[] = [];
     const people = opts.people ?? [{ id: 1, ship: createShip(5000, 5000) }];
@@ -27,6 +27,7 @@ function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; 
         respawn: () => {},
         has: () => true,
         lockedBy: opts.lockedBy,
+        lockedShip: opts.lockedShip,
         canFire: opts.canFire,
     };
     return {
@@ -53,6 +54,7 @@ describe('a bot brain on its own', () => {
         const from = new Map<H, number>();
         w.run(1, 900, (t) => {
             for (const b of w.ships) {
+                if (bots.isAce(b)) continue; // an ace's wait is its own (below)
                 if (!w.h.canFire!(b, t)) {
                     expect(b.drive(t) & INPUT_FIRE_LASER).toBe(0);
                     continue;
@@ -69,7 +71,7 @@ describe('a bot brain on its own', () => {
                 }
             }
         });
-        expect(waits.length).toBeGreaterThan(32 * 5);
+        expect(waits.length).toBeGreaterThan(29 * 5);
         waits.sort((a, b) => a - b);
         // About 0.7 s at the quickest, and a spread: they don't all fire on the same beat.
         expect(waits[0]).toBeGreaterThanOrEqual(BOT_FIRE_PAUSE + 6);
@@ -109,13 +111,66 @@ describe('a bot brain on its own', () => {
         const w = host();
         const bots = new Bots<H>(w.h, 99, 64);
         bots.sync(1);
-        const tempers = w.ships.map((b) => bots.temperOf(b)!);
+        const tempers = w.ships.filter((b) => !bots.isAce(b)).map((b) => bots.temperOf(b)!);
         expect(Math.min(...tempers.map((t) => t.react))).toBeGreaterThanOrEqual(6);
         expect(Math.max(...tempers.map((t) => t.react))).toBeLessThanOrEqual(15);
         expect(new Set(tempers.map((t) => t.react)).size).toBeGreaterThan(5);
         const hunters = tempers.filter((t) => t.hunter).length;
         expect(hunters).toBeGreaterThan(2);
         expect(hunters).toBeLessThan(64 * 0.4);
+    });
+
+    it('an ace presses a thumb\'s reaction after the lock closes, with no pause, and a person\'s bot never does', () => {
+        const w = host({ canFire: (_b, t) => t >= 100 });
+        const bots = new Bots<H>(w.h, 5, BOT_TARGET);
+        bots.sync(1);
+        const aces = w.ships.filter((b) => bots.isAce(b));
+        expect(aces.length).toBe(3);
+        const pressed = new Map<H, number>();
+        w.run(1, 160, (t) => {
+            for (const b of aces) if (t >= 100 && !pressed.has(b) && (b.drive(t) & INPUT_FIRE_LASER)) pressed.set(b, t);
+        });
+        for (const b of aces) {
+            expect(pressed.get(b)).toBeGreaterThanOrEqual(100 + ACE.fireWait);
+            expect(pressed.get(b)).toBeLessThanOrEqual(100 + ACE.fireWait + 1);
+        }
+        expect(ACE.fireWait).toBeLessThan(BOT_FIRE_PAUSE);
+    });
+
+    it('an ace holds fire while a rock is in the line of fire, for a little, and fires at once down a clear one', () => {
+        const field = makeField(ASTEROID_SEED, 500);
+        const target: BotShip = { id: 7, ship: createShip(0, 0) };
+        let blocked = true;
+        const w = host({ rocks: 500, people: [target], canFire: () => true, lockedShip: () => target });
+        const bots = new Bots<H>(w.h, 5, BOT_TARGET);
+        bots.sync(1);
+        const ace = w.ships.find((b) => bots.isAce(b))!;
+        const at = { x: 0, y: 0 };
+        /** Put the ace and its target either side of rock 3 (so the rock is on the line), or both far from any rock. */
+        const place = (t: number) => {
+            asteroidAt(field, 3, t, at);
+            Object.assign(ace.ship, blocked ? { x: at.x - 300, y: at.y } : { x: 20, y: 20 });
+            Object.assign(target.ship, blocked ? { x: at.x + 300, y: at.y } : { x: 20, y: 320 });
+        };
+        const pressedAt: number[] = [];
+        for (let t = 100; t < 100 + 3 * ACE.clearWait && !pressedAt.length; t++) {
+            place(t);
+            if (ace.drive(t) & INPUT_FIRE_LASER) pressedAt.push(t);
+        }
+        expect(pressedAt[0]).toBe(100 + ACE.clearWait); // held the whole wait, then fired anyway
+        // A clear line: no waiting for it (a field with no rock near the pair, as the placement keeps it).
+        blocked = false;
+        const w2 = host({ rocks: 0, people: [target], canFire: () => true, lockedShip: () => target });
+        const bots2 = new Bots<H>(w2.h, 5, BOT_TARGET);
+        bots2.sync(1);
+        const ace2 = w2.ships.find((b) => bots2.isAce(b))!;
+        let t2 = 0;
+        for (let t = 100; t < 100 + ACE.clearWait && !t2; t++) {
+            Object.assign(ace2.ship, { x: 20, y: 20 });
+            Object.assign(target.ship, { x: 20, y: 320 });
+            if (ace2.drive(t) & INPUT_FIRE_LASER) t2 = t;
+        }
+        expect(t2).toBeLessThanOrEqual(100 + ACE.fireWait + 1);
     });
 
     it('gets out of the arc of a ship that has it locked, and stays out (it was in front, 400 away)', () => {

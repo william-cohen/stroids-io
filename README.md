@@ -190,6 +190,13 @@ workerd (a golden-hash test checks this).
   measures a change (`BAL_WORLDS=48 BAL_SECONDS=300 npx vitest run test/balance.test.ts` in `worker/`), and
   `worker/test/company.test.ts` what one person alone meets: how soon a bot is on screen, how many, and the load
   (`COMPANY_WORLDS=48 COMPANY_BOTS=16,18 COMPANY_TIME=1 npx vitest run test/company.test.ts`).
+- **Aces** (#107) are three of the 18 bots (always three, while the world has its full set), under an `[ace]` tag where
+  the others say `[bot]`. They play by everyone's rules, through the same input bits, cone, 2 s lock, cooldowns and hit
+  roll; what they have is a good player's flying: a thought every 3 ticks (a bot's is 6 to 15), steady aim, no lapses over
+  rocks, a press 2 ticks after the lock closes (no `BOT_FIRE_PAUSE`), holding fire up to 2 s for a line with no rock in it
+  (each rock in the way takes the hit chance down by a third), looking for a fight within a screen's radius, and building up
+  by breaking violet rocks and taking drops. They wait 15 s between fights, and no two are after the same ship at once. Their numbers are the `ACE`
+  object in `bots.ts`; `worker/test/balance.test.ts` reports their kills per minute alive beside an ordinary bot's.
 - **Locks** are the server's (`worker/src/Combat.ts`): hold a ship or a special rock in your 60° arc within 600
   for 2 s. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
   and the server tests ship targets where your screen drew them, from a 16-tick history of positions, up to

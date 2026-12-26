@@ -604,6 +604,7 @@ export class World {
             respawn: (bot, t, at) => this.lives.respawn(bot, t, at),
             has: (ship) => this.everyone.has(ship as Player),
             lockedBy: (bot) => this.combat.lockerOf(bot),
+            lockedShip: (bot) => this.combat.lockTarget(bot),
             canFire: (bot, t, rocks) => {
                 if (!this.combat.locked(bot, t) || t < this.combat.laserReady(bot)) return false;
                 const kind = this.combat.lockOf(bot).kind;

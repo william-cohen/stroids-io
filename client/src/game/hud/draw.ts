@@ -125,9 +125,9 @@ export class Label {
     }
 }
 
-/** A name split so a `[bot] ` prefix is drawn dimmer than the name, which reads first. */
+/** A name split so a `[bot] ` or `[ace] ` prefix is drawn dimmer than the name, which reads first. */
 export function splitBot(name: string): [string, string] {
-    return name.startsWith('[bot] ') ? ['[bot] ', name.slice(6)] : ['', name];
+    return name.startsWith('[bot] ') || name.startsWith('[ace] ') ? [name.slice(0, 6), name.slice(6)] : ['', name];
 }
 
 /**
@@ -203,7 +203,7 @@ export function measureText(s: string, size: number, ls: number): number {
     return ctx.measureText(s).width + ls * s.length;
 }
 
-/** A name in one colour with its `[bot] ` prefix at 70%. */
+/** A name in one colour with its `[bot] ` or `[ace] ` prefix at 70%. */
 export function namePieces(name: string, fill: number): Array<[string, number, number?]> {
     const [bot, rest] = splitBot(name);
     return bot ? [[bot, fill, 0.7], [rest, fill]] : [[rest, fill]];
