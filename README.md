@@ -19,8 +19,10 @@ after it. You score 10 points a second alive, 250 for a kill and 100 for a Point
 - Keep a ship (or a violet rock) in the green cone ahead of you, within 600, for 2 s, and it locks:
   LOCKING, then LOCKED, with the chance to hit (HIT 80%) under it. Then Q fires. Q without a lock says NO LOCK.
 - Each rock near the bolt's path (a rock past the target counts too) may take it instead: the chance falls to
-  0.65 times as much for each. A bolt lands 0.5 s after it is fired, and says how it went: KILL +250, MISS,
-  BLOCKED (a rock took it), SHIELDED (their bubble took it). The laser is ready again 7 s after it fires.
+  0.65 times as much for each. A bolt lands 0.5 s after it is fired, and says how it went: MISS,
+  BLOCKED (a rock took it), SHIELDED (their bubble took it). KILL +250 is said once per kill the server pays for, as
+  the ship blows up, whichever weapon did it: the later bolts of a volley fly on through a ship already dead and say
+  nothing. The laser is ready again 7 s after it fires.
 - Someone locking on to you shows as LOCKING YOU, then LOCKED BY and their name, with a pointer if they are off
   screen. Turn out of their cone and fly, or put a rock between you, before they fire.
 
