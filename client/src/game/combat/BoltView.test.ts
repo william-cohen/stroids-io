@@ -16,7 +16,7 @@ function fly(offset: (rock: Point) => { from: Point; target: Point }) {
     const ships = new Map([[1, from], [2, target]]);
     const interp = { get: (id: number) => (ships.has(id) ? { drawn: true, pose: ships.get(id)! } : undefined) } as unknown as Interpolator;
     // We are a bystander (id 9): the bolt is on the interp timeline, the rock on ours; both run together here.
-    const scene: Scene = { you: 9, own: { x: 0, y: 0, alive: true }, tick: T, interpTick: T, interp, field };
+    const scene: Scene = { you: 9, own: { x: 0, y: 0, alive: true }, tick: T, interpTick: T, interp, field, diedBefore: () => false };
     const view = new BoltView(new Container());
     const heads: Point[] = [];
     const g = (view as unknown as { g: { circle: (x: number, y: number, r: number) => unknown } }).g;

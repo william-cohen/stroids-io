@@ -1,5 +1,5 @@
 import {
-    EffectKind, LOCK_TICKS, MISSILE_COOLDOWN_TICKS, MISSILE_SPEED, MissileEnd, NO_INPUT_LEAD, SNAPSHOT_EVERY, ShotResult, TICK_MS, TICK_RATE, TOP_ROWS, Threat,
+    EffectKind, LOCK_TICKS, MISSILE_COOLDOWN_TICKS, MISSILE_SPEED, MissileEnd, NO_INPUT_LEAD, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TICK_MS, TICK_RATE, TOP_ROWS, Threat,
     angleDelta, asteroidAt, breakRock, cosA, makeField, makeNearIndex, moveMissile, sinA, steerMissile, sweepRocks,
     type AsteroidField, type NearIndex, type RockContact, type Died, type Drop, type DropTaken, type EffectAt, type Enter, type InputBits, type Leave, type MissileGone, type MissileState,
     type RockBreak, type ShipState, type Shot, type Snapshot, type Top, type Welcome,
@@ -125,6 +125,8 @@ export class Session {
     readonly serverDeaths: number[] = [];
     /** Other ships' deaths not yet reached by the interp tick, oldest first. */
     private readonly pendingDeaths: Died[] = [];
+    /** The tick each ship last died on, as Died said (`diedBefore`); the oldest go once there are many. */
+    private readonly deathTicks = new Map<number, number>();
     /**
      * The ships locking us, by id: the tick each lock began. That is the tick of the first
      * snapshot to say so, exactly: the server starts a lock on a snapshot tick and that tick's
@@ -305,12 +307,26 @@ export class Session {
     /** A ship died. Ours is predicted already; another's waits until it is drawn at that tick. */
     onDied(d: Died): void {
         if (!this.welcome) return;
+        this.deathTicks.delete(d.id);
+        this.deathTicks.set(d.id, d.tick);
+        if (this.deathTicks.size > 64) this.deathTicks.delete(this.deathTicks.keys().next().value!);
         if (d.id === this.welcome.you) {
             this.serverDeaths.push(d.tick);
             if (this.serverDeaths.length > 256) this.serverDeaths.shift();
         } else {
             this.pendingDeaths.push(d);
         }
+    }
+
+    /**
+     * Whether ship `id` was already dead when a bolt landed on it on `tick`: it died on an earlier tick and
+     * hasn't respawned. A death on `tick` itself is not before it (that is this bolt's own kill, or one landing with it).
+     * Ours is predicted, which knows before Died can arrive; another ship's is Died's word.
+     */
+    diedBefore(id: number, tick: number): boolean {
+        const s = this.predictor.state;
+        const died = id === this.welcome?.you ? (s.alive ? undefined : s.respawnTick - RESPAWN_TICKS) : this.deathTicks.get(id);
+        return died !== undefined && died < tick && tick < died + RESPAWN_TICKS;
     }
 
     /**
