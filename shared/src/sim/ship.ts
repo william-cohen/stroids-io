@@ -47,6 +47,12 @@ export interface ShipState {
     /** Owns the shield bubble (#78): it is up at ticks from `bubbleReadyTick` on. */
     bubble: boolean;
     bubbleReadyTick: number;
+    /**
+     * The small rock the bubble last stopped (#112), which can't touch this ship while the bubble is down
+     * (it breaks TELEGRAPH_TICKS after the touch, for everyone); -1 when none. Back to -1 on the tick the
+     * bubble is up again, and with the loadout.
+     */
+    rammed: number;
 }
 
 /** Most laser bolts and thruster levels a ship can have. */
@@ -87,7 +93,7 @@ export function createShip(x: number, y: number, angle = 0): ShipState {
     return {
         x: f(x), y: f(y), vx: 0, vy: 0, angle: wrapAngle(angle), thrusting: false,
         alive: true, respawnTick: 0, score: 0, grace: false, shielded: false, shieldLinger: 0,
-        lasers: 1, thrusters: 0, missile: false, bubble: false, bubbleReadyTick: 0,
+        lasers: 1, thrusters: 0, missile: false, bubble: false, bubbleReadyTick: 0, rammed: -1,
     };
 }
 
@@ -98,6 +104,7 @@ export function resetLoadout(s: ShipState): void {
     s.missile = false;
     s.bubble = false;
     s.bubbleReadyTick = 0;
+    s.rammed = -1;
 }
 
 export function copyShip(from: ShipState, to: ShipState): ShipState {
@@ -118,6 +125,7 @@ export function copyShip(from: ShipState, to: ShipState): ShipState {
     to.missile = from.missile;
     to.bubble = from.bubble;
     to.bubbleReadyTick = from.bubbleReadyTick;
+    to.rammed = from.rammed;
     return to;
 }
 
@@ -132,7 +140,7 @@ export function sameShip(a: ShipState, b: ShipState): boolean {
 /** Whether two states have the same loadout. */
 export function sameLoadout(a: ShipState, b: ShipState): boolean {
     return a.lasers === b.lasers && a.thrusters === b.thrusters && a.missile === b.missile
-        && a.bubble === b.bubble && a.bubbleReadyTick === b.bubbleReadyTick;
+        && a.bubble === b.bubble && a.bubbleReadyTick === b.bubbleReadyTick && a.rammed === b.rammed;
 }
 
 /**

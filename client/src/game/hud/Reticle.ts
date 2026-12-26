@@ -7,18 +7,25 @@ import { PALETTE } from './palette';
 const A = PALETTE.mine;
 const SNAP_S = 0.3;
 const LOST_S = 0.3;
+/** The missile's gauge: from lower left (150°, y down), clockwise over the top, to lower right (30°): 240°. */
+const GAUGE_FROM = (5 * Math.PI) / 6;
+const GAUGE_SPAN = (4 * Math.PI) / 3;
 
 /**
- * Your lock on its target (#98, Quiet): a thin dashed ring that closes in and fills dash by dash over
- * the 2 s, then snaps solid with four short ticks (a ring going out). No words until it is locked:
- * then the hit chance over it, dim, and `Q  52%` in green, pulsing, once a press would fire. Its
- * name is the ship's own tag. Off screen: an arrow at the edge with HIT and the chance. Lost: a
- * grey dashed ring going out and fading.
+ * Your lock on its target (#98, Quiet), which is the weapons' charge (#111): a thin dashed ring that
+ * closes in and fills dash by dash over the 2 s, then snaps solid with four short ticks (a ring
+ * going out): the laser can fire. With a launcher, on a ship, a finer arc outside it then fills
+ * over the third second, and snaps solid too: the missile can. A shot uses the lock up, and the
+ * ring starts again. No words until it is locked: then the hit chance over it, dim, and `Q  52%`
+ * in green, pulsing, once a press would fire (`Q  52%  E` once the missile would too). Its name is
+ * the ship's own tag. Off screen: an arrow at the edge with HIT and the chance. Lost: a grey dashed
+ * ring going out and fading.
  */
 export class Reticle {
     private readonly dash: Shape;
     private readonly solid: Shape;
     private readonly snap: Shape;
+    private readonly missileArc: Shape;
     private readonly lost: Shape;
     private readonly edgeArrow: Shape;
     private readonly edgeArc: Shape;
@@ -35,6 +42,7 @@ export class Reticle {
         this.dash = new Shape(parent);
         this.solid = new Shape(parent);
         this.snap = new Shape(parent);
+        this.missileArc = new Shape(parent);
         this.edgeArrow = new Shape(parent);
         this.edgeArc = new Shape(parent);
         this.status = new Label(parent, 0.5, 0.5);
@@ -43,11 +51,11 @@ export class Reticle {
 
     /**
      * `at` is the target's screen position (undefined: no lock), `armed` the laser ready and the
-     * target in the cone (only then does a shot go), `shared` the target also locking you (its red ring sits outside ours),
+     * target in the cone (only then does a shot go), `missileArmed` the missile so too, `shared` the target also locking you (its red ring sits outside ours),
      * `ptr` that attacker's pointer at the edge, if it has one (ours then goes round it: one pointer, not two side by side),
      * `slot` the warning's.
      */
-    draw(lock: HudLock | undefined, at: { x: number; y: number } | undefined, armed: boolean, shared: boolean, nowMs: number, w: number, h: number,
+    draw(lock: HudLock | undefined, at: { x: number; y: number } | undefined, armed: boolean, missileArmed: boolean, shared: boolean, nowMs: number, w: number, h: number,
         ptr?: { x: number; y: number; a: number; sz: number }, slot = 0): void {
         const t = nowMs / 1000;
         if (!lock || !at) {
@@ -92,11 +100,13 @@ export class Reticle {
                 }
             }).position.set(x, y);
             const age = (nowMs - this.lockedAtMs) / 1000;
+            this.drawMissileArc(lock.missile, r, x, y);
             if (age < SNAP_S) this.snap.draw(Math.round(age * 120), (g) => ring(g, 0, 0, r + 20 * easeOut(age / SNAP_S), 1.5, A, 1 - age / SNAP_S)).position.set(x, y);
             else this.snap.hide();
         } else {
             this.solid.hide();
             this.snap.hide();
+            this.missileArc.hide();
             const n = Math.ceil(p * 12), al = 0.35 + 0.5 * p;
             const g = this.dash.draw(`${n}|${r.toFixed(1)}|${al.toFixed(2)}`, (gg) => dashRing(gg, 0, 0, r, 12, 0.3, 0, 1.5, A, al, n));
             g.position.set(x, y);
@@ -104,10 +114,25 @@ export class Reticle {
         }
         if (!lock.locked) return this.status.hide();
         // Over the ring (its name tag is under it); under it at the top edge. Clear of the red ring of a target locking you too.
-        const above = (shared ? 50 : r) + 14, ty = y - above < 20 ? y + above + 24 : y - above;
+        const above = (shared ? 50 : r + (lock.missile === undefined ? 0 : 12)) + 14, ty = y - above < 20 ? y + above + 24 : y - above;
         // On a phone the FIRE button says which key: just the chance.
-        const txt = fire && !isPhone(w) ? `Q  ${lock.hit}%` : `${lock.hit}%`;
+        const txt = fire && !isPhone(w) ? `Q  ${lock.hit}%` + (missileArmed ? '  E' : '') : `${lock.hit}%`;
         this.status.set(txt, { size: 14, fill: fire ? A : PALETTE.dim, ls: 1 }, clamp(x, 40, w - 40), ty, fire ? 0.6 + 0.4 * pulse(t, 1.5) : 0.85);
+    }
+
+    /**
+     * The missile's charge round a complete lock: a gauge open at the bottom (clear of the name tag
+     * under the ring), a faint track with an arc filling clockwise over the top through the third
+     * second, solid once full. `m` undefined (no launcher, or a rock): none.
+     */
+    private drawMissileArc(m: number | undefined, r: number, x: number, y: number): void {
+        if (m === undefined) return this.missileArc.hide();
+        const q = Math.round(m * 48) / 48, R = r + 14, a0 = GAUGE_FROM, a1 = GAUGE_FROM + GAUGE_SPAN;
+        this.missileArc.draw(`${q}|${R.toFixed(1)}`, (g) => {
+            if (q >= 1) return arc(g, 0, 0, R, a0, a1, 1.5, A, 0.95);
+            arc(g, 0, 0, R, a0, a1, 1, A, 0.18);
+            arc(g, 0, 0, R, a0, a0 + GAUGE_SPAN * q, 1.5, A, 0.85);
+        }).position.set(x, y);
     }
 
     /** The arrow at the screen's edge for a target off screen, with its fill and the hit chance. */
@@ -163,6 +188,7 @@ export class Reticle {
         this.dash.hide();
         this.solid.hide();
         this.snap.hide();
+        this.missileArc.hide();
         this.status.hide();
     }
 

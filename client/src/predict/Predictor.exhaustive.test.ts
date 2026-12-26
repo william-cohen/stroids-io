@@ -11,18 +11,21 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-    ASTEROID_SEED, BUBBLE_RECHARGE_TICKS, EffectKind, NO_EFFECTS, NO_INPUT_LEAD, NO_LOCK, SHIP_RADIUS, asteroidAt, asteroidsNear, breakRock, copyShip,
+    ASTEROID_SEED, BUBBLE_RECHARGE_TICKS, EffectKind, LifeEvent, NO_EFFECTS, TELEGRAPH_TICKS, isSmallRock, NO_INPUT_LEAD, NO_LOCK, SHIP_RADIUS, asteroidAt, asteroidsNear, breakRock, copyShip,
     Upgrade, applyUpgrade, createShip, makeField, makeNearIndex, sameShip, shipHitsAsteroid, stepPlayer,
     type AsteroidField, type Effect, type Point, type ShipState, type Snapshot,
 } from '@stroids/shared';
 import { Predictor } from './Predictor';
 
 const snap = (tick: number, you: ShipState): Snapshot => ({
-    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: copyShip(you, createShip(0, 0)), others: [], missileReady: 0, missiles: [],
+    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, top: [], yourRank: 0, lock: NO_LOCK, you: copyShip(you, createShip(0, 0)), others: [], missiles: [],
 });
 
-/** A still ship (spawned at 100, unshielded) with a rock arriving on it some ticks later, and that rock. */
-function parked(field: AsteroidField) {
+/**
+ * A still ship (spawned at 100, unshielded) with a rock arriving on it some ticks later, and that rock. With
+ * `size`, the first rock to arrive is alone and that size (small: one a bubble stops, #112).
+ */
+function parked(field: AsteroidField, size?: 'small' | 'big') {
     const index = makeNearIndex(field);
     const p: Point = { x: 0, y: 0 };
     for (let i = 0; i < field.count; i++) {
@@ -37,14 +40,26 @@ function parked(field: AsteroidField) {
         for (let t = 125; t < 160 && deathAt < 0; t++) if (shipHitsAsteroid(s, index, t)) deathAt = t;
         if (deathAt < 0) continue;
         let rock = -1;
-        asteroidsNear(index, deathAt, s.x, s.y, SHIP_RADIUS, (j) => { rock = j; });
+        let touching = 0;
+        asteroidsNear(index, deathAt, s.x, s.y, SHIP_RADIUS, (j) => { rock = j; touching++; });
+        if (size && (touching !== 1 || isSmallRock(field, rock) !== (size === 'small'))) continue;
         return { ship: s, deathAt, rock };
     }
     throw new Error('none');
 }
 
 interface News { tick: number; effect?: Effect; rock?: number }
-interface Script { name: string; rocks: boolean; /** The ship owns a bubble from the start. */ bubble?: boolean; news: (deathAt: number, rock: number) => News[] }
+interface Script {
+    name: string;
+    rocks: boolean;
+    /** The ship owns a bubble from the start. */
+    bubble?: boolean;
+    /** The rock that arrives on the parked ship is alone and this size. */
+    size?: 'small' | 'big';
+    /** The tick the bubble is back on, from when the rock arrives (it was popped before the run). */
+    ready?: (deathAt: number) => number;
+    news: (deathAt: number, rock: number) => News[];
+}
 
 const bolt = (v: number): Effect => ({ kind: EffectKind.Bolt, value: v });
 const points = (v: number): Effect => ({ kind: EffectKind.Points, value: v });
@@ -92,6 +107,19 @@ const SCRIPTS: Script[] = [
     { name: 'bolt after the rock death', rocks: true, news: (d) => [{ tick: d + 3, effect: bolt(9) }] },
     { name: 'rock broken under the ship, then a bolt', rocks: true, news: (d, r) => [{ tick: d - 2, rock: r }, { tick: d + 5, effect: bolt(9) }] },
     { name: 'rock broken on the death tick', rocks: true, news: (d, r) => [{ tick: d, rock: r }] },
+    // A bubble stops a small rock (#112): the server breaks it TELEGRAPH_TICKS later, told like any break.
+    { name: 'ram: the bubble stops a small rock', rocks: true, bubble: true, size: 'small', news: () => [] },
+    { name: 'ram: no bubble, the small rock kills', rocks: true, size: 'small', news: () => [] },
+    { name: 'ram: the bubble does not stop a big rock', rocks: true, bubble: true, size: 'big', news: () => [] },
+    { name: 'ram: a shield picked up within 15 ticks of it (points)', rocks: true, bubble: true, size: 'small', news: (d) => [{ tick: d + 5, effect: upgrade(Upgrade.Bubble) }] },
+    { name: 'ram: a bolt on the tick of it kills', rocks: true, bubble: true, size: 'small', news: (d) => [{ tick: d, effect: bolt(9) }] },
+    { name: 'ram: a bolt a tick after it kills', rocks: true, bubble: true, size: 'small', news: (d) => [{ tick: d + 1, effect: bolt(9) }] },
+    { name: 'ram: a bolt took the bubble first, the rock kills', rocks: true, bubble: true, size: 'small', news: (d) => [{ tick: d - 3, effect: bolt(9) }] },
+    { name: 'ram: the bubble back on the tick of the touch stops it', rocks: true, bubble: true, size: 'small', ready: (d) => d, news: () => [] },
+    { name: 'ram: the bubble back a tick after the touch is too late', rocks: true, bubble: true, size: 'small', ready: (d) => d + 1, news: () => [] },
+    { name: 'ram: a rock already due to break by a bolt', rocks: true, bubble: true, size: 'small', news: (d, r) => [{ tick: d + 6, rock: r }] },
+    { name: 'ram: killed 3 ticks after, then the respawn', rocks: true, bubble: true, size: 'small', news: (d) => [{ tick: d + 3, effect: pierce(9) }] },
+    { name: 'ram: the bubble picked up on the tick of the touch is too late', rocks: true, size: 'small', news: (d) => [{ tick: d, effect: upgrade(Upgrade.Bubble) }] },
 ];
 
 const N = 260;
@@ -99,14 +127,16 @@ const N = 260;
 function runOne(script: Script, D: number, A: number, deliverFirst: boolean, held: boolean, listen = true) {
     const sField = script.rocks ? makeField(ASTEROID_SEED) : makeField(1, 0);
     const cField = script.rocks ? makeField(ASTEROID_SEED) : makeField(1, 0);
-    const start = script.rocks ? parked(sField) : { ship: Object.assign(createShip(5000, 5000), { respawnTick: 100 }), deathAt: 0, rock: -1 };
+    const start = script.rocks ? parked(sField, script.size) : { ship: Object.assign(createShip(5000, 5000), { respawnTick: 100 }), deathAt: 0, rock: -1 };
     if (script.bubble) applyUpgrade(start.ship, Upgrade.Bubble);
+    if (script.ready) start.ship.bubbleReadyTick = script.ready(start.deathAt);
     const news = script.news(start.deathAt, start.rock);
     const sIndex = makeNearIndex(sField);
     // The server: effects by tick, rock breaks into its own field when decided (landing - 15).
     const effects = new Map<number, Effect[]>();
     for (const n of news) if (n.effect) (effects.get(n.tick) ?? effects.set(n.tick, []).get(n.tick)!).push(n.effect);
     const srv = new Map<number, ShipState>();
+    const stops: number[] = [];
     const s = copyShip(start.ship, createShip(0, 0));
     srv.set(100, copyShip(s, createShip(0, 0)));
     // Messages: [arriveAtServerTick, deliver]
@@ -123,7 +153,14 @@ function runOne(script: Script, D: number, A: number, deliverFirst: boolean, hel
                 inbox.push({ at: w + D, run: () => { if (listen) { breakRock(cField, n.rock!, n.tick); pr.heard(n.tick); } } });
             } else inbox.push({ at: w + D, run: () => { if (listen) pr.addEffect(n.tick, n.effect!); } });
         }
-        stepPlayer(s, 0, w, sIndex, 1, effects.get(w) ?? NO_EFFECTS);
+        const e = stepPlayer(s, 0, w, sIndex, 1, effects.get(w) ?? NO_EFFECTS);
+        if (e === LifeEvent.Stopped) {
+            // World → Combat.rammed: the rock breaks TELEGRAPH_TICKS on, unless it is due to break already.
+            const rock = s.rammed;
+            const at = w + TELEGRAPH_TICKS;
+            stops.push(w);
+            if (breakRock(sField, rock, at)) inbox.push({ at: w + D, run: () => { if (listen) { breakRock(cField, rock, at); pr.heard(at); } } });
+        }
         srv.set(w, copyShip(s, createShip(0, 0)));
         if (w % 2 === 0) { const sn = snap(w, s); inbox.push({ at: w + D, run: () => pr.onSnapshot(sn) }); }
         const deliver = () => { while (inbox.length && inbox[0].at <= w) inbox.shift()!.run(); };
@@ -138,7 +175,7 @@ function runOne(script: Script, D: number, A: number, deliverFirst: boolean, hel
         const f = frame(t);
         if (f && !sameShip(f.state, srv.get(t)!)) wrong.push(t);
     }
-    return { wrong, lifeMispredictions: pr.lifeMispredictions, corrections: pr.corrections, late: D + A >= 15 };
+    return { wrong, lifeMispredictions: pr.lifeMispredictions, corrections: pr.corrections, late: D + A >= 15, stops, deaths: [...srv.values()].filter((x, i, all) => i > 0 && all[i - 1].alive && !x.alive).length };
 }
 
 describe('the Predictor against the server rule, every delay, lead and order', () => {
@@ -162,6 +199,28 @@ describe('the Predictor against the server rule, every delay, lead and order', (
         expect(runs).toBe(13 * 21 * 2 * 2);
     });
 
+    it('the ram scripts do what they say on the server (#112): stops, and deaths in the run', () => {
+        const want: Record<string, [stops: number, deaths: number]> = {
+            'ram: the bubble stops a small rock': [1, 0],
+            'ram: no bubble, the small rock kills': [0, 1],
+            'ram: the bubble does not stop a big rock': [0, 1],
+            'ram: a shield picked up within 15 ticks of it (points)': [1, 0],
+            // Killed on the tick: no Stopped, so the rock doesn't break.
+            'ram: a bolt on the tick of it kills': [0, 1],
+            'ram: a bolt a tick after it kills': [1, 1],
+            'ram: a bolt took the bubble first, the rock kills': [0, 1],
+            'ram: the bubble back on the tick of the touch stops it': [1, 0],
+            'ram: the bubble back a tick after the touch is too late': [0, 1],
+            'ram: a rock already due to break by a bolt': [1, 0],
+            'ram: killed 3 ticks after, then the respawn': [1, 1],
+            'ram: the bubble picked up on the tick of the touch is too late': [0, 1],
+        };
+        for (const script of SCRIPTS.filter((x) => x.name.startsWith('ram:'))) {
+            const r = runOne(script, 0, 0, true, false);
+            expect([r.stops.length, r.deaths], script.name).toEqual(want[script.name]);
+        }
+    });
+
     it('has teeth: a client that ignores the news goes wrong wherever the news changes the outcome', () => {
         const broken: string[] = [];
         for (const script of SCRIPTS) {
@@ -172,6 +231,11 @@ describe('the Predictor against the server rule, every delay, lead and order', (
         }
         // A bolt on or after the tick a rock kills changes nothing (the rock comes first), so missing it is harmless;
         // so is a rock broken on the tick a pierce kills (the ship dies on that tick either way).
-        expect(broken).toEqual(SCRIPTS.map((x) => x.name).filter((n) => n !== 'bolt on the rock-death tick' && n !== 'bolt after the rock death' && n !== 'upgrade on the rock-death tick' && n !== 'rock death tick with a pierce and a pickup' && n !== 'rock broken the tick a pierce lands'));
+        expect(broken).toEqual(SCRIPTS.map((x) => x.name).filter((n) => n !== 'bolt on the rock-death tick' && n !== 'bolt after the rock death' && n !== 'upgrade on the rock-death tick' && n !== 'rock death tick with a pierce and a pickup' && n !== 'rock broken the tick a pierce lands'
+            // The rock kills before the upgrade lands, so the upgrade changes nothing, as on the rock-death tick.
+            && n !== 'ram: the bubble picked up on the tick of the touch is too late'
+            // A ram's own ship needs no news of rocks (#112): it is immune to the rock it rammed while its bubble is
+            // down, whether it has heard of the break or not (and of any earlier break of that rock).
+            && !(n.startsWith('ram:') && SCRIPTS.find((x) => x.name === n)!.news(150, 1).every((x) => !x.effect))));
     });
 });

@@ -24,6 +24,7 @@ interface Internals {
         lockOf(p: Ship): { kind: number; id: number; since: number };
         update(...a: unknown[]): void;
         record(...a: unknown[]): void;
+        spend(p: Ship, t: number): void;
         history: { lagOf(p: Ship): number; size: number };
     };
 }
@@ -113,6 +114,10 @@ describe('the lock, fuzzed through a real World', () => {
             let prevT = -1;
             const pasts = new Map<Ship, Past>();
             let lagsSeen = 0, lagMax = 0;
+            // Each ship's last shot, from the World's own Combat.spend: the one thing that moves a lock's `since` (#111).
+            const spent = new Map<Ship, number>();
+            const origSpend = w.combat.spend.bind(w.combat);
+            w.combat.spend = (p: Ship, t: number) => { spent.set(p, t); origSpend(p, t); };
             const origRecord = w.combat.record.bind(w.combat);
             w.combat.record = (...a: unknown[]) => {
                 origRecord(...a);
@@ -170,8 +175,11 @@ describe('the lock, fuzzed through a real World', () => {
                         if (!o.ship.alive || o.ship.shielded) say(`t=${t} ship ${h.id} holds a lock on ${o.id} alive=${o.ship.alive} shielded=${o.ship.shielded}`);
                         // continuity
                         if (prev && prev.kind === LockKind.Ship && prev.target === o) {
-                            // `since` never moves while a lock lasts, stalls included, so a victim's countdown stays exact.
-                            if (l.since !== prev.since) say(`t=${t} ship ${h.id}: same target ${o.id}, since moved ${prev.since} -> ${l.since} (skip ${skipped})`);
+                            // `since` moves while a lock lasts only when a shot uses it up (#111), to that shot's tick,
+                            // after the last check; never otherwise, stalls included, so a victim's countdown stays exact.
+                            const shot = spent.get(h);
+                            const used = shot !== undefined && shot > prevT && shot <= t && l.since === shot;
+                            if (l.since !== prev.since && !used) say(`t=${t} ship ${h.id}: same target ${o.id}, since moved ${prev.since} -> ${l.since} (skip ${skipped})`);
                         } else {
                             if (l.since !== t) say(`t=${t} ship ${h.id}: new target ${o.id} but since=${l.since} (not t)`);
                             // A new lock only on a ship the screen showed in the arc: never from before a respawn, a leave or a stall.

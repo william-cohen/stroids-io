@@ -7,8 +7,8 @@
 import { vi } from 'vitest';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType,
-    decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeTop, decodeLeave, decodeMissileGone, decodeRockBroken, decodeShot, decodeSnapshot, decodeWelcome,
-    encodeHello, encodeInput, messageType,
+    decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeTop, decodeLeave, decodeMissileGone, decodeRenamed, decodeRockBroken, decodeShot, decodeSnapshot, decodeWelcome,
+    encodeHello, encodeInput, encodeRename, messageType,
 } from '@stroids/shared';
 import { World, type WorldStats } from '../src/World';
 import { Session } from '../../client/src/net/Session';
@@ -64,7 +64,7 @@ function link(opts: NetOptions, random: () => number, stalls?: Stalls, asideRand
 }
 
 /** The rare messages, whose jitter comes from their own random stream (see `link`). */
-const ASIDE = new Set<number>([MsgType.Died, MsgType.Shot, MsgType.RockBroken, MsgType.Effect, MsgType.Drops, MsgType.DropTaken, MsgType.MissileGone]);
+const ASIDE = new Set<number>([MsgType.Died, MsgType.Shot, MsgType.RockBroken, MsgType.Effect, MsgType.Drops, MsgType.DropTaken, MsgType.MissileGone, MsgType.Renamed]);
 
 export interface SimClient {
     session: Session;
@@ -74,6 +74,8 @@ export interface SimClient {
     pausedUntil: number;
     errors: number[];
     ws: WebSocket;
+    /** This client's uplink, for a test to send what the Session never would (a Rename). */
+    up: (message: ArrayBuffer) => void;
 }
 
 /** The asteroid field's seed when a test does not pick one: every run is the same world. */
@@ -143,12 +145,12 @@ export async function startSim(simOpts: { asteroids?: number; seed?: number; bot
 
     const clients: SimClient[] = [];
 
-    function join(opts: NetOptions): SimClient {
+    function join(opts: NetOptions, name = 'sim'): SimClient {
         const random = rng(opts.seed ?? 1);
         const up = link(opts, random);
         const down = link(opts, random, opts.stalls, rng((opts.seed ?? 1) ^ 0x9e3779b9));
         const c: SimClient = {
-            session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
+            up: undefined as never, session: undefined as never, pose: { x: 0, y: 0, angle: 0, thrusting: false, alive: true, shielded: false }, bits: 0, pausedUntil: 0, errors: [], ws: undefined as never,
         };
         const ws = {
             send(data: ArrayBuffer | Uint8Array) {
@@ -160,6 +162,7 @@ export async function startSim(simOpts: { asteroids?: number; seed?: number; bot
                     if (type === MsgType.Leave) c.session.onLeave(decodeLeave(copy)!);
                     if (type === MsgType.Died) c.session.onDied(decodeDied(copy)!);
                     if (type === MsgType.Top) c.session.onTop(decodeTop(copy)!);
+                    if (type === MsgType.Renamed) c.session.onRenamed(decodeRenamed(copy)!);
                     if (type === MsgType.Shot) c.session.onShot(decodeShot(copy)!);
                     if (type === MsgType.RockBroken) c.session.onRockBroken(decodeRockBroken(copy)!);
                     if (type === MsgType.Effect) c.session.onEffect(decodeEffect(copy)!);
@@ -181,8 +184,9 @@ export async function startSim(simOpts: { asteroids?: number; seed?: number; bot
             up(() => toWorld(() => world.webSocketMessage(ws, msg)));
         }, simOpts.asteroids);
         c.ws = ws;
+        c.up = (message) => up(() => toWorld(() => world.webSocketMessage(ws, message)));
         const helloAt = Date.now();
-        const hello = encodeHello('sim');
+        const hello = encodeHello(name);
         up(() => toWorld(() => world.webSocketMessage(ws, hello)));
 
         let last = Date.now();
@@ -194,6 +198,11 @@ export async function startSim(simOpts: { asteroids?: number; seed?: number; bot
         }, 1000 / 60);
         clients.push(c);
         return c;
+    }
+
+    /** The client asks to be called `name` (the Game sends the same Rename). */
+    function rename(c: SimClient, name: string): void {
+        c.up(encodeRename(name));
     }
 
     /** Change the held keys every 300-900 ms, as a player might. */
@@ -240,7 +249,7 @@ export async function startSim(simOpts: { asteroids?: number; seed?: number; bot
     }
 
     return {
-        world, join, wander, rawSocket, place, stall,
+        world, join, rename, wander, rawSocket, place, stall,
         stats: (): WorldStats => world.getStats(),
         run: (ms: number) => vi.advanceTimersByTimeAsync(ms),
     };

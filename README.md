@@ -16,15 +16,18 @@ your score at 0 and none of your upgrades. A new ship is shielded from rocks unt
 after it. You score 10 points a second alive, 250 for a kill and 100 for a Points drop.
 
 **Locking and firing.** Combat is semi-realtime, as in *FTL*: you aim with your nose, not your thumb.
-- Keep a ship (or a glowing rock with a ring round it) in the dotted cone ahead of you, within 600, for 2 s,
-  and it locks: a dashed ring closes on it, then goes solid with the chance to hit over it (80%). `Q  80%` in
-  green means Q fires now, and the corner says `Q LASER READY`. Q without a lock says NO LOCK; Q while the laser
-  charges says CHARGING and the seconds left.
+The lock is the charge: there are no cooldowns.
+- Keep a ship (or a glowing rock with a ring round it) in the dotted cone ahead of you, within 600. A dashed
+  ring closes on it over 2 s, then goes solid with the chance to hit over it (80%): `Q  80%` in green means Q
+  fires now, and the corner says `Q LASER READY`. Hold a ship 1 s more and a finer arc fills over the ring: E
+  fires the missile, if you have one. Each shot starts the lock again from nothing, on the same target; losing
+  the target loses the charge. Q too soon says `LOCKING 1.2` (the seconds left); with nothing locked, NO LOCK.
+  Holding the key fires as soon as the lock allows; Q and E together on a full lock fire the missile.
 - Each rock near the bolt's path (a rock past the target counts too) may take it instead: the chance falls to
   0.65 times as much for each. A bolt lands 0.5 s after it is fired, and says how it went: MISS,
   BLOCKED (a rock took it), SHIELDED (their bubble took it). KILL +250 is said once per kill the server pays for, as
   the ship blows up, whichever weapon did it: the later bolts of a volley fly on through a ship already dead and say
-  nothing. The laser is ready again 7 s after it fires.
+  nothing.
 - Someone locking on to you shows in red: LOCKING, then LOCKED, at the top, a ring round you and round them (their
   name tag says who), the screen's edge glowing, and a pointer if they are off screen. Turn out of their cone
   and fly, or put a rock between you, before they fire.
@@ -34,14 +37,21 @@ Your shield and thrusters show by your score as the drops' own signs: the blue s
 recharges, and a chevron lit for each thruster level out of three.
 - A laser: one more bolt a shot, up to 3.
 - Thrusters: 12% more thrust a level, up to 3.
-- A shield bubble: it takes a bolt, then is down for 5 s.
-- A missile launcher: E fires a missile at the ship you have locked (13 s between missiles). It homes, but slowly,
+- A shield bubble: it takes a bolt, or stops a small rock (the smallest size; the rock shatters), then is down for 5 s.
+  Two rocks at once, or a bigger one, still kill. A glowing rock it stops leaves no drop: shoot those.
+- A missile launcher: E fires a missile at the ship you have held locked 3 s. It homes, but slowly,
   and a ship at full speed can outrun it; a rock stops it, and it goes through a bubble. MISSILE, framed and
   flashing, means one is after you. E with no launcher says NO MISSILE; E without a ship locked says NO LOCK (a
   missile needs a ship, not a rock).
 - Points: 100. An upgrade you already have the most of is worth 100 points instead.
 
 The how-to card says the short version the first time you play (and once more for anyone who closed the old card).
+
+**Your name.** The first time, a screen asks what to call you (a suggestion is already in the field, so Enter works) before you join the
+world. It is kept in this browser, so later visits go straight in, as the how-to card does; with storage blocked the screen shows each
+time. The pencil key in the top right corner changes it without leaving: your ship, score and upgrades stay, and everyone sees the new
+name on your tag and in the top 3. At most 16 characters; a leading `[bot]` or `[ace]` is taken off, as bots wear them.
+`?name=…` skips the screen and is not kept (the test scripts use it).
 
 ## Layout
 
@@ -63,7 +73,7 @@ npm run dev        # worker on :8787 (wrangler dev) + client on :5173 (Vite)
 ```
 
 Open http://localhost:5173 (see [How to play](#how-to-play)). On mobile there are on-screen buttons.
-There is no sign-in yet: each tab plays as `?name=…` or a random `TestDev_N`.
+There is no sign-in: a tab plays as the name its browser kept (asked for on the first visit), or as `?name=…` (not kept).
 No Cloudflare account is needed: `wrangler dev` runs the Worker locally in workerd.
 `WORKER_PORT=… CLIENT_PORT=… npm run dev` picks other ports; Ctrl-C stops both servers
 and everything they started.
@@ -171,6 +181,13 @@ workerd (a golden-hash test checks this).
   `stepPlayer` on their tick, so the client predicts them exactly. A broken rock is gone until
   it next crosses the world's seam, the same on every client, and a joiner is told the broken
   ones before its first snapshot.
+- **A shield stops a small rock** (#112). Until now only a shot broke a rock, decided on the server; a ship flying into one
+  is known first to its own client. So the bubble's part is in `stepPlayer`: a ship whose bubble is up, touching one small rock
+  and nothing else, keeps flying, and its bubble pops on that tick (predicted exactly by its own client, like a bolt). The ship
+  remembers the rock (`rammed`, in its snapshot) and can't touch it again while the bubble is down. The server breaks the rock
+  `TELEGRAPH_TICKS` after the touch and tells everyone at once, as for a bolt, with no drop and no points. Everyone else meets that
+  rock whole until then (it still kills them), and sees it shatter when their predicted tick reaches the break; the rammer sees it
+  shatter at the touch and no more of it.
 - **Drops** (#77). A special rock a laser breaks, or a ship a weapon kills, leaves one drop (a laser, thrusters,
   points, a shield or a missile). The server rolls it when the shot is decided and tells everyone before the drop
   *opens* (a rock's opens when it breaks, a kill's 15 ticks after the kill), so every client has it before its own
@@ -185,13 +202,28 @@ workerd (a golden-hash test checks this).
   changes. They exist only while a person is connected (the first Hello adds them, the last leave removes them, so an
   empty world still sleeps), 18 of them, one fewer for each person past the fourth. `BOTS=n` overrides the 18; tests and
   load runs use `BOTS=0`. They never count toward `MAX_PLAYERS`. How hard they fight is two numbers side by side in
-  `bots.ts`: `BOT_FIRE_PAUSE` (the ticks a bot waits after a shot, on top of its aim) and
+  `bots.ts`: `BOT_FIRE_PAUSE` (the ticks a bot waits once its lock closes, on top of its reaction time) and
   `FIGHT_CHANCE_BASE`/`FIGHT_CHANCE_AGGRESSION` (how often one picks a fight); `worker/test/balance.test.ts`
   measures a change (`BAL_WORLDS=48 BAL_SECONDS=300 npx vitest run test/balance.test.ts` in `worker/`), and
   `worker/test/company.test.ts` what one person alone meets: how soon a bot is on screen, how many, and the load
   (`COMPANY_WORLDS=48 COMPANY_BOTS=16,18 COMPANY_TIME=1 npx vitest run test/company.test.ts`).
+- **Aces** (#107) are three of the 18 bots (always three, while the world has its full set), under an `[ace]` tag where
+  the others say `[bot]`. They play by everyone's rules, through the same input bits, cone, lock (2 s laser, 3 s missile) and hit
+  roll; what they have is a good player's flying: a thought every 3 ticks (a bot's is 6 to 15), steady aim, no lapses over
+  rocks, a press 2 ticks after the lock closes (no `BOT_FIRE_PAUSE`), holding fire up to 2 s for a line with no rock in it
+  (each rock in the way takes the hit chance down by a third, and a missile bursts on one), and the missile only for a ship whose
+  bubble is up when the lock closes (a bubble stops a bolt, not a missile), else the laser at 2 s, looking for a fight within a screen's radius, and building up
+  by breaking violet rocks and taking drops. They wait 35 s between fights, and no two are after the same ship at once. Their numbers are the `ACE`
+  object in `bots.ts`; `worker/test/balance.test.ts` reports their kills per minute alive beside an ordinary bot's. Measured (6 seeds × 64 worlds × 300 s, the careful player, new lock rules): an ace kills about 1.05 per minute alive against 0.49 for an ordinary bot (2.1 times), and the careful player's median life goes from 51.6 s to 41.6 s (−19%). Their calm between fights is what sets that: 15 s made them 3.3 times as deadly and cost 28 to 33%, 60 s only 1.6 times and 13%.
+- **Names** (#109) touch nothing the sim predicts. A name goes out once, in `Enter` (and in `Top` for the top 3); a rename is a
+  `Rename` to the server, which tells whoever has the ship in view (`Renamed`), and everyone if it is in the top 3 (`Top` again). The ship
+  is the same one, so no prediction is corrected. A reconnect says `Hello` under the new name, not the first.
 - **Locks** are the server's (`worker/src/Combat.ts`): hold a ship or a special rock in your 60° arc within 600
-  for 2 s. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
+  for 2 s for the laser, a ship 3 s for the missile. A shot sets the lock's start to its own tick (#111), and the
+  snapshot carries the start, so a client draws the charge from it. Your HUD restarts the ring on the press it
+  expects to fire, a round trip before the snapshot says so; it drops that guess when the snapshot shows the
+  lock went on, and until a snapshot from after the press arrives it doesn't say READY for a target its own
+  screen has out of the cone. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
   and the server tests ship targets where your screen drew them, from a 16-tick history of positions, up to
   0.5 s back. Your own ship and the rocks are tested at your predicted tick, as you see them.
 - **Missiles** (#79) are the one weapon that can't be telegraphed, since where one lands depends on how its target
@@ -219,10 +251,12 @@ Binary WebSocket frames on same-origin `/ws`, defined (with byte layouts) in
 | From | Message | What it says |
 |---|---|---|
 | client | `Hello{name}` | Join. |
+| client | `Rename{name}` | A new name for the ship you have (#109). Costs 20 of the socket's 120-message flood budget. |
 | client | `Input{seq, tick, bits, viewLag}` | That tick's keys (thrust, turn, laser, missile), and how many ticks behind it draws other ships. |
 | server | `Welcome{protocol, you, tick, epochMs, seed}` | Your id, the world's clock and seed. |
-| server | `Snapshot` | 15 a second: your ship, the ships and missiles in view (each ship with whether it is locking you), your lock, when your laser and missile are ready, the top 3 and your place. |
+| server | `Snapshot` | 15 a second: your ship, the ships and missiles in view (each ship with whether it is locking you), your lock and when it began, the top 3 and your place. |
 | server | `Enter{id, name}`, `Leave{id}` | A ship comes into or goes out of view (the name once, before any snapshot that has it). |
+| server | `Renamed{id, name}` | A ship already in view has a new name. Sent to those who have it in view; if it is in the top 3, `Top` goes to everyone again. |
 | server | `Top{entries}` | The top 3's names, whenever who is in it changes. |
 | server | `Shot{shooter, aim, result, struck, fireTick, landTick}` | A laser bolt, decided when fired: wide, a ship, or the rock that took it. |
 | server | `RockBroken{index, tick}[]` | Which rocks break on which tick. |
@@ -252,7 +286,7 @@ The 2026 revival so far:
 - [x] Bots, so someone alone still meets someone (#75)
 - [x] Combat, FTL-style (#72): lock-on, the laser, telegraphed shots, glowing rocks and their drops,
       upgrades, missiles, the HUD and the how-to card
-- [ ] Name entry (for now `?name=` or a random `TestDev_N`)
+- [x] Name entry: a screen on the first visit, and a rename key (#109)
 - [ ] Sound
 
 ### History

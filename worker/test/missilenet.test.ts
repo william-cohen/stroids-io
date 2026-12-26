@@ -245,7 +245,8 @@ describe('missiles over a simulated network (real World, real client Sessions)',
         const r = await run(net, { bubbles: true, bolts: true });
         process.stdout.write(`${JSON.stringify(r)}\n`);
         expect(r.two!.drops).toBeGreaterThan(0);
-        expect(r.two!.throughBubble).toBeGreaterThan(10);
+        // Fewer bubbles are up when a missile comes since small rocks pop them too (#112): 10 at 300 ms, from 11.
+        expect(r.two!.throughBubble).toBeGreaterThan(6);
         expect(r.two!.together).toBeGreaterThan(10);
         expect(r.missileDeaths).toBeGreaterThan(10);
         expect(r.phantom).toBe(0);

@@ -1,6 +1,6 @@
 import {
     ANGLE_UNITS, GAME_SIZE, INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, SHIP_RADIUS, SPAWN_CLEAR, TICK_RATE, TURN_PER_TICK, THRUST, DRAG,
-    VIEW_RADIUS, angleDelta, asteroidAt, asteroidsNear, insideWalls, isSpecial, mix32, mulberry32, rockTaken, wrapAngle,
+    VIEW_RADIUS, angleDelta, asteroidAt, asteroidsNear, bubbleUp, insideWalls, isSpecial, mix32, mulberry32, rockTaken, rocksInTheWay, wrapAngle,
     type InputBits, type NearIndex, type ShipState,
 } from '@stroids/shared';
 
@@ -50,6 +50,8 @@ export interface BotHost<H extends BotShip> {
      * is being locked tries to break the lock instead of whatever it was doing.
      */
     lockedBy?(bot: H): BotShip | undefined;
+    /** The ship the bot's lock is on, if it is on a ship (#107): an ace looks along the line to it before it fires. */
+    lockedShip?(bot: H): BotShip | undefined;
     /** Whether the bot holds a complete lock on a ship and its laser is ready at tick `t` (#76). */
     canFire?(bot: H, t: number, rocks?: boolean): boolean;
     /** The drops lying about (#77): where, and the ticks they open and expire. A bot steers for one it sees. */
@@ -71,6 +73,8 @@ export const BOT_NAMES = [
     'Stoat', 'Thistle', 'Umber', 'Vesper', 'Wick', 'Yarrow', 'Bram', 'Dusk',
 ];
 const BOT_TAG = '[bot] ';
+/** An ace's tag (#107): the client draws it as it does `[bot] `. */
+const ACE_TAG = '[ace] ';
 
 /** Ship speed at full thrust, units per tick: THRUST / DRAG = 30 / 1.75. */
 const TOP_SPEED = 30 / 1.75;
@@ -143,7 +147,11 @@ export const FORAGER_SHARE = 0.3;
  * turned on its own. Against 16 bots, a careful player-like bot lived a median 44 s before and about
  * 63 s with both; lives where it held no upgrade fell from 42% to 36%, and kills fell from 10 to
  * 7.6 a minute. With 18 bots (#101) and the bubble back after 5 s the same player lived a median 55 s
- * (62 s against 16 bots), and these numbers were left alone.
+ * (62 s against 16 bots), and these numbers were left alone. With no cooldowns (#111: a shot uses the
+ * lock up) and bots holding a lock on a ship for the missile when they have one, the same player, with
+ * #112's shields, lived a median 54 s over six seeds (49 to 60; 63 s before #111), with 8% more shots
+ * a minute and about the same kills. BOT_FIRE_PAUSE was tried from 10 to 30: a seed's median moves
+ * about 6 s either way on its own, more than any of those did, and 20 or more only cut kills a minute.
  */
 /**
  * Ticks (0.5 s) a bot waits after its lock closes before the laser, on top of its own reaction
@@ -158,6 +166,33 @@ export const BOT_FIRE_PAUSE = 15;
  */
 export const FIGHT_CHANCE_BASE = 0.1;
 export const FIGHT_CHANCE_AGGRESSION = 0.25;
+
+/**
+ * Aces (#107): three of the bots (while the world has its full set) are better at killing. They play by
+ * everyone's rules (the same keys, the cone, the lock that charges the shot, and the hit roll); what they have
+ * is the flying of a good player. All their numbers are here, beside the others.
+ */
+export const ACE_COUNT = 3;
+export const ACE = {
+    /** Ticks between thoughts (an ordinary bot's is 6 to 15), the aim error either way in angle units (25 to 145), and its look-ahead for rocks and the room it gives them. */
+    react: 3, wobble: 8, horizon: 90, margin: 70,
+    /** It never stops watching the rocks, flies at top speed, and doesn't hold a turn past the mark. */
+    lapse: 0, cruise: 1, overshoot: 0,
+    /** Ticks it takes to press after the lock closes: no BOT_FIRE_PAUSE, only a thumb's reaction. */
+    fireWait: 2,
+    /** Ticks it will hold fire (laser or missile) on a lock that has rocks in the line of fire, looking for a clear one; then the laser goes anyway. */
+    clearWait: 60,
+    /** Ticks it takes to see a missile chasing it, after the launch (an ordinary bot's is 9 to 39). */
+    missileNotice: 4,
+    /**
+     * How far it looks for a fight (a screen's radius), and how long one may last and the calm after one, in ticks.
+     * The calm is the knob for how hard they are on a person: 15 s made an ace 3.3 times as deadly as an ordinary bot but cut
+     * the careful player's median life by 28 to 33%; 35 s keeps that under 20% (see the README).
+     */
+    reach: 1000, fightTicks: 25 * TICK_RATE, calmTicks: 35 * TICK_RATE,
+    /** Where it waits for a fight: this near a person (min, max), so a person meets it. */
+    stationMin: 450, stationMax: 850,
+} as const;
 /** A bot steers for a drop this near, a forager for a special rock this near, and a forager gives a rock up after this long. */
 const DROP_SIGHT = 1000;
 const ROCK_SIGHT = 1100;
@@ -178,6 +213,14 @@ export function rollTemper(rand: () => number): Temper {
         cruise: 0.55 + rand() * 0.45,
         overshoot: 1 + Math.floor(rand() * 4),
         forager: false,
+    };
+}
+
+/** An ace's temper: the best of what an ordinary bot rolls, and a little aggression left over to look for a fight. */
+function aceTemper(rand: () => number): Temper {
+    return {
+        hunter: true, aggression: 1, react: ACE.react, wobble: ACE.wobble * (0.75 + 0.5 * rand()), horizon: ACE.horizon, margin: ACE.margin,
+        lapse: ACE.lapse, cruise: ACE.cruise, overshoot: ACE.overshoot, forager: true,
     };
 }
 
@@ -223,8 +266,13 @@ interface Rec<H extends BotShip> {
     fireAt: number;
     /** The same for its missile, if it has the launcher. */
     missileAt: number;
+    /** It holds this lock for the missile, not the laser (#111: one shot per lock): it has the launcher, and the lock is on a ship. */
+    saving: boolean;
     /** The last missile seen chasing it, and the tick it notices that one. */
     missileSeen: { id: number; at: number } | undefined;
+    /** An ace (#107), and the tick it stops waiting for a clear line of fire on the lock it has now. */
+    ace: boolean;
+    clearBy: number;
     /** The last think, for the scripts that ask why a bot died. */
     last: { t: number; worst: number; soonest: number; lapsed: boolean; mode: Mode };
 }
@@ -288,6 +336,18 @@ export class Bots<H extends BotShip> {
         return this.recs.find((r) => r.h === h)?.last;
     }
 
+    /** The aces that are in a fight, and whom with: for the tests that check no two are after one ship. */
+    hunting(): Array<{ ace: H; target: BotShip }> {
+        const out: Array<{ ace: H; target: BotShip }> = [];
+        for (const r of this.recs) if (r.ace && r.mode === 'engage' && r.target) out.push({ ace: r.h, target: r.target });
+        return out;
+    }
+
+    /** Whether this bot is one of the aces. */
+    isAce(h: H): boolean {
+        return this.recs.find((r) => r.h === h)?.ace ?? false;
+    }
+
     temperOf(h: H): Temper | undefined {
         return this.recs.find((r) => r.h === h)?.temper;
     }
@@ -305,14 +365,16 @@ export class Bots<H extends BotShip> {
         const name = this.freeName();
         const at = this.place(this.host.tick, rand);
         let rec!: Rec<H>;
-        const h = this.host.addBot(BOT_TAG + name, (t) => this.drive(rec, t), at);
-        const temper = rollTemper(rand);
-        temper.forager = !temper.hunter && (mix32(this.seeds, serial + 0xf06a) >>> 0) / 4294967296 < FORAGER_SHARE;
+        // The first ACE_COUNT bots of a full set are aces, and a bot that leaves is replaced by one if it was.
+        const ace = this.target >= BOT_TARGET && this.recs.filter((r) => r.ace).length < ACE_COUNT;
+        const h = this.host.addBot((ace ? ACE_TAG : BOT_TAG) + name, (t) => this.drive(rec, t), at);
+        const temper = ace ? aceTemper(rand) : rollTemper(rand);
+        temper.forager = ace || (!temper.hunter && (mix32(this.seeds, serial + 0xf06a) >>> 0) / 4294967296 < FORAGER_SHARE);
         rec = {
             h, name, rand, temper, mode: 'wander', target: undefined, until: 0, calmUntil: this.host.tick + 60 + Math.floor(rand() * 150),
             wx: at.x, wy: at.y, waypointUntil: 0, aim: h.ship.angle, thrust: false, cone: 600,
             nextThink: this.host.tick + Math.floor(rand() * temper.react), coastUntil: 0, side: rand() < 0.5 ? 1 : -1,
-            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity, missileAt: Infinity, missileSeen: undefined, rock: -1, rockUntil: 0,
+            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity, missileAt: Infinity, saving: false, missileSeen: undefined, rock: -1, rockUntil: 0, ace, clearBy: Infinity,
             last: { t: 0, worst: 0, soonest: Infinity, lapsed: false, mode: 'wander' },
         };
         h.ship.angle = wrapAngle(Math.floor(rand() * ANGLE_UNITS));
@@ -338,7 +400,9 @@ export class Bots<H extends BotShip> {
     private dropOne(): void {
         let worst = -1;
         let at = this.recs.length - 1;
+        const spare = this.recs.some((r) => !r.ace); // aces go last: three are wanted while there are that many bots
         for (let i = 0; i < this.recs.length; i++) {
+            if (spare && this.recs[i].ace) continue;
             const s = this.recs[i].h.ship;
             let near = Infinity;
             for (const p of this.host.people()) near = Math.min(near, dist2(p.ship.x - s.x, p.ship.y - s.y));
@@ -435,10 +499,13 @@ export class Bots<H extends BotShip> {
     }
 
     /**
-     * Fire once it has a ship locked and its laser ready, but not at once: a person sees the lock
-     * close, then presses. The wait is rolled each time from its temper, its reaction time and a
+     * Fire once it has a ship locked (#111: the lock is the charge), but not at once: a person sees the
+     * lock close, then presses. The wait is rolled each time from its temper, its reaction time and a
      * share more for a calm bot (about 0.2 to 1.2 s), and for the laser BOT_FIRE_PAUSE more; it
-     * holds the key until the bolt goes.
+     * holds the key until the shot goes. With the launcher, on a ship, it holds the lock for the
+     * missile instead, since whichever fires uses the lock up (else the laser would always go first).
+     * An ace (#107) does that only against a bubble that is up when the lock closes (it stops a bolt, not
+     * a missile), and never launches into a rock on the line, which bursts the missile.
      */
     private fire(rec: Rec<H>, t: number): InputBits {
         // The missile (#79) the same way, on a wait of its own, so the two don't always go together.
@@ -446,14 +513,44 @@ export class Bots<H extends BotShip> {
         if (!this.host.canFireMissile?.(rec.h, t)) rec.missileAt = Infinity;
         else {
             if (rec.missileAt === Infinity) rec.missileAt = t + this.fireWait(rec);
-            if (t >= rec.missileAt) bits |= INPUT_FIRE_MISSILE;
+            // An ace launches only when it chose the missile (a bubble up when the lock closed) and no rock is in the way: the missile bursts on a rock.
+            if (t >= rec.missileAt && (!rec.ace || (rec.saving && !this.lineBlocked(rec, t)))) bits |= INPUT_FIRE_MISSILE;
         }
         if (!this.host.canFire?.(rec.h, t, rec.temper.forager)) {
             rec.fireAt = Infinity;
+            rec.saving = false;
             return bits;
         }
-        if (rec.fireAt === Infinity) rec.fireAt = t + BOT_FIRE_PAUSE + this.fireWait(rec);
-        return t >= rec.fireAt ? bits | INPUT_FIRE_LASER : bits;
+        if (rec.fireAt === Infinity) {
+            if (rec.ace) {
+                // The laser the moment the lock closes (2 s), unless the target's bubble is up, which stops a bolt but not a missile: then,
+                // with a missile, it holds for the 3 s one. Either waits up to ACE.clearWait for a line with no rock in it, and then
+                // fires the laser anyway.
+                const to = this.host.lockedShip?.(rec.h);
+                rec.fireAt = t + ACE.fireWait;
+                rec.clearBy = t + ACE.clearWait;
+                rec.saving = rec.h.ship.missile && !!to && bubbleUp(to.ship, t) && !!this.host.canFire?.(rec.h, t, false);
+            } else {
+                rec.fireAt = t + BOT_FIRE_PAUSE + this.fireWait(rec);
+                rec.saving = rec.h.ship.missile && !!this.host.canFire?.(rec.h, t, false);
+            }
+        }
+        if (t < rec.fireAt) return bits;
+        if (rec.ace) {
+            // Past the wait (a rock still in the way, or the missile still not away) it fires the laser anyway.
+            if (t < rec.clearBy && (rec.saving || this.lineBlocked(rec, t))) return bits;
+        } else if (rec.saving) return bits;
+        return bits | INPUT_FIRE_LASER;
+    }
+
+    private readonly inTheWay: number[] = [];
+
+    /** Whether a rock is in the way of a bolt from this ship to the ship its lock is on, as the roll will count them. */
+    private lineBlocked(rec: Rec<H>, t: number): boolean {
+        const to = this.host.lockedShip?.(rec.h);
+        if (!to) return false;
+        const s = rec.h.ship;
+        return rocksInTheWay(this.host.index, t, s.x, s.y, to.ship.x, to.ship.y, this.inTheWay) > 0;
     }
 
     private fireWait(rec: Rec<H>): number {
@@ -485,10 +582,12 @@ export class Bots<H extends BotShip> {
         let cone = 600;
         let missile = this.host.missileChasing?.(rec.h);
         if (missile && rec.missileSeen?.id !== missile.id) {
-            rec.missileSeen = { id: missile.id, at: missile.born + MISSILE_NOTICE_TICKS + Math.floor(rec.rand() * MISSILE_NOTICE_SPREAD) };
+            rec.missileSeen = { id: missile.id, at: missile.born + (rec.ace ? ACE.missileNotice : MISSILE_NOTICE_TICKS + Math.floor(rec.rand() * MISSILE_NOTICE_SPREAD)) };
         }
         if (missile && t < rec.missileSeen!.at) missile = undefined;
-        const locker = missile ? undefined : this.host.lockedBy?.(rec.h);
+        let locker = missile ? undefined : this.host.lockedBy?.(rec.h);
+        // An ace locked by the very ship it is hunting fights it out, nose on: its own lock is closing too.
+        if (rec.ace && locker && locker === rec.target) locker = undefined;
         if (missile) {
             // A missile is chasing it: run, behind a rock if one is near enough, else flat out away.
             aim = this.flee(rec, t, missile);
@@ -505,7 +604,7 @@ export class Bots<H extends BotShip> {
             if (rec.mode === 'engage' && !this.stillFighting(rec, t)) {
                 rec.mode = 'wander';
                 rec.target = undefined;
-                rec.calmUntil = t + Math.floor((2 + 8 * rec.rand()) * TICK_RATE * (1.6 - tp.aggression));
+                rec.calmUntil = t + (rec.ace ? ACE.calmTicks : Math.floor((2 + 8 * rec.rand()) * TICK_RATE * (1.6 - tp.aggression)));
             }
             if (rec.mode === 'wander' && t >= rec.calmUntil) this.pickFight(rec, t);
             const r = rec.mode === 'engage' && rec.target ? this.engage(rec, t) : this.wander(rec, t);
@@ -630,28 +729,39 @@ export class Bots<H extends BotShip> {
 
     /** How near a ship must be before this bot takes an interest: a hunter sees the whole screen, the rest only what comes close. */
     private engageRadius(rec: Rec<H>): number {
-        return rec.temper.hunter ? 1000 : 320 + 320 * rec.temper.aggression;
+        return rec.ace ? ACE.reach : rec.temper.hunter ? 1000 : 320 + 320 * rec.temper.aggression;
     }
 
     /** Pick the nearest ship in reach to fight, if it feels like it. */
     private pickFight(rec: Rec<H>, t: number): void {
-        if (rec.rand() > (rec.temper.hunter ? 0.9 : FIGHT_CHANCE_BASE + FIGHT_CHANCE_AGGRESSION * rec.temper.aggression)) return;
+        if (!rec.ace && rec.rand() > (rec.temper.hunter ? 0.9 : FIGHT_CHANCE_BASE + FIGHT_CHANCE_AGGRESSION * rec.temper.aggression)) return;
         const s = rec.h.ship;
         const reach = this.engageRadius(rec);
         const near = this.host.shipsNear(s.x, s.y, reach, this.near);
         let best: BotShip | undefined;
         let bestD = Infinity;
         for (const o of near) {
-            if (o.ship === s || !o.ship.alive || !this.host.has(o)) continue;
+            if (o.ship === s || !o.ship.alive || !this.host.has(o) || (rec.ace && (this.huntedByAnother(rec, o) || this.isAceShip(o)))) continue;
             const d = dist2(o.ship.x - s.x, o.ship.y - s.y);
             if (d < bestD) { bestD = d; best = o; }
         }
         if (!best) return;
         rec.mode = 'engage';
         rec.target = best;
-        rec.until = t + Math.floor((4 + 12 * rec.rand()) * TICK_RATE * (rec.temper.hunter ? 1.4 : 0.5 + rec.temper.aggression));
+        rec.until = t + (rec.ace ? ACE.fightTicks : Math.floor((4 + 12 * rec.rand()) * TICK_RATE * (rec.temper.hunter ? 1.4 : 0.5 + rec.temper.aggression)));
         rec.side = rec.rand() < 0.5 ? 1 : -1;
         this.stats.fights++;
+    }
+
+    private isAceShip(ship: BotShip): boolean {
+        for (const r of this.recs) if (r.h === ship) return r.ace;
+        return false;
+    }
+
+    /** Whether another ace is after `ship` now: no two aces hunt the same ship at once. */
+    private huntedByAnother(rec: Rec<H>, ship: BotShip): boolean {
+        for (const r of this.recs) if (r !== rec && r.ace && r.mode === 'engage' && r.target === ship) return true;
+        return false;
     }
 
     /** Close in until the target is in the front arc at a fighting distance, then hold it there, circling past when too near. */
@@ -822,7 +932,14 @@ export class Bots<H extends BotShip> {
         const company = people.length > 0 && nearest > sq(COMPANY_RANGE);
         let x: number;
         let y: number;
-        if (company) {
+        const prey = rec.ace ? this.nearestUnhunted(rec, people) : undefined;
+        if (prey) {
+            // An ace waits near a person it can hunt, close enough to see them when it next looks for a fight.
+            const a = rec.rand() * TAU;
+            const r = ACE.stationMin + rec.rand() * (ACE.stationMax - ACE.stationMin);
+            x = prey.ship.x + Math.cos(a) * r;
+            y = prey.ship.y + Math.sin(a) * r;
+        } else if (company) {
             const p = people[Math.floor(rec.rand() * people.length)].ship;
             const a = rec.rand() * TAU;
             const r = PLACE_MIN + Math.sqrt(rec.rand()) * (COMPANY_RANGE - PLACE_MIN);
@@ -836,7 +953,20 @@ export class Bots<H extends BotShip> {
         }
         rec.wx = clamp(x, WALL, GAME_SIZE - WALL);
         rec.wy = clamp(y, WALL, GAME_SIZE - WALL);
-        rec.waypointUntil = t + Math.floor((6 + 12 * rec.rand()) * TICK_RATE);
+        rec.waypointUntil = t + Math.floor((6 + 12 * rec.rand()) * TICK_RATE * (prey ? 0.25 : 1));
+    }
+
+    /** The person nearest this ace that no other ace is hunting, if any. */
+    private nearestUnhunted(rec: Rec<H>, people: BotShip[]): BotShip | undefined {
+        const s = rec.h.ship;
+        let best: BotShip | undefined;
+        let bd = Infinity;
+        for (const p of people) {
+            if (!p.ship.alive || this.huntedByAnother(rec, p)) continue;
+            const d = dist2(p.ship.x - s.x, p.ship.y - s.y);
+            if (d < bd) { bd = d; best = p; }
+        }
+        return best;
     }
 }
 

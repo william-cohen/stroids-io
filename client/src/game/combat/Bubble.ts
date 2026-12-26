@@ -7,7 +7,7 @@ import { PALETTE } from '../hud/palette';
 /**
  * The shield bubble on screen (#78), as #73 settled it: a 34 px blue hexagon (the one blue, #100) that turns slowly; when
  * it takes a bolt it flashes white for 0.25 s; while it is down its outline refills in six pieces
- * over the 3 s; when it comes back a hexagon expands 22 px and fades over 0.4 s. It is not spawn
+ * over its recharge (5 s); when it comes back a hexagon expands 22 px and fades over 0.4 s. It is not spawn
  * protection, which blinks the ship's own sprite. What phase a ship's bubble is in is `bubblePhase`,
  * from the ship's state and the tick it is drawn at, so nothing about it is sent or predicted
  * separately.
@@ -113,7 +113,7 @@ export function drawHex(g: Graphics, x: number, y: number, b: { phase: BubblePha
             break;
         }
         case 'down': {
-            // A faint broken outline, refilled one side at a time over the 3 s.
+            // A faint broken outline, refilled one side at a time over the recharge.
             const h = hex(x, y, HEX_R, 0);
             const at = (i: number, u: number): [number, number] => {
                 const j = (i + 1) % 6;

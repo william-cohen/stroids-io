@@ -12,7 +12,7 @@ describe('bubblePhase', () => {
         expect(phase({ bubble: true, bubbleReadyTick: 0 }, 5000)).toBe('up');
     });
 
-    it('goes up, popping, down and up again over the 3 s after a hit, with a coming-back hexagon for 0.4 s', () => {
+    it('goes up, popping, down and up again over the recharge after a hit, with a coming-back hexagon for 0.4 s', () => {
         const s = popped(1000);
         expect(phase(s, 999)).toBe('up');
         expect(phase(s, 1000)).toBe('popping');

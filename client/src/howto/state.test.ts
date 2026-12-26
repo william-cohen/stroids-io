@@ -31,6 +31,12 @@ describe('HowtoState', () => {
         expect(new HowtoState(store, () => {}).up).toBe(false);
     });
 
+    it('is up once more for a player who dismissed the card before the lock was the charge (#111)', () => {
+        const store = memory();
+        store.data.set(SEEN_KEY, '2');
+        expect(new HowtoState(store, () => {}).up).toBe(true);
+    });
+
     it('is up once more for a player who dismissed the card before combat, and then not again', () => {
         const store = memory();
         store.data.set(SEEN_KEY, '1');

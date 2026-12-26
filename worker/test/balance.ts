@@ -8,7 +8,7 @@
  * Used by balance.test.ts: `BAL_WORLDS=12 BAL_SECONDS=300 npx vitest run test/balance.test.ts`; unset, a smoke run.
  */
 import { vi } from 'vitest';
-import { DeathCause, LOCK_TICKS, LockKind, TICK_RATE, encodeHello, heldUpgrades, type LockView, type ShipState } from '@stroids/shared';
+import { DeathCause, LOCK_TICKS, LockKind, MissileEnd, TICK_RATE, encodeHello, heldUpgrades, type LockView, type ShipState } from '@stroids/shared';
 import { World } from '../src/World';
 
 export function rng(seed: number): () => number {
@@ -26,19 +26,21 @@ interface Temper { hunter: boolean; aggression: number; react: number; wobble: n
 interface Died { p: Ship; killer: number; cause: DeathCause }
 interface Inside {
     bots: Set<Ship>;
+    players: Map<unknown, Ship>;
     combat: {
         stats: { shots: number; hits: number; rocks: number; wide: number; kills: number };
         lockOf(p: Ship): LockView;
         shoot(shooter: Ship, bolt: { aim: LockView }, ...rest: unknown[]): void;
     };
-    missiles?: { stats: { fired: number; ships: number; rocks: number; expired: number; walls: number } };
-    brains: { temperOf(h: Ship): Temper | undefined; stats: Record<string, number> };
+    missiles?: { stats: { fired: number; ships: number; rocks: number; expired: number; walls: number }; launch: (...a: unknown[]) => unknown; end: (f: { shooter: Ship }, t: number, why: number, ...rest: unknown[]) => void };
+    brains: { temperOf(h: Ship): Temper | undefined; isAce(h: Ship): boolean; hunting(): Array<{ ace: Ship; target: Ship }>; stats: Record<string, number> };
     lives: { died: Died[]; endTick: (...a: unknown[]) => void };
     stopLoop(): void;
 }
 
 export type Cause = 'rock' | 'laser' | 'missile';
-export interface Life { who: 'player' | 'bot'; seconds: number; died: boolean; cause?: Cause; byPlayer: boolean; byHunter: boolean; peak: number }
+export type Kind = 'player' | 'ace' | 'bot';
+export interface Life { who: 'player' | 'bot'; ace: boolean; seconds: number; died: boolean; cause?: Cause; byPlayer: boolean; byHunter: boolean; peak: number; killer?: Kind }
 
 export interface Result {
     seconds: number;
@@ -57,6 +59,13 @@ export interface Result {
     held: number[];
     /** What the player-like bot was in for: locks begun on it by other ships (any age, and complete ones) and bolts fired at it. */
     threat: { locks: number; fullLocks: number; boltsAt: number };
+    /** Kills by what the killer was (over every death, a person's too), and the aces' deaths and who dealt them. */
+    killsBy: Record<Kind, number>;
+    /** The aces' own missiles (#107): launched, and how each ended (a ship, a rock, anything else). */
+    aceMissiles: { fired: number; ships: number; rocks: number };
+    aceDeaths: { total: number; byPlayer: number; byAce: number };
+    /** Ticks an ace was fighting the idle person, and the ticks two were. */
+    hunted: { ticks: number; doubled: number };
 }
 
 /**
@@ -90,16 +99,43 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
         world.webSocketMessage({ send() {}, close() {}, readyState: 1 } as unknown as WebSocket, encodeHello('idle'));
         w.stopLoop();
 
-        const player = o.player ? [...w.bots][0] : undefined;
+        // The player-like bot stands in for an ordinary bot, never an ace.
+        const player = o.player ? [...w.bots].find((b) => !w.brains.isAce(b)) : undefined;
         if (player) Object.assign(w.brains.temperOf(player)!, PLAYERS[o.player!]);
 
         // Every death, as the World tells its players: who, and what did it.
         const deaths = new Map<Ship, Died>();
         let playerKills = 0;
+        const killsBy: Record<Kind, number> = { player: 0, ace: 0, bot: 0 };
+        const aceMissiles = { fired: 0, ships: 0, rocks: 0 };
+        if (w.missiles) {
+            const launch = w.missiles.launch.bind(w.missiles);
+            const endM = w.missiles.end.bind(w.missiles);
+            w.missiles.launch = (shooter: unknown, ...a: unknown[]) => {
+                if (started && w.brains.isAce(shooter as Ship)) aceMissiles.fired++;
+                return launch(shooter, ...a);
+            };
+            w.missiles.end = (f, t, why, ...a) => {
+                if (started && w.brains.isAce(f.shooter)) {
+                    if (why === MissileEnd.Ship) aceMissiles.ships++;
+                    else if (why === MissileEnd.Rock) aceMissiles.rocks++;
+                }
+                return endM(f, t, why, ...a);
+            };
+        }
+        const aceDeaths = { total: 0, byPlayer: 0, byAce: 0 };
+        const kindOf = (b: Ship): Kind => (b === player ? 'player' : w.brains.isAce(b) ? 'ace' : 'bot');
         const end = w.lives.endTick.bind(w.lives);
         w.lives.endTick = (...a: unknown[]) => {
             for (const d of w.lives.died) {
                 deaths.set(d.p, d);
+                const killer = d.killer ? [...w.bots].find((k) => k.id === d.killer) : undefined;
+                if (killer && started) killsBy[kindOf(killer)]++;
+                if (started && w.bots.has(d.p) && w.brains.isAce(d.p)) {
+                    aceDeaths.total++;
+                    if (killer && kindOf(killer) === 'player') aceDeaths.byPlayer++;
+                    if (killer && kindOf(killer) === 'ace') aceDeaths.byAce++;
+                }
                 if (player && d.killer === player.id && d.p !== player) playerKills++;
             }
             end(...a);
@@ -115,6 +151,8 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
         const locking = new Set<string>();
         const locked = new Set<string>();
 
+        const hunted = { ticks: 0, doubled: 0 };
+        let started = false;
         let tick = 0;
         const step = (n: number) => { for (let i = 0; i < n; i++) world.step(++tick); };
         step(5 * TICK_RATE);
@@ -124,6 +162,11 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
         locked.clear();
         const m0 = { ...(w.missiles?.stats ?? { fired: 0, ships: 0, rocks: 0, expired: 0, walls: 0 }) };
         playerKills = 0;
+        hunted.ticks = hunted.doubled = 0;
+        killsBy.player = killsBy.ace = killsBy.bot = 0;
+        aceMissiles.fired = aceMissiles.ships = aceMissiles.rocks = 0;
+        aceDeaths.total = aceDeaths.byPlayer = aceDeaths.byAce = 0;
+        started = true;
         deaths.clear();
 
         const lives: Life[] = [];
@@ -143,6 +186,14 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
                     if (tick - lk.since >= LOCK_TICKS) locked.add(key);
                 }
             }
+            {
+                const after = new Map<Ship, number>();
+                for (const h of w.brains.hunting()) after.set(h.target, (after.get(h.target) ?? 0) + 1);
+                for (const [target, n] of after) {
+                    if (n > 1) hunted.doubled += 3;
+                    if (!w.bots.has(target)) hunted.ticks += 3;
+                }
+            }
             for (const b of w.bots) {
                 const s = b.ship;
                 let tr = tracks.get(b);
@@ -152,7 +203,7 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
                     deaths.delete(b);
                     const killer = d?.killer ? [...w.bots].find((k) => k.id === d.killer) : undefined;
                     const byHunter = !!killer && killer !== player && !!w.brains.temperOf(killer)?.hunter;
-                    lives.push({ who: b === player ? 'player' : 'bot', seconds: (tick - tr.start) / TICK_RATE, died: true, cause: causeOf(d), byPlayer: !!player && d?.killer === player.id, byHunter, peak: tr.peak });
+                    lives.push({ who: b === player ? 'player' : 'bot', ace: w.brains.isAce(b), seconds: (tick - tr.start) / TICK_RATE, died: true, cause: causeOf(d), byPlayer: !!player && d?.killer === player.id, byHunter, peak: tr.peak, killer: killer ? kindOf(killer) : undefined });
                     tr.alive = false;
                 } else if (!tr.alive && s.alive) tracks.set(b, (tr = { start: tick, alive: true, peak: 0 }));
                 if (s.alive) {
@@ -162,7 +213,7 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
                 }
             }
         }
-        for (const [b, tr] of tracks) if (tr.alive) lives.push({ who: b === player ? 'player' : 'bot', seconds: (tick - tr.start) / TICK_RATE, died: false, byPlayer: false, byHunter: false, peak: tr.peak });
+        for (const [b, tr] of tracks) if (tr.alive) lives.push({ who: b === player ? 'player' : 'bot', ace: w.brains.isAce(b), seconds: (tick - tr.start) / TICK_RATE, died: false, byPlayer: false, byHunter: false, peak: tr.peak });
         const m1 = w.missiles?.stats ?? m0;
         return {
             seconds: o.seconds, bots: w.bots.size, lives,
@@ -170,6 +221,7 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
             missiles: { fired: m1.fired - m0.fired, ships: m1.ships - m0.ships, rocks: m1.rocks - m0.rocks, expired: m1.expired - m0.expired, walls: m1.walls - m0.walls },
             held,
             threat: { locks: locking.size, fullLocks: locked.size, boltsAt },
+            killsBy, aceMissiles, aceDeaths, hunted,
         };
     } finally {
         vi.clearAllTimers();
@@ -228,8 +280,31 @@ export function summarize(rs: Result[]): Record<string, unknown> {
             const p = (n: number) => (t.s ? Math.round((100 * n) / t.s) + '%' : '-');
             return `${p(t.h)} hit / ${p(t.b)} blocked / ${p(t.w)} wide`;
         })(),
-        bots_: split(all.filter((l) => l.who === 'bot')),
+        bots_: split(all.filter((l) => l.who === 'bot' && !l.ace)),
         player: split(all.filter((l) => l.who === 'player')),
+        aces: split(all.filter((l) => l.ace)),
+        // #107: kills per minute alive, by what the killer was, and who killed the player-like bot.
+        deadliness: (() => {
+            const kills = rs.reduce((a, r) => ({ ace: a.ace + r.killsBy.ace, bot: a.bot + r.killsBy.bot, player: a.player + r.killsBy.player }), { ace: 0, bot: 0, player: 0 });
+            const alive = (f: (l: Life) => boolean) => all.filter(f).reduce((a, l) => a + l.seconds, 0) / 60;
+            const aceMin = alive((l) => l.ace);
+            const botMin = alive((l) => l.who === 'bot' && !l.ace);
+            const playerMin = alive((l) => l.who === 'player');
+            const dead = all.filter((l) => l.who === 'player' && l.died);
+            const share = (k: Kind | undefined) => (dead.length ? Math.round((100 * dead.filter((l) => l.killer === k).length) / dead.length) : 0);
+            const ad = rs.reduce((a, r) => ({ t: a.t + r.aceDeaths.total, p: a.p + r.aceDeaths.byPlayer, a: a.a + r.aceDeaths.byAce }), { t: 0, p: 0, a: 0 });
+            const h = rs.reduce((a, r) => ({ t: a.t + r.hunted.ticks, d: a.d + r.hunted.doubled }), { t: 0, d: 0 });
+            return {
+                aceKillsPerMinAlive: aceMin ? +(kills.ace / aceMin).toFixed(2) : null, aceAliveMinutes: +aceMin.toFixed(0),
+                botKillsPerMinAlive: botMin ? +(kills.bot / botMin).toFixed(2) : null, botAliveMinutes: +botMin.toFixed(0),
+                playerKillsPerMinAlive: playerMin ? +(kills.player / playerMin).toFixed(2) : null,
+                playerKilledBy: `${share('ace')}% ace / ${share('bot')}% ordinary bot / ${share(undefined)}% rock or other`,
+                playerKilledByAce: dead.filter((l) => l.killer === 'ace').length, playerDeaths: dead.length,
+                aceMissiles: (() => { const m = rs.reduce((a, r) => ({ f: a.f + r.aceMissiles.fired, s: a.s + r.aceMissiles.ships, r: a.r + r.aceMissiles.rocks }), { f: 0, s: 0, r: 0 }); return { fired: m.f, hitShip: m.s, burstOnRock: m.r, hitRate: m.f ? Math.round((100 * m.s) / m.f) + '%' : '-' }; })(),
+                aceDeaths: ad.t, aceKilledByPlayer: ad.p, aceKilledByAce: ad.a,
+                aceHuntsIdlePersonSeconds: Math.round(h.t / 30), twoAcesOnOneShipSeconds: Math.round(h.d / 30),
+            };
+        })(),
         // Per minute the player was alive: locks begun on it, complete ones, and bolts fired at it.
         playerThreat: (() => {
             const alive = all.filter((l) => l.who === 'player').reduce((a, l) => a + l.seconds, 0) / 60;
