@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_THRUST, LockKind, RESPAWN_TICKS, breakRock, makeField, type Snapshot } from '@stroids/shared';
+import { BUBBLE_RECHARGE_TICKS, INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_THRUST, LockKind, RESPAWN_TICKS, TICK_RATE, breakRock, makeField, type Snapshot } from '@stroids/shared';
 import { HudFeed } from './HudFeed';
 
 const words = (f: HudFeed) => f.state.notes.map((n) => n.text);
@@ -155,6 +155,35 @@ describe('a rock death with a missile on us', () => {
         state.respawnTick = 100 + RESPAWN_TICKS;
         const dead = { ...pose, alive: false } as typeof pose;
         for (let t = 100; t < 104; t++) expect(f.update(session, dead, view, t, t * 33, 100).me.death).toEqual({ cause: 'rock', killer: '' });
+    });
+});
+
+describe("the corner's shield sign (#100)", () => {
+    // Our bubble as the predictor has it: taken at tick 100, back BUBBLE_RECHARGE_TICKS later.
+    const frame = (bubble: boolean, readyTick: number, tick: number) => {
+        const state = { score: 0, respawnTick: 0, lasers: 1, missile: false, thrusters: 2, bubble, bubbleReadyTick: readyTick };
+        const session = {
+            latest: undefined, field: undefined, welcome: { you: 1 },
+            predictor: { state, pierceAt: () => 0 },
+            missileHud: () => ({ left: 0, cooldown: 13, inbound: undefined }),
+            topNow: () => [], interp: new Map(),
+        } as unknown as Parameters<HudFeed['update']>[0];
+        const view = { center: { x: 0, y: 0 }, scale: { x: 1 } } as unknown as Parameters<HudFeed['update']>[2];
+        const pose = { x: 0, y: 0, angle: 0, alive: true } as unknown as Parameters<HudFeed['update']>[1];
+        return new HudFeed(1280, 720, false, 'Nova').update(session, pose, view, tick, tick * 33, 50);
+    };
+    const back = 100 + BUBBLE_RECHARGE_TICKS;
+
+    it('is up, nothing left, with no hit', () => {
+        expect(frame(true, 0, 500)).toMatchObject({ bubble: true, bubbleLeft: 0, thrusters: 2 });
+    });
+    it('counts down from the hit to the bubble coming back', () => {
+        expect(frame(true, back, 100).bubbleLeft).toBeCloseTo(BUBBLE_RECHARGE_TICKS / TICK_RATE);
+        expect(frame(true, back, back - TICK_RATE).bubbleLeft).toBeCloseTo(1);
+        expect(frame(true, back, back).bubbleLeft).toBe(0);
+    });
+    it('has nothing to show without a bubble', () => {
+        expect(frame(false, 0, 500)).toMatchObject({ bubble: false, bubbleLeft: 0 });
     });
 });
 

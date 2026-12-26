@@ -28,6 +28,8 @@ after it. You score 10 points a second alive, 250 for a kill and 100 for a Point
   and fly, or put a rock between you, before they fire.
 
 **Upgrades.** A glowing rock you shoot, and a ship you kill, leave a drop: fly into it within 20 s to take it.
+Your shield and thrusters show by your score as the drops' own signs: the blue shield, its bar filling while it
+recharges, and a chevron lit for each thruster level out of three.
 - A laser: one more bolt a shot, up to 3.
 - Thrusters: 12% more thrust a level, up to 3.
 - A shield bubble: it takes a bolt, then is down for 3 s.

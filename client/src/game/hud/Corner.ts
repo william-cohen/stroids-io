@@ -94,11 +94,11 @@ class Weapon {
     }
 }
 
-/** The signs' glyphs: the drops' own, at this scale (half-size about 7 px). */
-const SIGN_S = 0.78;
+/** The signs' glyphs: the drops' own, at this scale (half-size about 8 px). */
+const SIGN_S = 0.9;
 /** The signs' pitch, and the bar under the shield. */
-const SIGN_W = 26;
-const BAR_W = 16;
+const SIGN_W = 28;
+const BAR_W = 18;
 
 /**
  * What you've picked up that isn't a weapon (#100; the owner: "Can the quiet hud still show shields and
@@ -133,8 +133,8 @@ class Signs {
             let cx = x + 8;
             if (sh) {
                 drawGlyph(g, DropKind.Shield, cx, y - 2, SIGN_S, flash ? P.white : P.shield, up ? 1 : 0.35);
-                box(g, cx - BAR_W / 2, y + 10, BAR_W, 2, P.faint, 1);
-                box(g, cx - BAR_W / 2, y + 10, BAR_W * q, 2, P.shield, up ? 0.9 : 0.75);
+                box(g, cx - BAR_W / 2, y + 11, BAR_W, 2, P.faint, 1);
+                box(g, cx - BAR_W / 2, y + 11, BAR_W * q, 2, P.shield, up ? 0.9 : 0.75);
                 cx += SIGN_W;
             }
             if (th) for (let i = 0; i < 3; i++) {

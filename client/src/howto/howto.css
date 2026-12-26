@@ -55,3 +55,6 @@
 }
 @keyframes howto-nudge { 50% { transform: translateX(4px); } }
 @media (prefers-reduced-motion: reduce) { .howto-b .go .arrow { animation: none; } }
+
+/* The corner's signs inline in the drop rule (#100). */
+.howto-b .sign { vertical-align: -3px; }
