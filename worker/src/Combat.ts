@@ -76,6 +76,8 @@ export interface CombatStats {
     wide: number;
     landed: number;
     kills: number;
+    /** Small rocks broken because a bubble stopped them (#112). */
+    rammed: number;
 }
 
 /**
@@ -110,7 +112,7 @@ export class Combat<P extends Fighter> {
     /** Where every ship was over the last few ticks: `record` it every tick. */
     readonly history = new History<P>();
     private readonly then: At = { x: 0, y: 0 };
-    readonly stats: CombatStats = { lockErrors: 0, shots: 0, hits: 0, rocks: 0, wide: 0, landed: 0, kills: 0 };
+    readonly stats: CombatStats = { lockErrors: 0, shots: 0, hits: 0, rocks: 0, wide: 0, landed: 0, kills: 0, rammed: 0 };
     // Scratch for the queries, so `update` allocates nothing once warm.
     private readonly near: P[] = [];
     private shooter: ShipState | undefined;
@@ -449,6 +451,21 @@ export class Combat<P extends Fighter> {
             const broke = encodeRockBroken([{ index: struck, tick: landTick }]);
             for (const p of players.values()) send(p, broke);
         }
+    }
+
+    /**
+     * A ship's bubble stopped rock `index` on tick `t` (#112): the rock breaks TELEGRAPH_TICKS later, told to
+     * everyone now like a bolt's break, so every prediction has it in time; the ship that touched it is
+     * immune to it until then (`ShipState.rammed`). It leaves no drop and pays nobody: ramming is no way to
+     * farm upgrades. A rock already due to break (a bolt, a missile, another ship's bubble) keeps that break,
+     * and whatever came with it.
+     */
+    rammed(index: number, t: number, players: Everyone<P>, send: Send<P>): void {
+        const tick = t + TELEGRAPH_TICKS;
+        if (rockTaken(this.index.field, index, tick) || !breakRock(this.index.field, index, tick)) return;
+        this.stats.rammed++;
+        const broke = encodeRockBroken([{ index, tick }]);
+        for (const p of players.values()) send(p, broke);
     }
 
     /** Gather what lands on tick `t`, for `effectsOf`. Call once per tick, before the players step. */
