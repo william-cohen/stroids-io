@@ -7,7 +7,7 @@
  * seconds unless the name says otherwise. A field that a combat PR has not filled yet keeps the
  * value `emptyHud()` gives it, which the HUD draws as the spec's "empty" state.
  */
-import { LASER_COOLDOWN_TICKS, RESPAWN_TICKS, TICK_RATE } from '@stroids/shared';
+import { LASER_COOLDOWN_TICKS, MISSILE_COOLDOWN_TICKS, RESPAWN_TICKS, TICK_RATE } from '@stroids/shared';
 
 export interface HudState {
     /** The canvas in CSS px. Below PHONE_WIDTH the phone layout is used. */
@@ -35,7 +35,7 @@ export interface HudState {
     candidate: boolean;
     /** Ships locking you, in any order: the HUD ranks them. */
     threats: HudThreat[];
-    /** A missile is chasing you (#79): the warning says MISSILE INBOUND. */
+    /** A missile is chasing you (#79): the warning says MISSILE. */
     missileInbound: boolean;
     /** Other ships drawn this frame, for their name tags. */
     ships: HudShip[];
@@ -163,8 +163,7 @@ export function emptyHud(width: number, height: number, touch: boolean, name: st
         width, height, touch, nowMs: 0, view: { x: 0, y: 0, scale: 1 },
         me: { name, score: 0, alive: false, x: 0, y: 0, angle: 0, respawnLeft: 0, respawnTotal: RESPAWN_TICKS / TICK_RATE, death: undefined },
         laser: { owned: true, left: 0, cooldown: LASER_COOLDOWN_TICKS / TICK_RATE, shots: 1 },
-        // 13 s, the epic's Rules, until #79 brings MISSILE_COOLDOWN_TICKS.
-        missile: { owned: false, left: 0, cooldown: 13, shots: 1 },
+        missile: { owned: false, left: 0, cooldown: MISSILE_COOLDOWN_TICKS / TICK_RATE, shots: 1 },
         thrusters: 0, bubble: false,
         lock: undefined, candidate: false, threats: [], missileInbound: false,
         ships: [], top: [], pingMs: 0, notes: [],

@@ -270,7 +270,7 @@ function along(a: Point, b: Point, p: Point): number {
     return l2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0;
 }
 
-function drawHead(g: Graphics, from: Point, x: number, y: number, color: number, alpha: number): void {
+export function drawHead(g: Graphics, from: Point, x: number, y: number, color: number, alpha: number): void {
     const dx = x - from.x;
     const dy = y - from.y;
     const d = Math.hypot(dx, dy) || 1;

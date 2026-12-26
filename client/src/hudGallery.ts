@@ -1,6 +1,6 @@
 /**
  * Dev only (`/hud.html`, not in the build): the real HUD drawn from preset HudStates, one per
- * state in the design (#73), for side-by-side checks and screenshots. No server.
+ * state in the design (#98's Quiet), for side-by-side checks and screenshots. No server.
  *
  *   /hud.html?preset=armed&w=1216&h=684&at=1200
  *
@@ -9,8 +9,15 @@
  * `?list` prints the preset names.
  */
 import './style.css';
-import { Application, Assets, Container, Graphics, Sprite, type Spritesheet } from 'pixi.js';
-import { LASER_COOLDOWN_TICKS, LOCK_TICKS, TICK_RATE } from '@stroids/shared';
+import { Application, Assets, Container, Graphics, Sprite, Text, TextStyle, type Spritesheet } from 'pixi.js';
+import { DropKind } from '@stroids/shared';
+import { drawDropIcon, LABEL as DROP_LABEL } from './game/combat/DropIcon';
+import { bubblePhase, drawHex } from './game/combat/Bubble';
+import { drawHead } from './game/combat/BoltView';
+import { drawDart, drawTrail } from './game/combat/MissileView';
+import { FONT } from './game/font';
+import { safe } from './game/hud/layout';
+import { BUBBLE_RECHARGE_TICKS, LASER_COOLDOWN_TICKS, LOCK_TICKS, TICK_RATE } from '@stroids/shared';
 import { fontReady } from './game/font';
 import { Hud } from './game/hud/Hud';
 import { addNote, emptyHud, type HudShip, type HudState } from './game/hud/HudState';
@@ -22,6 +29,8 @@ import MobileControls from './game/controls/MobileControls';
 const Q = new URLSearchParams(location.search);
 const W = +(Q.get('w') ?? 1216), H = +(Q.get('h') ?? 684);
 const AT = Q.has('at') ? +Q.get('at')! : undefined;
+/** A pretend notch: `safe=l,t,r,b` in CSS px, as a phone's safe-area insets. */
+if (Q.has('safe')) [safe.left, safe.top, safe.right, safe.bottom] = Q.get('safe')!.split(',').map(Number);
 const LOCK_S = LOCK_TICKS / TICK_RATE, LASER_S = LASER_COOLDOWN_TICKS / TICK_RATE;
 
 interface Scene {
@@ -30,6 +39,8 @@ interface Scene {
     /** Rocks: world position, size 1 to 3, special. */
     rocks: Array<{ x: number; y: number; k: 1 | 2 | 3; special?: boolean }>;
     state: (s: HudState, t: number) => void;
+    /** The world's own effects (drops, bubbles, bolts, missiles), drawn in world units at scale `k`; returns the drops' names. */
+    fx?: (g: Graphics, nowMs: number, k: number) => Array<{ text: string; x: number; y: number }>;
     /** Keep the world distances on a phone too (else a phone sees the scene at half the distance, as the design does). */
     far?: boolean;
 }
@@ -47,7 +58,51 @@ const lock = (s: HudState, sh: HudShip, p: number, hit: number) => {
     s.lock = { kind: 'ship', id: sh.id, x: sh.x, y: sh.y, name: sh.name, progress: Math.min(1, p), locked: p >= 1, inCone: true, hit };
 };
 
+/** The busy fight (#98): you lock Vega (bubbled), your bolt on its way; Orion has locked you and its missile is coming; a drop and a special rock near. */
+const busyFx = (g: Graphics, nowMs: number, k: number) => {
+    drawHex(g, 0, 0, { phase: 'up', progress: 1, back: 1 }, nowMs);
+    drawHex(g, vega.x * k, vega.y * k, { phase: 'up', progress: 1, back: 1 }, nowMs);
+    drawHead(g, { x: 0, y: 0 }, 190 * k, -63 * k, PALETTE.mine, 1);
+    const mx = -150 * k, my = 70 * k, a = Math.atan2(-my, -mx), xs: number[] = [], ys: number[] = [];
+    for (let i = 0; i < 20; i++) {
+        xs.push(mx - Math.cos(a) * (19 - i) * 5 * k);
+        ys.push(my - Math.sin(a) * (19 - i) * 5 * k);
+    }
+    drawTrail(g, { xs, ys, seen: 0 }, PALETTE.danger);
+    drawDart(g, mx, my, a, PALETTE.danger);
+    drawDropIcon(g, DropKind.Laser, 130 * k, 150 * k, 1, 1);
+    return [{ text: DROP_LABEL[DropKind.Laser], x: 130 * k, y: 150 * k + 26 }];
+};
+
 const PRESETS: Record<string, Scene> = {
+    /** The busy fight: a drop, both bubbles, a special rock, your bolt and a missile at you. */
+    busy: {
+        ships: [{ ...vega, bubble: true }, orion], rocks: [...ROCKS, { x: 60, y: 120, k: 1, special: true }],
+        fx: busyFx,
+        state: (s) => {
+            s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.thrusters = 1; s.missile.owned = true; s.missile.left = 4.5; s.bubble = true;
+            lock(s, { ...vega, bubble: true }, 1.5, 52);
+            s.missileInbound = true;
+            s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 1, locked: true, since: 100 }];
+        },
+    },
+    /** Locked on by Orion, nothing of yours going on. */
+    lockedon: {
+        ships: [orion, { ...lyra, x: 230, y: 230 }], rocks: ROCKS,
+        state: (s) => { s.me.angle = 0.4; s.laser.left = 2.5; s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 1, locked: true, since: 100 }]; },
+    },
+    /** Your bubble down, refilling (BUBBLE_RECHARGE_TICKS), `at` ms into it. */
+    bubble: {
+        ships: [lyra], rocks: ROCKS,
+        fx: (g, nowMs) => {
+            const t = (AT ?? 0) / 1000 * 30;
+            drawHex(g, 0, 0, bubblePhase({ bubble: true, bubbleReadyTick: BUBBLE_RECHARGE_TICKS + 1000 }, 1000 + t), nowMs);
+            return [];
+        },
+        state: (s) => { s.me.angle = -0.5; s.bubble = true; },
+    },
+    /** CHARGING: Q pressed with the laser on its cooldown. */
+    charging: { ships: [lyra], rocks: ROCKS, state: (s, t) => { s.me.angle = -0.5; s.laser.left = 3.2; if (t >= 0 && !s.notes.length) addNote(s, 'CHARGING 3.2', PALETTE.mid, s.nowMs); } },
     /** Flying, nothing near: the cone at rest. */
     idle: { ships: [lyra], rocks: ROCKS, state: (s) => { s.me.angle = -0.5; } },
     /** Something lockable in the cone. */
@@ -57,7 +112,7 @@ const PRESETS: Record<string, Scene> = {
         ships: [vega, lyra], rocks: ROCKS,
         state: (s, t) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.left = 3.2; lock(s, vega, (t % (LOCK_S + 1)) / LOCK_S, 80); },
     },
-    /** Locked with the laser ready: Q FIRE. */
+    /** Locked with the laser ready: `Q  52%` over the target, Q boxed in the corner. */
     armed: {
         ships: [{ ...vega, bubble: true }, lyra], rocks: ROCKS,
         state: (s) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.thrusters = 2; s.missile.owned = true; s.missile.left = 6; lock(s, vega, 1.5, 52); s.bubble = true; },
@@ -72,7 +127,7 @@ const PRESETS: Record<string, Scene> = {
             s.top = [{ rank: 1, name: '[bot] Orion', score: 1480, you: false }, { rank: 2, name: 'YOU', score: 1240, you: true }, { rank: 3, name: '[bot] Atlas', score: 620, you: false }];
         },
     },
-    /** Someone is locking you (amber), filling over the 2 s. */
+    /** Someone is locking you: LOCKING, its arc filling over the 2 s, then LOCKED. */
     warning: {
         ships: [orion], rocks: ROCKS,
         state: (s, t) => { s.me.angle = 0.4; const p = Math.min(1, (t % (LOCK_S + 1)) / LOCK_S); s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: p, locked: p >= 1, since: 100 }]; },
@@ -122,7 +177,7 @@ const PRESETS: Record<string, Scene> = {
         ships: [orion], rocks: ROCKS,
         state: (s, t) => { s.me.alive = false; s.me.respawnLeft = Math.max(0, 3 - t); s.me.death = { cause: 'bolt', killer: '[bot] Orion' }; s.top = top(0).filter((r) => !r.you); },
     },
-    /** Locked with the laser ready, but the target has slipped out of the cone (the lock's grace): LOCKED, no FIRE. */
+    /** Locked with the laser ready, but the target has slipped out of the cone (the lock's grace): the chance dim, no Q. */
     grace: {
         ships: [vega, lyra], rocks: ROCKS,
         state: (s) => { s.me.angle = toward(vega.x, vega.y) + 0.9; s.laser.shots = 2; lock(s, vega, 1.5, 52); s.lock!.inCone = false; },
@@ -144,7 +199,7 @@ const PRESETS: Record<string, Scene> = {
         ships: [{ ...vega, x: 520, y: -320 }], rocks: ROCKS,
         state: (s) => { s.me.angle = toward(520, -320); s.candidate = true; lock(s, { ...vega, x: 520, y: -320 }, 0.6, 80); s.laser.left = 3; },
     },
-    /** Your lock on a violet rock up where the warning goes, while someone locks you (the cold start, #80). */
+    /** Your lock on a special rock up where the warning goes, while someone locks you (the cold start, #80). */
     warnrock: {
         far: true,
         ships: [{ ...orion, x: -420, y: 200, angle: -0.4 }], rocks: [...ROCKS, { x: 40, y: -275, k: 1, special: true }],
@@ -170,12 +225,12 @@ const PRESETS: Record<string, Scene> = {
             s.threats = [{ id: orion.id, name: orion.name, x: -620, y: 60, progress: 0.6, locked: false, since: 100 }];
         },
     },
-    /** Locked by a ship just off the top edge (#90's shots: its pointer under LOCKED BY). */
+    /** Locked by a ship just off the top edge (#90's shots: its pointer under LOCKED). */
     offtop: {
         ships: [{ ...orion, x: 60, y: -390, angle: Math.PI / 2 }], rocks: ROCKS,
         state: (s) => { s.me.angle = 0.4; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -390, progress: 1, locked: true, since: 100 }]; },
     },
-    /** The same with its missile on the way: MISSILE INBOUND's taller block. */
+    /** The same with its missile on the way: MISSILE's frame. */
     offtopm: {
         ships: [{ ...orion, x: 60, y: -390, angle: Math.PI / 2 }], rocks: ROCKS,
         state: (s) => { s.me.angle = 0.4; s.missileInbound = true; s.threats = [{ id: orion.id, name: orion.name, x: 60, y: -390, progress: 1, locked: true, since: 100 }]; },
@@ -230,8 +285,8 @@ const PRESETS: Record<string, Scene> = {
         ships: [{ ...orion, x: -410, y: 40, angle: 0 }], rocks: ROCKS,
         state: (s) => { s.me.angle = 2.6; s.threats = [{ id: orion.id, name: orion.name, x: -410, y: 40, progress: 1, locked: true, since: 100 }]; },
     },
-    /** Violet rocks among plain ones of the same size, near and far (#80: a phone in a bright room). */
-    violet: {
+    /** Special rocks among plain ones of the same size, near and far (#80: a phone in a bright room). */
+    special: {
         ships: [], rocks: [
             { x: -120, y: -60, k: 1, special: true }, { x: -60, y: -60, k: 1 }, { x: 0, y: -90, k: 1, special: true }, { x: 60, y: -60, k: 1 }, { x: 120, y: -60, k: 1, special: true },
             { x: -140, y: 90, k: 2 }, { x: -60, y: 100, k: 1, special: true }, { x: 40, y: 110, k: 3 }, { x: 140, y: 90, k: 1, special: true },
@@ -247,7 +302,7 @@ const PRESETS: Record<string, Scene> = {
             s.threats = [{ id: orion.id, name: orion.name, x: -330, y: 520, progress: 0.5, locked: false, since: 100 }];
         },
     },
-    /** Hit a rock that is still on your ship's spot, a big one, with a violet one by it. */
+    /** Hit a rock that is still on your ship's spot, a big one, with a special one by it. */
     rockdeath: {
         ships: [], rocks: [...ROCKS, { x: 20, y: 70, k: 3 }, { x: -40, y: 110, k: 1, special: true }],
         state: (s) => { s.me.alive = false; s.me.respawnLeft = 2.2; s.me.death = { cause: 'rock', killer: '' }; },
@@ -294,8 +349,12 @@ async function main(): Promise<void> {
     const rocks = new Container();
     const glows = new Container();
     world.addChild(stars, glows, rocks);
+    const fx = new Graphics();
+    const fxText = new Container();
+    world.addChild(fx, fxText);
     const gui = new Container();
     app.stage.addChild(world, gui);
+    const dropStyle = new TextStyle({ fontFamily: FONT, fontSize: 12, fill: 0xffffff, align: 'center', letterSpacing: 1, stroke: { color: 0x000000, width: 3 } });
     const hud = new Hud(world, world.getChildIndex(glows), gui);
     const fade = (x: number, y: number, r: number) => hud.rockAlpha(x + W / 2, y + H / 2, r, W, H);
     const placed: Array<{ sp: Sprite; r: number; lit?: Sprite[] }> = [];
@@ -330,7 +389,8 @@ async function main(): Promise<void> {
     }
 
     const s = emptyHud(W, H, touch, 'Nova');
-    const start = performance.now();
+    // Frozen frames start on a whole second, so pulses and flashes are at the same phase in every shot.
+    const start = AT !== undefined ? Math.floor(performance.now() / 1000) * 1000 : performance.now();
     app.ticker.add(() => {
         const now = AT !== undefined ? start + AT : performance.now();
         const t = (now - start) / 1000;
@@ -347,6 +407,14 @@ async function main(): Promise<void> {
         me.visible = s.me.alive;
         buttons?.setVisible(s.me.alive);
         hud.draw(s);
+        fx.clear();
+        fxText.removeChildren().forEach((c) => c.destroy());
+        for (const l of scene.fx?.(fx, now, K) ?? []) {
+            const tx = new Text({ text: l.text, style: dropStyle });
+            tx.anchor.set(0.5, 0);
+            tx.position.set(l.x, l.y);
+            fxText.addChild(tx);
+        }
         for (const { sp, r, lit } of placed) {
             sp.alpha = fade(sp.x, sp.y, r);
             // As the game does (AsteroidField): the glow and the bright overlay fade with the rock.

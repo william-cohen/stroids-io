@@ -81,7 +81,7 @@ export class MissileView {
     }
 }
 
-function drawTrail(g: Graphics, t: Trail, color: number): void {
+export function drawTrail(g: Graphics, t: Trail, color: number): void {
     const n = t.xs.length;
     for (let i = 1; i < n; i++) {
         const u = i / n;
@@ -92,7 +92,7 @@ function drawTrail(g: Graphics, t: Trail, color: number): void {
 }
 
 /** A dart pointing along `a` (radians; forward is (cos a, sin a), as in the sim). */
-function drawDart(g: Graphics, x: number, y: number, a: number, color: number): void {
+export function drawDart(g: Graphics, x: number, y: number, a: number, color: number): void {
     const fx = Math.cos(a);
     const fy = Math.sin(a);
     const nose = 9;

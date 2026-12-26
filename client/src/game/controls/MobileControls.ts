@@ -10,7 +10,7 @@ const KEY: Record<Button, ControlKey> = { laser: 'fire', missile: 'missile', lef
 /**
  * The phone's buttons (#73): LASER and MISSILE above `<` `>` and `^`, outline only over a 55%
  * black fill, so their text survives a rock drifting behind. A held button fills. What the weapon
- * buttons say (the cooldown bars, READY) is drawn by the HUD on top of these.
+ * buttons say (the charge line, READY) is drawn by the HUD on top of these (#98).
  */
 class MobileControls extends Controls {
     private readonly root = new Container();

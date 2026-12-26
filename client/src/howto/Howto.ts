@@ -1,4 +1,4 @@
-import { LOCK_TICKS, TICK_RATE, type InputBits } from '@stroids/shared';
+import { BUBBLE_RECHARGE_TICKS, LASER_COOLDOWN_TICKS, LOCK_TICKS, TICK_RATE, type InputBits } from '@stroids/shared';
 import { FONT } from '../game/font';
 import { isPhone, safe } from '../game/hud/layout';
 import { HowtoState } from './state';
@@ -93,20 +93,22 @@ class ShipCard {
 
     constructor({ canvas, mobile }: HowtoContext) {
         const line = (keys: string, what: string) => `<div class="line"><span class="keys">${keys}</span>${what}</div>`;
+        // The times from the rules themselves, so the card follows them.
+        const s = (ticks: number) => `${+(ticks / TICK_RATE).toFixed(1)} s`;
         const controls = mobile
-            ? line(kbd('^'), 'hold to thrust') + line(kbd('&lt;') + kbd('&gt;'), 'hold to turn') + line(kbd('LASER'), 'fire, once locked')
-                + line(kbd('MISSILE'), 'if you have one: it homes')
-            : line(kbd('W') + arrow('up'), 'thrust') + line(kbd('A') + kbd('D'), 'turn') + line(kbd('Q'), 'fire the laser, once locked')
-                + line(kbd('E'), 'a missile, if you have one: it homes');
+            ? line(kbd('^'), 'hold to thrust') + line(kbd('&lt;') + kbd('&gt;'), 'hold to turn')
+                + line(kbd('LASER'), `fire, once locked; ready again in ${s(LASER_COOLDOWN_TICKS)}`) + line(kbd('MISSILE'), 'if you have one: it homes')
+            : line(kbd('W') + arrow('up'), 'thrust') + line(kbd('A') + kbd('D'), 'turn')
+                + line(kbd('Q'), `fire the laser, once locked; ready again in ${s(LASER_COOLDOWN_TICKS)}`) + line(kbd('E'), 'a missile, if you have one: it homes');
         this.el.className = 'howto-b';
         this.el.setAttribute('role', 'note');
         this.el.style.fontFamily = `"${FONT}", monospace`;
         this.el.innerHTML = `
             <div class="title">HOW TO PLAY</div>
             ${controls}
-            <div class="rule">Point your nose at a ship: in the green cone for ${LOCK_TICKS / TICK_RATE} s, it locks on.</div>
-            <div class="rule">One hit kills, rocks too. Dying loses your upgrades.</div>
-            <div class="rule">Shoot a <span class="violet">violet rock</span> and fly into its drop: more bolts, a shield, speed, missiles.</div>
+            <div class="rule">Point your nose at a ship: in the dotted cone for ${s(LOCK_TICKS)}, it locks on. READY and <span class="mine">Q</span> mean a shot will go.</div>
+            <div class="rule">One hit kills, rocks too. Dying loses your upgrades. <span class="danger">Red</span> is aimed at you.</div>
+            <div class="rule">Shoot a <span class="mine">glowing rock with a ring</span> and fly into its drop: more bolts, a <span class="shield">shield</span> (back ${s(BUBBLE_RECHARGE_TICKS)} after a hit), speed, missiles.</div>
             <div class="go">thrust and you're off <span class="arrow">&gt;</span></div>
             <button class="x" aria-label="Close">x</button>`;
         const x = this.el.querySelector('.x') as HTMLButtonElement;
@@ -115,12 +117,17 @@ class ShipCard {
             x.blur();
         });
         // Up and to the right of the ship (the camera keeps it at the canvas's centre); on a phone,
-        // or in any window too narrow for that, centred near the top.
+        // or in any window too narrow for that, centred near the top. A phone on its side has it right
+        // of the ship, from the top, clear of the buttons. Never taller than the room left: it scrolls.
         place(this.el, canvas, (r) => {
-            const w = Math.min(330, r.width - 32);
-            return mobile || isPhone(r.width)
-                ? { left: r.left + (r.width - w) / 2, top: r.top + 150, width: w }
-                : { left: r.left + r.width / 2 + 96, top: r.top + r.height / 2 - 96, width: w };
+            const w = Math.min(330, r.width - 32), side = mobile && !isPhone(r.width);
+            const p = side ? { left: r.left + r.width / 2 + 60, top: r.top + Math.max(14, safe.top), width: w }
+                : mobile || isPhone(r.width) ? { left: r.left + (r.width - w) / 2, top: r.top + Math.max(150, safe.top + 40), width: w }
+                    : { left: r.left + r.width / 2 + 96, top: r.top + Math.max(14, Math.min(r.height / 2 - 96, r.height - 14 - this.el.offsetHeight)), width: w };
+            // Touch buttons take the foot of a phone: 14 px, the movement row (62), 8 and the weapons (54).
+            const foot = mobile ? Math.max(14, safe.bottom) + 62 + 8 + 54 + 8 : 14;
+            this.el.style.maxHeight = `${Math.max(120, r.bottom - foot - p.top)}px`;
+            return p;
         });
         document.body.appendChild(this.el);
     }

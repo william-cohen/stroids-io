@@ -9,7 +9,7 @@ import { Shape } from './draw';
 import { circleInRect, cornerRect, isPhone, quietRects, rockAlpha, top3Rect, warnRect, warnY, type Rect } from './layout';
 
 /**
- * The HUD (#73, BC1 "Cone"), drawn over the game with no panels: the lock cone round your ship
+ * The HUD (#98's "Quiet", #100), drawn over the game with no panels: the lock cone round your ship
  * (under the sprites), your lock on its target, the marks of anyone locking you and the warning,
  * name tags, the feedback slot, the corner block, the top 3 and the death screen.
  *
