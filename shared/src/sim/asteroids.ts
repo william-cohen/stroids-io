@@ -31,6 +31,14 @@ const HALF_TORUS = TORUS_SIZE / 2;
 /** Radius of an asteroid by size class (1 to 3): `radius = RADIUS_BY_SIZE[size]`. From the 2019 Java server. */
 const RADIUS_BY_SIZE = [0, 10, 15, 25];
 
+/** The radius of the smallest rocks (size 1, a third of the field): the ones a shield bubble stops (#112). */
+export const SMALL_ROCK_RADIUS = RADIUS_BY_SIZE[1];
+
+/** Whether rock `i` of `field` is a small one. */
+export function isSmallRock(field: AsteroidField, i: number): boolean {
+    return field.radius[i] === SMALL_ROCK_RADIUS;
+}
+
 /** The biggest asteroid radius there is. */
 const MAX_ROCK_RADIUS = RADIUS_BY_SIZE[3];
 

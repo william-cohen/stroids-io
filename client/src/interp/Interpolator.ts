@@ -204,6 +204,7 @@ function blend(a: ShipState, b: ShipState, u: number, span: number, to: ShipStat
     to.shieldLinger = a.shieldLinger;
     to.bubble = a.bubble;
     to.bubbleReadyTick = a.bubbleReadyTick;
+    to.rammed = a.rammed;
 }
 
 function hermite(a: ShipState, b: ShipState, u: number, span: number, to: ShipState): void {

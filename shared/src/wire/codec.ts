@@ -13,7 +13,7 @@
  *   Snapshot  [0]=4  [1] u32 tick  [5] u32 ackSeq  [9] i8 inputLead
  *                    [10] 3 x (u16 id, u32 score)  [28] u16 yourRank                  the top 3 (20 bytes)
  *                    [30] u8 lockKind  [31] u16 lockId  [33] u32 lockSince
- *                    [37] Ship you  [70] u16 count  [72] count x (u16 id, u8 threat, Ship)
+ *                    [37] Ship you  [72] u16 count  [74] count x (u16 id, u8 threat, Ship)
  *                    then u16 missiles, missiles x Missile (17 bytes: u16 id, u16 shooter, u16 target,
  *                    f32 x, f32 y, u16 angle, u8 age)
  *   Enter     [0]=5  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship came into view
@@ -29,12 +29,13 @@
  *   DropTaken [0]=13 [1] u16 id  [3] u16 ship  [5] u32 tick                                       9 bytes
  *   MissileGone [0]=14 [1] u16 id  [3] u16 shooter  [5] u32 tick  [9] f32 x  [13] f32 y  [17] u8 why  [18] u16 struck   20 bytes
  *
- *   Ship (33 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
+ *   Ship (35 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
  *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace, bit 3 = shielded,
  *                              bit 4 = missile, bit 5 = bubble),
  *                    u32 respawnTick, u32 score,
  *                    u8 shieldLinger (ticks of shield left once the first thrust has come; 0 until then),
- *                    u8 gear (bits 0-1 lasers, bits 2-3 thrusters), u32 bubbleReadyTick
+ *                    u8 gear (bits 0-1 lasers, bits 2-3 thrusters), u32 bubbleReadyTick,
+ *                    u16 rammed (the rock the bubble stopped, #112; 0xffff none)
  *
  *   Missile (17 bytes)  u16 id, u16 shooter, u16 target, f32 x, f32 y, u16 angle, u8 age (tick - born)
  *
@@ -111,9 +112,10 @@ import { DropKind, type Drop } from '../sim/drops';
  * Welcome and reloads, rather than reconnecting forever with frames it can't read.
  * 1: before #74 (no byte for it). 2: the lock (#74). 3: the laser (#76). 4: the top 3 (#83). 5: drops (#77).
  * 6: view lag on Input (#88). 7: missiles (#79). 8: the bubble is down 5 s, not 3 (#101). 9: Rename and Renamed (#109).
- * 10: no laserReady or missileReady: the lock is the charge (#111).
+ * 10: a ship's `rammed` rock (#112).
+ * 11: no laserReady or missileReady: the lock is the charge (#111).
  */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 export const MsgType = {
     Hello: 1,
@@ -145,7 +147,9 @@ export const NO_INPUT_LEAD = 127;
 
 export const INPUT_BYTES = 11;
 export const WELCOME_BYTES = 20;
-export const SHIP_BYTES = 33;
+export const SHIP_BYTES = 35;
+/** `rammed` on the wire when there is none. */
+const NO_ROCK = 0xffff;
 export const DIED_BYTES = 18;
 export const SHOT_BYTES = 17;
 export const EFFECT_BYTES = 8;
@@ -375,6 +379,7 @@ function writeShip(v: DataView, at: number, s: ShipState): void {
     v.setUint8(at + 27, s.shieldLinger);
     v.setUint8(at + 28, s.lasers | (s.thrusters << 2));
     v.setUint32(at + 29, s.bubbleReadyTick, true);
+    v.setUint16(at + 33, s.rammed < 0 ? NO_ROCK : s.rammed, true);
 }
 
 function readShip(v: DataView, at: number): ShipState | null {
@@ -386,6 +391,7 @@ function readShip(v: DataView, at: number): ShipState | null {
     const flags = v.getUint8(at + 18);
     const shieldLinger = v.getUint8(at + 27);
     const gear = v.getUint8(at + 28);
+    const rammed = v.getUint16(at + 33, true);
     const lasers = gear & 3;
     const thrusters = (gear >> 2) & 3;
     if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 63 || shieldLinger > SHIELD_LINGER_TICKS) return null;
@@ -395,6 +401,7 @@ function readShip(v: DataView, at: number): ShipState | null {
         thrusting: (flags & 1) !== 0, alive: (flags & 2) !== 0, grace: (flags & 4) !== 0, shielded: (flags & 8) !== 0,
         respawnTick: v.getUint32(at + 19, true), score: v.getUint32(at + 23, true), shieldLinger,
         lasers, thrusters, missile: (flags & 16) !== 0, bubble: (flags & 32) !== 0, bubbleReadyTick: v.getUint32(at + 29, true),
+        rammed: rammed === NO_ROCK ? -1 : rammed,
     };
 }
 

@@ -310,6 +310,52 @@ describe('Combat: special rocks', () => {
         expect(w2.combat.lockOf(a)).toMatchObject({ kind: LockKind.Ship, id: 2, since: w2.t });
     });
 
+    it('a rock our bubble stopped (#112) neither spends nor restarts the charge, and the lock moves on once it breaks (#111)', () => {
+        const a = ship(1, 0, 0);
+        const b = ship(2, 0, 0);
+        b.ship.alive = false;
+        const w = world([a, b], 500);
+        const { special } = rocks(w.field, 2);
+        const players = new Set([a, b]);
+        const sent: number[] = [];
+        const toA: number[] = [];
+        const send = (p: P, msg: ArrayBuffer) => { sent.push(new Uint8Array(msg)[0]); if (p === a) toA.push(new Uint8Array(msg)[0]); };
+        const tracking = follow(w, a, special);
+        w.runTo(2 + LOCK_TICKS, tracking);
+        expect(w.combat.lockOf(a)).toMatchObject({ kind: LockKind.Rock, id: special, since: 2 });
+        // The bubble stops it: it breaks TELEGRAPH_TICKS on. Q is held on the full lock all the while.
+        const t0 = w.t;
+        w.combat.rammed(special, t0, players, send);
+        expect(new Set(sent)).toEqual(new Set([MsgType.RockBroken]));
+        a.lastBits = INPUT_FIRE_LASER;
+        const shots = () => toA.filter((m) => m === MsgType.Shot).length;
+        let lost = -1;
+        for (let t = t0 + 1; t <= t0 + TELEGRAPH_TICKS + LOCK_GRACE_TICKS + 4; t++) {
+            if (t % SNAPSHOT_EVERY === 0) w.runTo(t, tracking);
+            w.combat.fire(players, t, send);
+            const lock = w.combat.lockOf(a);
+            if (lock.kind === LockKind.Rock && lock.id === special) expect(lock.since, `t ${t}`).toBe(2); // not spent, not restarted
+            else if (lost < 0) lost = t;
+        }
+        expect(shots()).toBe(0);
+        // Gone at the break, the lock lets go after its grace.
+        expect(lost).toBeGreaterThan(t0 + TELEGRAPH_TICKS);
+        expect(lost).toBeLessThanOrEqual(t0 + TELEGRAPH_TICKS + LOCK_GRACE_TICKS + SNAPSHOT_EVERY);
+        // A ship in the arc then locks from nothing, and Q fires at it once that lock is full.
+        Object.assign(b.ship, { alive: true });
+        const t1 = w.t + SNAPSHOT_EVERY;
+        const ahead = (t: number) => { tracking(t); placeOff(b, a, 0, 250); };
+        w.runTo(t1, ahead);
+        expect(w.combat.lockOf(a)).toMatchObject({ kind: LockKind.Ship, id: 2, since: t1 });
+        for (let t = t1 + 1; t <= t1 + LOCK_TICKS; t++) {
+            if (t % SNAPSHOT_EVERY === 0) w.runTo(t, ahead);
+            w.combat.fire(players, t, send);
+            if (t < t1 + LOCK_TICKS) expect(shots(), `t ${t}`).toBe(0);
+        }
+        expect(shots()).toBe(1);
+        expect(w.combat.lockOf(a).since).toBe(t1 + LOCK_TICKS);
+    });
+
     it("can't lock a special rock outside the walls", () => {
         const field = makeField(ASTEROID_SEED);
         const p: Point = { x: 0, y: 0 };

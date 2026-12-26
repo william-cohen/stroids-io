@@ -120,7 +120,7 @@ class ShipCard {
             ${controls}
             <div class="rule">Point your nose at a ship and hold it in the dotted cone: the lock charges your weapons, and each shot starts it again. ${mobile ? 'READY on the button means' : 'READY, and <span class="mine">Q</span> over the target, mean'} a shot will go.</div>
             <div class="rule">One hit kills, rocks too. Dying loses your upgrades. <span class="danger">Red</span> is aimed at you.</div>
-            <div class="rule">Shoot a <span class="mine">glowing rock with a ring</span> and fly into its drop: more bolts, a <span class="shield">shield</span> (back ${s(BUBBLE_RECHARGE_TICKS)} after a hit), speed, missiles. Your ${SHIELD_SIGN} shield and ${THRUST_SIGN} speed show by your score.</div>
+            <div class="rule">Shoot a <span class="mine">glowing rock with a ring</span> and fly into its drop: more bolts, a <span class="shield">shield</span> (it stops a bolt or a small rock, then is back ${s(BUBBLE_RECHARGE_TICKS)} later), speed, missiles. Your ${SHIELD_SIGN} shield and ${THRUST_SIGN} speed show by your score.</div>
             <div class="go">thrust and you're off <span class="arrow">&gt;</span></div>
             <button class="x" aria-label="Close">x</button>`;
         const x = this.el.querySelector('.x') as HTMLButtonElement;

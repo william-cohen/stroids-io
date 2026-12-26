@@ -4,7 +4,7 @@ import { Viewport } from 'pixi-viewport';
 import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
-    ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, asteroidsNear, makeNearIndex,
+    ANGLE_UNITS, BUBBLE_RECHARGE_TICKS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, asteroidsNear, makeNearIndex, rockTaken, TELEGRAPH_TICKS,
     decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeMissileGone, decodeRenamed, decodeRockBroken, decodeShot, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, encodeRename, messageType,
     type Snapshot,
 } from '@stroids/shared';
@@ -310,6 +310,23 @@ class Game {
             });
         }
 
+        /** The last rock our bubble was shown stopping, and on which tick (#112). */
+        const shownRam = { index: -1, tick: -1 };
+
+        /**
+         * The rock to hide (#112): the one our bubble stopped, as prediction has it now. Once we are dead (killed
+         * after the touch) the one we were shown shattering stays hidden while it is due to break, so it doesn't come
+         * back where we died until the break takes it; one the server never broke (killed on the touch tick) shows again.
+         */
+        function rammedShown(): number {
+            const state = session.predictor.state;
+            if (state.alive) return state.rammed;
+            const field = session.field;
+            const tick = session.clock.currentTick();
+            const i = shownRam.index;
+            return field && i >= 0 && i < field.count && tick < shownRam.tick + TELEGRAPH_TICKS + 1 && rockTaken(field, i, tick) ? i : -1;
+        }
+
         /** Bolts and rock breaks, once the session has a field. */
         function drawLaser(tick: number, now: number, dt: number): void {
             const field = session.field;
@@ -324,6 +341,16 @@ class Game {
                 feed.onShot(s, session);
                 bolts.addShot(s, scene);
             });
+            // Our bubble stopped a rock (#112): it shatters at once on our screen, before any break of it is taken.
+            const state = session.predictor.state;
+            if (state.alive && state.rammed >= 0) {
+                const at = state.bubbleReadyTick - BUBBLE_RECHARGE_TICKS;
+                if (state.rammed !== shownRam.index || at !== shownRam.tick) {
+                    shownRam.index = state.rammed;
+                    shownRam.tick = at;
+                    bolts.ram(state.rammed, at, scene);
+                }
+            }
             session.takeBreaks((b) => bolts.addBreak(b, scene));
             bolts.update(dt, scene);
             session.takeBursts((b) => missileView.burst(b, you));
@@ -379,7 +406,8 @@ class Game {
                     if (live) drawEnemies();
                     // Rocks at the predicted tick: the same moment the local ship is drawn at.
                     const tick = session.clock.currentTick();
-                    asteroids?.update(tick, camera, rockAlpha, now);
+                    // The rock our bubble stopped is shattered on our screen from the touch (#112), whole in the field until its break.
+                    asteroids?.update(tick, camera, rockAlpha, now, live ? rammedShown() : -1);
                     if (live && session.welcome) {
                         bubbles.draw(pose, session.welcome.you, session.interp, tick, session.clock.interpTick(now), now);
                         dropsView.draw(session, pose, session.welcome.you, session.interp, tick, session.clock.interpTick(now), now);

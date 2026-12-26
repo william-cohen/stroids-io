@@ -318,7 +318,9 @@ export class HudFeed {
             const track = session.interp.get(id);
             return track?.drawn && track.pose.alive ? track.pose : undefined;
         }
-        if (id >= field.count) return undefined;
+        // The rock our bubble stopped is gone from our screen at the touch (#112): no reticle on it, though the
+        // server holds the lock till the rock breaks and its grace runs out (and Q on it fires nothing).
+        if (id >= field.count || id === session.predictor.state.rammed) return undefined;
         asteroidAt(field, id, tick, this.p);
         return this.p;
     }
