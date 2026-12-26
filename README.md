@@ -180,7 +180,9 @@ workerd (a golden-hash test checks this).
   load runs use `BOTS=0`. They never count toward `MAX_PLAYERS`. How hard they fight is two numbers side by side in
   `bots.ts`: `BOT_FIRE_PAUSE` (the ticks a bot waits after a shot, on top of its aim) and
   `FIGHT_CHANCE_BASE`/`FIGHT_CHANCE_AGGRESSION` (how often one picks a fight); `worker/test/balance.test.ts`
-  measures a change (`BAL_WORLDS=48 BAL_SECONDS=300 npx vitest run test/balance.test.ts` in `worker/`).
+  measures a change (`BAL_WORLDS=48 BAL_SECONDS=300 npx vitest run test/balance.test.ts` in `worker/`), and
+  `worker/test/company.test.ts` what one person alone meets: how soon a bot is on screen, how many, and the load
+  (`COMPANY_WORLDS=48 COMPANY_BOTS=16,18 COMPANY_TIME=1 npx vitest run test/company.test.ts`).
 - **Locks** are the server's (`worker/src/Combat.ts`): hold a ship or a special rock in your 60° arc within 600
   for 2 s. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
   and the server tests ship targets where your screen drew them, from a 16-tick history of positions, up to
