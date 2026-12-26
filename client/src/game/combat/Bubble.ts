@@ -2,6 +2,7 @@ import { Graphics, type Container } from 'pixi.js';
 import { BUBBLE_RECHARGE_TICKS, type ShipState } from '@stroids/shared';
 import type { Interpolator } from '../../interp/Interpolator';
 import type { Pose } from '../../predict/Predictor';
+import { PALETTE } from '../hud/palette';
 
 /**
  * The shield bubble on screen (#78), as #73 settled it: a 34 px blue hexagon that turns slowly; when
@@ -11,7 +12,7 @@ import type { Pose } from '../../predict/Predictor';
  * from the ship's state and the tick it is drawn at, so nothing about it is sent or predicted
  * separately.
  */
-const BLUE = 0x5ab4ff;
+const BLUE = PALETTE.shield;
 const HEX_R = 34;
 /** The hit flash (0.25 s), the white of it, then the refill arc shows the recharge. */
 export const POP_TICKS = 7.5;

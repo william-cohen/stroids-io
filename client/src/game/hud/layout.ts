@@ -14,14 +14,14 @@ export const isPhone = (w: number): boolean => w < PHONE_WIDTH;
  */
 export const warnY = (w: number, h: number, slot = 0): number => (isPhone(w) ? 112 : Math.round(h * 0.12)) + slot * (isPhone(w) ? 150 : 130);
 
-/** The warning's words, round its first line at `y`: half as wide as it may grow, and its two lines. */
-export const warnRect = (w: number, y: number): Rect => (isPhone(w) ? [20, y - 22, w - 20, y + 50] : [w / 2 - 330, y - 30, w / 2 + 330, y + 56]);
+/** The warning's one word round `y` (MISSILE's frame the widest), and a `+n` under it. */
+export const warnRect = (w: number, y: number): Rect => (isPhone(w) ? [w / 2 - 110, y - 20, w / 2 + 110, y + 34] : [w / 2 - 150, y - 26, w / 2 + 150, y + 42]);
 
-/** The desktop corner block: name, score, the weapon rows, thrusters. */
-export const cornerRect = (h: number): Rect => [0, h - M - KEY - 64 - 46, 400, h];
+/** The desktop corner: the score and a line for each weapon. */
+export const cornerRect = (h: number): Rect => [0, h - M - 90, 320, h];
 
-/** The desktop top 3: title, three rows and your own. */
-export const top3Rect = (w: number): Rect => [w - M - 290, 0, w, 156];
+/** The desktop top 3: three rows and your own. */
+export const top3Rect = (w: number): Rect => [w - M - 210, 0, w, 96];
 
 /** Whether a circle at (x, y) of radius r touches rectangle `b`. */
 export function circleInRect(b: Rect, x: number, y: number, r: number): boolean {
@@ -43,8 +43,8 @@ export type Rect = [number, number, number, number];
  */
 export function quietRects(w: number, h: number, slot = 0, dead = false): Rect[] {
     const warn = warnRect(w, warnY(w, h, slot)), extra: Rect[] = dead ? [deathRect(w, h)] : [];
-    if (isPhone(w)) return [[0, 0, 230, 110], [w - 260, 0, w, 66], [0, h - 200, w, h], warn, ...extra];
-    return [[0, h - M - KEY - 64 - 40, 440, h], [w - M - 300, 0, w, 112], [w - 80, h - 80, w, h], warn, ...extra];
+    if (isPhone(w)) return [[0, 0, 170, 56], [w - 260, 0, w, 44], [0, h - 200, w, h], warn, ...extra];
+    return [cornerRect(h), top3Rect(w), [w - 80, h - 80, w, h], warn, ...extra];
 }
 
 /**

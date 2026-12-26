@@ -99,7 +99,7 @@ const PRESETS: Record<string, Scene> = {
     /** The same lock just dropped, the ship still there out of the cone: LOST in the feedback slot. */
     lost: {
         ships: [{ ...orion, x: 230, y: 150, angle: Math.PI }], rocks: ROCKS,
-        state: (s, t) => { s.me.angle = -0.9; if (t >= 0 && !s.notes.length) addNote(s, 'LOST', PALETTE.grey, s.nowMs); },
+        state: (s, t) => { s.me.angle = -0.9; if (t >= 0 && !s.notes.length) addNote(s, 'LOST', PALETTE.mid, s.nowMs); },
     },
     /** A missile on its way to you (#79). */
     missile: {
@@ -112,11 +112,11 @@ const PRESETS: Record<string, Scene> = {
         state: (s, t) => {
             s.me.angle = -0.6; s.laser.shots = 3; s.missile.owned = true; s.thrusters = 3;
             s.laser.left = Math.max(0, 2 - t); s.missile.left = Math.max(0, 6.5 - t);
-            if (t > 2.6 && !s.notes.length) addNote(s, 'MISS', PALETTE.grey, s.nowMs);
+            if (t > 2.6 && !s.notes.length) addNote(s, 'MISS', PALETTE.mid, s.nowMs);
         },
     },
     /** Your bolt landed: KILL +250 in the slot. */
-    kill: { ships: [], rocks: ROCKS, state: (s, t) => { s.laser.left = LASER_S - 0.6; if (t >= 0 && !s.notes.length) addNote(s, 'KILL +250', PALETTE.green, s.nowMs); } },
+    kill: { ships: [], rocks: ROCKS, state: (s, t) => { s.laser.left = LASER_S - 0.6; if (t >= 0 && !s.notes.length) addNote(s, 'KILL +250', PALETTE.mine, s.nowMs); } },
     /** Shot down: the wait to respawn. */
     dead: {
         ships: [orion], rocks: ROCKS,

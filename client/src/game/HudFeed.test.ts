@@ -15,20 +15,54 @@ describe('Q with nothing to shoot at', () => {
         expect(words(f)).toEqual(['NO LOCK', 'NO LOCK']);
     });
 
-    it('says nothing when the shot goes (locked in the cone), while the laser charges, or while dead', () => {
+    it('says nothing when the shot goes (locked in the cone), or while dead', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         f.state.me.alive = true;
         f.state.lock = { kind: 'ship', id: 2, x: 0, y: 0, name: 'Orion', progress: 1, locked: true, inCone: true, hit: 80 };
         f.pressed(INPUT_FIRE_LASER, 0);
         f.pressed(0, 16);
-        f.state.lock = undefined;
-        f.state.laser.left = 3;
-        f.pressed(INPUT_FIRE_LASER, 32);
-        f.pressed(0, 48);
-        f.state.laser.left = 0;
         f.state.me.alive = false;
-        f.pressed(INPUT_FIRE_LASER, 64);
+        f.state.lock = undefined;
+        f.pressed(INPUT_FIRE_LASER, 32);
         expect(words(f)).toEqual([]);
+    });
+});
+
+describe('a weapon still charging', () => {
+    it('says CHARGING and its seconds left, before NO LOCK, locked or not', () => {
+        const f = new HudFeed(1280, 720, false, 'Nova');
+        f.state.me.alive = true;
+        f.state.laser.left = 3.14;
+        f.pressed(INPUT_FIRE_LASER, 0);
+        expect(words(f)).toEqual(['CHARGING 3.2']);
+        f.pressed(0, 16);
+        f.state.lock = { kind: 'ship', id: 2, x: 0, y: 0, name: 'Orion', progress: 1, locked: true, inCone: true, hit: 80 };
+        f.state.laser.left = 0.02;
+        f.pressed(INPUT_FIRE_LASER, 32);
+        expect(words(f)).toEqual(['CHARGING 0.1']);
+    });
+
+    it('once per press, and a new press takes the last one\'s place instead of stacking', () => {
+        const f = new HudFeed(1280, 720, false, 'Nova');
+        f.state.me.alive = true;
+        for (let i = 0; i < 6; i++) {
+            f.state.laser.left = 5 - i * 0.25;
+            f.pressed(INPUT_FIRE_LASER, i * 100);
+            f.pressed(INPUT_FIRE_LASER, i * 100 + 16); // still held
+            f.pressed(0, i * 100 + 50);
+        }
+        expect(words(f)).toEqual(['CHARGING 3.8']);
+    });
+
+    it('E charging says so too; without the launcher it is still NO MISSILE', () => {
+        const f = new HudFeed(1280, 720, false, 'Nova');
+        f.state.me.alive = true;
+        f.state.missile.left = 6;
+        f.pressed(INPUT_FIRE_MISSILE, 0);
+        f.pressed(0, 16);
+        f.state.missile.owned = true;
+        f.pressed(INPUT_FIRE_MISSILE, 32);
+        expect(words(f)).toEqual(['NO MISSILE', 'CHARGING 6.0']);
     });
 });
 
@@ -58,7 +92,7 @@ describe('E with nothing to fire', () => {
         expect(words(f)).toEqual(['NO LOCK', 'NO LOCK', 'NO LOCK']);
     });
 
-    it('says nothing when it fires (a ship locked, out of the cone too), while it reloads, or while dead', () => {
+    it('says nothing when it fires (a ship locked, out of the cone too), or while dead', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         f.state.me.alive = true;
         f.state.missile.owned = true;
@@ -66,10 +100,6 @@ describe('E with nothing to fire', () => {
         f.pressed(INPUT_FIRE_MISSILE, 0);
         f.pressed(0, 16);
         f.state.lock = undefined;
-        f.state.missile.left = 5;
-        f.pressed(INPUT_FIRE_MISSILE, 32);
-        f.pressed(0, 48);
-        f.state.missile.left = 0;
         f.state.me.alive = false;
         f.pressed(INPUT_FIRE_MISSILE, 64);
         f.state.missile.owned = false;

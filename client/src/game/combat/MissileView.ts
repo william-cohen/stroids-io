@@ -1,10 +1,11 @@
 import { Graphics, type Container } from 'pixi.js';
 import { ANGLE_UNITS, MissileEnd } from '@stroids/shared';
+import { PALETTE } from '../hud/palette';
 import type { DrawnMissile, MissileBurst } from '../../net/Session';
 
-/** The look from #73: red is what can kill you, green the rest. */
-const INBOUND = 0xff3b3b;
-const OTHER = 0x5dff8a;
+/** The HUD's colours (#98): red is what can kill you, the soft green the rest. */
+const INBOUND = PALETTE.danger;
+const OTHER = PALETTE.mine;
 /** Trail points kept per missile, one a frame. */
 const TRAIL_POINTS = 20;
 const BURST_MS = 450;

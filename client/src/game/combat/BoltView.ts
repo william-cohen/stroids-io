@@ -3,9 +3,9 @@ import { LockKind, ShotResult, asteroidAt, tookBolt, type AsteroidField, type Po
 import type { Interpolator } from '../../interp/Interpolator';
 import { PALETTE } from '../hud/palette';
 
-/** The HUD's colours (#73): a bolt aimed at us red, every other bolt green. */
-const AT_US = PALETTE.red;
-const BOLT = PALETTE.green;
+/** The HUD's colours (#98): a bolt aimed at us red, every other bolt the soft green. */
+const AT_US = PALETTE.danger;
+const BOLT = PALETTE.mine;
 const TRAIL = 70;
 /** A wide bolt passes this far to the side of its target, and flies on this long after. */
 const WIDE_OFFSET = 70;
@@ -20,7 +20,7 @@ const JUDGE_TICKS = 2;
 const STALE_BREAK_TICKS = 10;
 /** An absorbed bolt: six blue arcs pop out of the bubble over 0.5 s (#73). */
 const ABSORBED_MS = 500;
-const ABSORBED = PALETTE.blue;
+const ABSORBED = PALETTE.shield;
 
 /** Where the drawing is this frame: our own ship's pose and both timelines. */
 export interface Scene {

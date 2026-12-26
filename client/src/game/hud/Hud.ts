@@ -82,10 +82,9 @@ export class Hud {
         const at = lock ? toScreen(lock.x, lock.y) : undefined;
         const armed = s.laser.owned && s.laser.left <= 0 && !!lock?.inCone;
         const shared = !!lock && lock.kind === 'ship' && this.attackers.has(lock.id);
-        this.threats.draw(s.threats, s.missileInbound, mine, toScreen, s.nowMs, w, h, this.slot, shared ? lock!.id : undefined);
-        const warn = s.threats.length || s.missileInbound ? warnRect(w, warnY(w, h, this.slot)) : undefined;
-        this.reticle.draw(lock, at, armed, shared, s.nowMs, w, h, shared ? this.threats.pointers.get(lock!.id) : undefined, this.slot, warn);
-        this.tags.draw(s.ships, me, lock?.kind === 'ship' ? lock.id : undefined, this.attackers, toScreen, w, h, this.threats.pointers);
+        this.threats.draw(s.threats, s.missileInbound, mine, toScreen, s.nowMs, w, h, this.slot);
+        this.reticle.draw(lock, at, armed, shared, s.nowMs, w, h, shared ? this.threats.pointers.get(lock!.id) : undefined, this.slot);
+        this.tags.draw(s.ships, me, this.attackers, toScreen, w, h, this.threats.pointers);
         this.notes.draw(s.notes, mine, s.nowMs);
         // Your target, or a ship locking you, behind the corner block or the top 3: that text steps back to 30%.
         const behind = (box: Rect): boolean => {
@@ -120,17 +119,12 @@ export class Hud {
             });
         };
         const L = s.me.alive ? s.lock : undefined, at = L && toScreen(L.x, L.y);
-        // Your own target's ring and words count too (a violet rock is no ship).
+        // Your own target's ring, the chance over it and its tag under it count too (a special rock is no ship).
         const onReticle = (slot: number, margin: number): boolean => {
             if (!at) return false;
-            // The ring (44 closing to 30, smaller on a rock), the name over it and the two lines under it.
             const b = warnRect(w, warnY(w, h, slot)), r = (L!.locked ? 30 : 44) * (L!.kind === 'ship' ? 1 : 0.72);
-            // A target locking you too has the attacker's red ring (50) round it: its words sit outside that (Reticle).
-            const shared = L!.kind === 'ship' && attackers.has(L!.id), outer = shared ? 50 : r, nameY = at.y - (shared ? 70 : r + 16);
-            // A name with no room above goes under the words at a desktop's top edge, beside the ring on a phone.
-            const under = !!L!.name && !isPhone(w) && nameY < 14;
-            const beside = !!L!.name && isPhone(w) && nameY < 70;
-            const top = L!.name && !under && !beside ? nameY - 10 : at.y - outer, bottom = at.y + outer + 22 + 34 + 10 + (under ? 26 : 0);
+            // A target locking you too has the attacker's red ring (50) round it.
+            const outer = L!.kind === 'ship' && attackers.has(L!.id) ? 50 : r, top = at.y - outer - 24, bottom = at.y + outer + 40;
             return at.x + 60 + margin > b[0] && at.x - 60 - margin < b[2] && bottom + margin > b[1] && top - margin < b[3];
         };
         // What the warning must not cover (your target, a ship locking you) outranks a ship passing by:
@@ -152,9 +146,8 @@ export class Hud {
         return rockAlpha(this.rects, x, y, r);
     }
 
-    /** What it shows, for scripts (window.__stroids.hud()). */
     /** What the HUD says now, for scripts; `rebuilds` counts paths rebuilt since load (a still frame adds none). */
-    shown(): { warning: string; lock: { status: string; hit: string }; notes: string[]; corner: { score: string; name: string; lag: string }; rebuilds: number } {
+    shown(): { warning: string; lock: { status: string; hit: string }; notes: string[]; corner: { score: string; lag: string }; rebuilds: number } {
         return { warning: this.threats.warning, lock: this.reticle.shown, notes: this.notes.shown, corner: this.corner.shown, rebuilds: Shape.rebuilds };
     }
 }

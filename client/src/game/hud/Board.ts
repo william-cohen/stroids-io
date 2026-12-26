@@ -1,16 +1,16 @@
 import { Container } from 'pixi.js';
 import type { HudDeath, HudNote, HudShip, HudState, HudTopRow } from './HudState';
 import { Label, Line, Shape, TAU, arc, clamp, easeOut, fmt, measureText, namePieces, ring, sat } from './draw';
-import { M, circleInRect, cornerRect, isPhone, top3Rect } from './layout';
+import { M, circleInRect, cornerRect, isPhone, safe, top3Rect } from './layout';
 import { PALETTE as P } from './palette';
 
 /**
- * The top 3, top right: `TOP 3`, then rank, name (shrinking to fit) and score, you as YOU in
- * green, and your own row under them if you are outside. On a phone, one line: the leader.
+ * The top 3, top right, small and dim (#98): rank, name (shrinking to fit) and score, you as YOU in
+ * green, and your own row under them if you are outside. On a phone, one line: the leader. Inside
+ * a notch's safe area.
  */
 export class Top3 {
     private readonly parent = new Container();
-    private readonly title: Label;
     private readonly rows: Array<{ rank: Label; name: Line; score: Label }> = [];
     private readonly lead: Line;
     /** One digit's width at the row size, measured once the font is in. */
@@ -18,7 +18,6 @@ export class Top3 {
 
     constructor(parent: Container) {
         parent.addChild(this.parent);
-        this.title = new Label(this.parent, 1, 0);
         this.lead = new Line(this.parent, 0);
     }
 
@@ -26,19 +25,16 @@ export class Top3 {
     draw(top: readonly HudTopRow[], w: number, fade = 1): void {
         this.parent.alpha = isPhone(w) ? 1 : fade;
         if (isPhone(w)) {
-            this.title.hide();
             for (const r of this.rows) this.hideRow(r);
             const first = top[0];
             if (!first) return this.lead.hide();
-            const m = 14;
-            this.lead.set(first.you ? [['YOU LEAD', P.green]] : [['1  ', P.dim], ...namePieces(first.name, P.dim), ['  ' + fmt(first.score), P.dim]],
-                { size: 13, ax: 1, ls: 0.5, maxW: w - 2 * m - 150 }, w - m, m + 2);
+            const r = Math.max(14, safe.right), t = Math.max(14, safe.top);
+            this.lead.set(first.you ? [['YOU LEAD', P.mine]] : [['1  ', P.dim], ...namePieces(first.name, P.dim), ['  ' + fmt(first.score), P.dim]],
+                { size: 13, ax: 1, ls: 0.5, maxW: w - r - 14 - 150 }, w - r, t + 2);
             return;
         }
         this.lead.hide();
-        const x = w - M;
-        if (top.length) this.title.set('TOP 3', { size: 12, fill: P.dim, ls: 3 }, x, M);
-        else this.title.hide();
+        const x = w - Math.max(M, safe.right), y0 = Math.max(M, safe.top) - 4;
         while (this.rows.length < top.length) {
             // The rank is right-aligned on a one-digit rank's end, so 12 keeps the gap 1 has to the name.
             this.rows.push({ rank: new Label(this.parent, 1, 0), name: new Line(this.parent), score: new Label(this.parent, 1, 0) });
@@ -50,10 +46,10 @@ export class Top3 {
                 continue;
             }
             // Your own row from outside the three sits a little apart.
-            const y = M + 20 + i * 22 + (row.rank > 3 ? 6 : 0), c = row.you ? P.green : P.text;
-            r.rank.set(String(row.rank), { size: 16, fill: row.you ? P.green : P.dim }, x - 262 + (this.digit ||= measureText('0', 16, 0)), y);
-            r.name.set(row.you ? [['YOU', c]] : namePieces(row.name, c), { size: 16, ls: 1, maxW: 176 }, x - 238, y);
-            r.score.set(fmt(row.score), { size: 16, fill: c }, x - 2, y);
+            const y = y0 + i * 18 + (row.rank > 3 ? 4 : 0), c = row.you ? P.mine : P.dim;
+            r.rank.set(String(row.rank), { size: 13, fill: row.you ? P.mine : P.dim }, x - 192 + (this.digit ||= measureText('0', 13, 0)), y);
+            r.name.set(row.you ? [['YOU', c]] : namePieces(row.name, c), { size: 13, ls: 1, maxW: 130 }, x - 168, y);
+            r.score.set(fmt(row.score), { size: 13, fill: c }, x - 2, y);
         }
     }
 
@@ -65,8 +61,8 @@ export class Top3 {
 }
 
 /**
- * Names under other ships, dim, fading from 100% to 45% between 450 and 700 units away. None for
- * the ship you have locked (its name is on the reticle) or a ship off screen (it may get a pointer).
+ * Names under other ships, dim, fading from 100% to 45% between 450 and 700 units away; the ship you
+ * have locked keeps its tag (the reticle has no name). None for a ship off screen (it may get a pointer).
  */
 export class Tags {
     private readonly tags = new Map<number, { line: Line; seen: boolean }>();
@@ -74,10 +70,10 @@ export class Tags {
     constructor(private readonly parent: Container) {}
 
     /** `pointed`: the ships an edge pointer stands for this frame, which carries their name already. */
-    draw(ships: readonly HudShip[], me: { x: number; y: number; alive: boolean }, lockId: number | undefined, attackers: ReadonlySet<number>, toScreen: (x: number, y: number) => { x: number; y: number }, w: number, h: number, pointed: ReadonlyMap<number, unknown> = new Map()): void {
+    draw(ships: readonly HudShip[], me: { x: number; y: number; alive: boolean }, attackers: ReadonlySet<number>, toScreen: (x: number, y: number) => { x: number; y: number }, w: number, h: number, pointed: ReadonlyMap<number, unknown> = new Map()): void {
         for (const t of this.tags.values()) t.seen = false;
         for (const sh of ships) {
-            if (sh.id === lockId || pointed.has(sh.id)) continue;
+            if (pointed.has(sh.id)) continue;
             const at = toScreen(sh.x, sh.y);
             if (at.x < -30 || at.x > w + 30 || at.y < -30 || at.y > h + 30) continue;
             if (!me.alive && underDeath(at.x, at.y + 34, w, h)) continue;
@@ -162,14 +158,14 @@ export class Death {
         const d: HudDeath = me.death ?? { cause: 'rock', killer: '' };
         const left = `back in ${Math.max(0, me.respawnLeft).toFixed(1)} s`;
         if (!ph) {
-            const pieces = !d.killer ? [[headline(d), P.red] as [string, number]]
-                : [[d.cause === 'missile' ? 'MISSILE FROM ' : 'SHOT DOWN BY ', P.red] as [string, number], ...namePieces(d.killer, P.red)];
+            const pieces = !d.killer ? [[headline(d), P.danger] as [string, number]]
+                : [[d.cause === 'missile' ? 'MISSILE FROM ' : 'SHOT DOWN BY ', P.danger] as [string, number], ...namePieces(d.killer, P.danger)];
             this.what.set(pieces, { size: 28, ax: 0.5, ls: 2, st: 5, maxW: w - 32 }, cx, cy + 106);
             this.who.hide();
             this.back.set(left, { size: 17, fill: P.white, ls: 1, st: 4 }, cx, cy + 138, 0.9);
             return;
         }
-        this.what.set([[d.killer ? (d.cause === 'missile' ? 'MISSILE FROM' : 'SHOT DOWN BY') : headline(d), P.red]], { size: 24, ax: 0.5, ls: 2, st: 5 }, cx, cy + 92);
+        this.what.set([[d.killer ? (d.cause === 'missile' ? 'MISSILE FROM' : 'SHOT DOWN BY') : headline(d), P.danger]], { size: 24, ax: 0.5, ls: 2, st: 5 }, cx, cy + 92);
         if (d.killer) this.who.set(namePieces(d.killer, P.white), { size: 20, ax: 0.5, st: 4, maxW: w - 32 }, cx, cy + 120);
         else this.who.hide();
         this.back.set(left, { size: 16, fill: P.dim, st: 4 }, cx, cy + 148);

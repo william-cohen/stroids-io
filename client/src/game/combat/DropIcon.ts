@@ -1,8 +1,9 @@
 import type { Graphics } from 'pixi.js';
 import { DropKind } from '@stroids/shared';
+import { PALETTE } from '../hud/palette';
 
 /**
- * How a drop looks: the final design of #73 (BC1), written out from its spec. Everything about the
+ * How a drop looks: #73's design (BC1), in #98's colours (the soft green; the shield blue). Everything about the
  * look of a drop is in this file, so restyling it means changing only the glyphs, `COLORS` and
  * `drawDropIcon`.
  *
@@ -13,8 +14,8 @@ import { DropKind } from '@stroids/shared';
  *   thrusters three chevrons                missile  a rocket on the diagonal
  *   points    a cut gem
  */
-const GREEN = 0x5dff8a;
-const BLUE = 0x5ab4ff;
+const GREEN = PALETTE.mine;
+const BLUE = PALETTE.shield;
 export const COLORS: Record<DropKind, number> = {
     [DropKind.Laser]: GREEN,
     [DropKind.Thrusters]: GREEN,
