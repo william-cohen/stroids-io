@@ -149,7 +149,7 @@ describe('a rock death with a missile on us', () => {
         const session = {
             latest: undefined, field: undefined, welcome: { you: 1 },
             predictor: { state, pierceAt: () => 0 },
-            missileHud: () => ({ left: 0, cooldown: 13, inbound: { id: 5, x: 40, y: 0, shooter: 9 } }),
+            missileHud: () => ({ inbound: { id: 5, x: 40, y: 0, shooter: 9 } }),
             topNow: () => [], interp: new Map([[9, { id: 9, name: 'Orion', drawn: true, pose: { x: 300, y: 0, alive: true, bubble: false } }]]),
         } as unknown as Parameters<HudFeed['update']>[0];
         const f = new HudFeed(1280, 720, false, 'Nova');
@@ -170,7 +170,7 @@ describe("the corner's shield sign (#100)", () => {
         const session = {
             latest: undefined, field: undefined, welcome: { you: 1 },
             predictor: { state, pierceAt: () => 0 },
-            missileHud: () => ({ left: 0, cooldown: 13, inbound: undefined }),
+            missileHud: () => ({ inbound: undefined }),
             topNow: () => [], interp: new Map(),
         } as unknown as Parameters<HudFeed['update']>[0];
         const view = { center: { x: 0, y: 0 }, scale: { x: 1 } } as unknown as Parameters<HudFeed['update']>[2];
