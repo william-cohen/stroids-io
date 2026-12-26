@@ -3,7 +3,7 @@
 .howto-reopen.name-key { display: flex; align-items: center; justify-content: center; }
 .howto-reopen.name-key svg { width: 14px; height: 14px; display: block; }
 /* A thumb finds a 26 px key by its 44 px square. */
-@media (pointer: coarse) { .howto-reopen.name-key::after { content: ''; position: absolute; inset: -9px; } }
+@media (pointer: coarse) { .howto-reopen.name-key::after { content: ''; position: absolute; inset: -4px; } }
 
 .name-card {
     position: fixed; z-index: 25; box-sizing: border-box; width: 330px; padding: 14px 16px 16px; text-align: left;
@@ -59,6 +59,8 @@
 @media (max-width: 699px), (max-height: 500px) {
     .name-card.rename { left: 16px; right: 16px; top: max(10px, env(safe-area-inset-top)); width: auto; }
     .howto-reopen.name-key.up { visibility: hidden; }
+    /* The card has the top of the screen: the "?" would show through it. */
+    body.renaming .howto-reopen:not(.name-key) { visibility: hidden; }
 }
 /* A phone (upright): the screen sits high enough that the keyboard leaves it showing. */
 @media (max-width: 699px) {

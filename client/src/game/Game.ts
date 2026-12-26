@@ -25,6 +25,7 @@ import { MissileView } from './combat/MissileView';
 import { Hud } from './hud/Hud';
 import { addNote } from './hud/HudState';
 import { topRect, type Rect } from './hud/layout';
+import { PALETTE } from './hud/palette';
 import { HudFeed } from './HudFeed';
 import { readSafeArea } from './safeArea';
 import { checkProtocol } from '../net/protocol';
@@ -241,6 +242,8 @@ class Game {
             name = next;
             names.save(next);
             feed.state.me.name = next;
+            // Nothing else on screen says who you are: the feedback slot says it once.
+            addNote(feed.state, `NAME  ${next}`, PALETTE.light, performance.now());
             if (session) session.ownName = next;
             if (conn && helloName !== undefined) {
                 conn.send(encodeRename(next));

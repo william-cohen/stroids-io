@@ -93,6 +93,7 @@ export function makeRename(ctx: RenameContext): { readonly open: boolean; box():
         // Held keys and buttons are let go before the first letter is typed.
         ctx.onTyping(true);
         key.classList.add('up');
+        document.body.classList.add('renaming');
         card.open(ctx.current());
     }
 
@@ -101,6 +102,7 @@ export function makeRename(ctx: RenameContext): { readonly open: boolean; box():
         open = false;
         card.close();
         key.classList.remove('up');
+        document.body.classList.remove('renaming');
         ctx.onTyping(false);
     }
 

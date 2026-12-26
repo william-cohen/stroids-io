@@ -56,7 +56,14 @@ export class NameCard {
             this.syncCount();
         });
         // Typing replaces what is there (a tap on a phone only puts the caret in).
-        this.field.addEventListener('focus', () => setTimeout(() => this.field.setSelectionRange(0, this.field.value.length), 0));
+        // At once, and again a moment later for the browsers that move the caret after focus (only if nothing was typed meanwhile).
+        this.field.addEventListener('focus', () => {
+            const shown = this.field.value;
+            this.field.select();
+            setTimeout(() => {
+                if (this.field.value === shown) this.field.setSelectionRange(0, shown.length);
+            }, 0);
+        });
         this.field.addEventListener('compositionend', () => this.field.dispatchEvent(new Event('input')));
         // Nothing typed here reaches the game: not WASD, Q, E, the arrows or ?. The listeners on the document never see it.
         for (const type of ['keydown', 'keyup', 'keypress'] as const) {
