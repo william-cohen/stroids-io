@@ -58,7 +58,7 @@ function place(el: HTMLElement, canvas: HTMLCanvasElement, at: (r: DOMRect) => {
     window.addEventListener('resize', apply);
 }
 
-/** The "?" that brings the card back: bottom right on a desktop, top right under the leader on a phone. */
+/** The "?" that brings the card back: bottom right on a desktop, top right under the leader (or the top 3) on a phone. */
 function reopenButton(ctx: HowtoContext, toggle: () => void): HTMLButtonElement {
     const b = document.createElement('button');
     b.className = 'howto-reopen';
@@ -66,7 +66,9 @@ function reopenButton(ctx: HowtoContext, toggle: () => void): HTMLButtonElement 
     b.title = 'How to play (?)';
     b.setAttribute('aria-label', 'How to play');
     b.style.fontFamily = `"${FONT}", monospace`;
-    place(b, ctx.canvas, (r) => (isPhone(r.width) ? { left: r.right - Math.max(14, safe.right) - 26, top: r.top + 38 } : { left: r.right - 50, top: r.bottom - 50 }));
+    // A phone on its side has its buttons along the foot: the "?" goes up the right edge, under the top 3.
+    place(b, ctx.canvas, (r) => (isPhone(r.width) ? { left: r.right - Math.max(14, safe.right) - 26, top: r.top + 38 }
+        : ctx.mobile ? { left: r.right - Math.max(24, safe.right) - 26, top: r.top + Math.max(24, safe.top) + 76 } : { left: r.right - 50, top: r.bottom - 50 }));
     b.addEventListener('click', (e) => {
         e.stopPropagation();
         toggle();
@@ -106,7 +108,7 @@ class ShipCard {
         this.el.innerHTML = `
             <div class="title">HOW TO PLAY</div>
             ${controls}
-            <div class="rule">Point your nose at a ship: in the dotted cone for ${s(LOCK_TICKS)}, it locks on. READY and <span class="mine">Q</span> mean a shot will go.</div>
+            <div class="rule">Point your nose at a ship: in the dotted cone for ${s(LOCK_TICKS)}, it locks on. ${mobile ? 'READY on the button means' : 'READY, and <span class="mine">Q</span> over the target, mean'} a shot will go.</div>
             <div class="rule">One hit kills, rocks too. Dying loses your upgrades. <span class="danger">Red</span> is aimed at you.</div>
             <div class="rule">Shoot a <span class="mine">glowing rock with a ring</span> and fly into its drop: more bolts, a <span class="shield">shield</span> (back ${s(BUBBLE_RECHARGE_TICKS)} after a hit), speed, missiles.</div>
             <div class="go">thrust and you're off <span class="arrow">&gt;</span></div>
