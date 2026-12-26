@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INPUT_RIGHT, INPUT_THRUST, TICK_MS, encodeHello, encodeInput } from '@stroids/shared';
+import { BOT_TARGET } from '../src/bots';
 import { startSim, type NetOptions } from './netsim';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
@@ -407,9 +408,9 @@ describe('other ships over a simulated network (real World, real client Sessions
 });
 
 describe('with bots in the world (real World, real client Session)', () => {
-    it('a player alone with 16 bots predicts exactly as without: no correction, no late input, and the bots are drawn with their names', async () => {
+    it('a player alone with the full set of bots predicts exactly as without: no correction, no late input, and the bots are drawn with their names', async () => {
         for (const net of [{ lagMs: 150, jitterMs: 30 }, { lagMs: 300, jitterMs: 60 }]) {
-            const sim = await startSim({ bots: 16 });
+            const sim = await startSim({ bots: BOT_TARGET });
             const c = sim.join({ ...net, seed: 5 });
             sim.wander(c, 7);
             await sim.run(3000);
@@ -427,7 +428,7 @@ describe('with bots in the world (real World, real client Session)', () => {
             }, 250);
             await sim.run(120_000);
             clearInterval(sampler);
-            expect(sim.stats().bots).toBe(16);
+            expect(sim.stats().bots).toBe(BOT_TARGET);
             expect(c.session.lateInputs - late0).toBeLessThanOrEqual(2);
             expect(c.session.clock.resyncs).toBe(0);
             expect(Math.max(...c.errors)).toBe(0);

@@ -3,7 +3,7 @@ import {
     ASTEROID_SEED, INPUT_THRUST, LifeEvent, MsgType, RESPAWN_TICKS, asteroidsNear, encodeInput, killShip,
     decodeEnter, decodeSnapshot, decodeWelcome, encodeHello, messageType,
 } from '@stroids/shared';
-import { BOT_NAMES, BOT_TARGET, COMPANY_RANGE, PLACE_MIN, botsWanted } from '../src/bots';
+import { BOT_CROWD, BOT_NAMES, BOT_TARGET, COMPANY_RANGE, PLACE_MIN, botsWanted } from '../src/bots';
 import { MAX_CATCH_UP, MAX_PLAYERS, World } from '../src/World';
 
 interface Internals {
@@ -55,7 +55,7 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('how many bots', () => {
     it('is none for an empty world, BOT_TARGET up to four people, and one fewer for each person past that', () => {
-        expect([0, 1, 4, 5, 6, 19, 20, 21, 150].map((n) => botsWanted(n))).toEqual([0, 16, 16, 15, 14, 1, 0, 0, 0]);
+        expect([0, 1, 4, 5, 6, 19, 20, 21, 150].map((n) => botsWanted(n))).toEqual([0, 18, 18, 17, 16, 3, 2, 1, 0]);
         expect(botsWanted(1, 0)).toBe(0);
         expect(botsWanted(3, 5)).toBe(5);
         expect(botsWanted(7, 5)).toBe(2);
@@ -83,15 +83,15 @@ describe('the bots in a World', () => {
     it('the fifth person takes one bot out, and so on down to none', async () => {
         const s = await setup();
         const people = Array.from({ length: 4 }, (_, i) => s.join(`P${i}`));
-        expect(s.world.getStats().bots).toBe(16);
+        expect(s.world.getStats().bots).toBe(BOT_TARGET);
         const fifth = s.join('P4');
-        expect(s.world.getStats().bots).toBe(15);
-        for (let i = 5; i < 20; i++) s.join(`P${i}`);
-        expect(s.world.getStats()).toMatchObject({ players: 20, bots: 0 });
+        expect(s.world.getStats().bots).toBe(BOT_TARGET - 1);
+        for (let i = 5; i < BOT_TARGET + BOT_CROWD; i++) s.join(`P${i}`);
+        expect(s.world.getStats()).toMatchObject({ players: BOT_TARGET + BOT_CROWD, bots: 0 });
         // And back again as people leave.
         s.leave(fifth);
         for (const p of people) s.leave(p);
-        expect(s.world.getStats()).toMatchObject({ players: 15, bots: 5 });
+        expect(s.world.getStats()).toMatchObject({ players: BOT_TARGET + BOT_CROWD - 5, bots: 5 });
     });
 
     it('BOTS=0 makes none, whoever joins, and BOTS=n makes n', async () => {
@@ -110,7 +110,7 @@ describe('the bots in a World', () => {
     });
 
     it('bots never count toward the cap: a world full of people still fits them, and a person is refused only past MAX_PLAYERS', async () => {
-        const s = await setup({ MAX_PLAYERS: 30, BOTS: 16 });
+        const s = await setup({ MAX_PLAYERS: 30, BOTS: BOT_TARGET });
         const people = Array.from({ length: 30 }, () => s.join());
         expect(people.every((p) => p.got.id > 0)).toBe(true);
         expect(s.world.getStats()).toMatchObject({ players: 30, bots: 0 }); // 30 people crowd them out
@@ -119,7 +119,7 @@ describe('the bots in a World', () => {
         expect(over.got.closed).toBe(true);
         // With room for people (a cap of 6 and 3 on), the bots are all there and one more person fits.
         vi.useRealTimers();
-        const t = await setup({ MAX_PLAYERS: 6, BOTS: 16 });
+        const t = await setup({ MAX_PLAYERS: 6, BOTS: BOT_TARGET });
         const six = Array.from({ length: 6 }, () => t.join());
         expect(six.every((p) => p.got.id > 0)).toBe(true);
         expect(t.join().got.closed).toBe(true);
@@ -132,7 +132,7 @@ describe('the bots in a World', () => {
             const c = s.join();
             const me = c.ship()!;
             const index = (s.world as unknown as { lives: { index: Parameters<typeof asteroidsNear>[0] } }).lives.index;
-            expect(s.w.bots.size).toBe(16);
+            expect(s.w.bots.size).toBe(BOT_TARGET);
             for (const bot of s.w.bots) {
                 const d = Math.hypot(bot.ship.x - me.x, bot.ship.y - me.y);
                 expect(d).toBeGreaterThanOrEqual(PLACE_MIN);
@@ -149,12 +149,12 @@ describe('the bots in a World', () => {
         const s = await setup();
         s.join();
         const names = [...s.w.bots].map((b) => b.name);
-        expect(names.length).toBe(16);
+        expect(names.length).toBe(BOT_TARGET);
         for (const n of names) {
             expect(n.startsWith('[bot] ')).toBe(true);
             expect(BOT_NAMES).toContain(n.slice(6));
         }
-        expect(new Set(names).size).toBe(16);
+        expect(new Set(names).size).toBe(BOT_TARGET);
         expect(names.every((n) => n.length <= 16)).toBe(true); // a person's name can't be longer; the client has room for it
     });
 
@@ -173,7 +173,7 @@ describe('the bots in a World', () => {
         const s = await setup();
         const a = s.join();
         const botIds = [...s.w.bots].map((b) => b.id);
-        expect(new Set(botIds).size).toBe(16);
+        expect(new Set(botIds).size).toBe(BOT_TARGET);
         expect(botIds.every((id) => id !== a.got.id)).toBe(true);
         (s.world as unknown as { nextId: number }).nextId = botIds[0];
         const b = s.join();
@@ -208,7 +208,7 @@ describe('the bots in a World', () => {
         await vi.advanceTimersByTimeAsync(100);
         expect(s.world.getStats().graceGiven - before).toBe(alive);
         await vi.advanceTimersByTimeAsync(10_000);
-        expect(s.world.getStats()).toMatchObject({ lifeErrors: 0, bots: 16, players: 1, loopRunning: true });
+        expect(s.world.getStats()).toMatchObject({ lifeErrors: 0, bots: BOT_TARGET, players: 1, loopRunning: true });
     });
 
     it('runs the same every time: the same seed and the same joins give the same bots, tick for tick', async () => {
@@ -222,7 +222,7 @@ describe('the bots in a World', () => {
         const first = await run();
         const second = await run();
         expect(second).toEqual(first);
-        expect(first.length).toBe(16);
+        expect(first.length).toBe(BOT_TARGET);
     });
 
     it('behaves: over 4 worlds of 4 minutes rocks give them a minute or more, they sometimes die to rocks and to each other\'s bolts, and a person standing still sees one within 30 s', async () => {

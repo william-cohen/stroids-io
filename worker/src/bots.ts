@@ -18,7 +18,7 @@ import {
  */
 
 /** The bots wanted with at least one person on and four or fewer. `Env.BOTS` overrides it. */
-export const BOT_TARGET = 16;
+export const BOT_TARGET = 18;
 /** Each person past this many takes one bot's place. */
 export const BOT_CROWD = 4;
 
@@ -142,7 +142,8 @@ export const FORAGER_SHARE = 0.3;
  * The two numbers the balance table (#80, worker/test/balance.ts) set, side by side so either can be
  * turned on its own. Against 16 bots, a careful player-like bot lived a median 44 s before and about
  * 63 s with both; lives where it held no upgrade fell from 42% to 36%, and kills fell from 10 to
- * 7.6 a minute.
+ * 7.6 a minute. With 18 bots (#101) and the bubble back after 5 s the same player lived a median 55 s
+ * (62 s against 16 bots), and these numbers were left alone.
  */
 /**
  * Ticks (0.5 s) a bot waits after its lock closes before the laser, on top of its own reaction

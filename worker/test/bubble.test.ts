@@ -85,7 +85,7 @@ function tally(c: SimClient, fromTick: number) {
 
 /** Everyone owns a bubble (the dev loadout, at join and every respawn) and wanders under fire for `seconds`. */
 async function fight(net: NetOptions, opts: { players?: number; seconds?: number; seed?: number; everyMs?: number; ignoreLandings?: boolean } = {}) {
-    const { players = 6, seconds = 60, seed = 1, everyMs = 300 } = opts;
+    const { players = 6, seconds = 120, seed = 1, everyMs = 1000 } = opts;
     const sim = await startSim();
     const w = sim.world as unknown as Inside;
     const cs = Array.from({ length: players }, (_, i) => sim.join({ ...net, seed: 10 + i }));
@@ -161,8 +161,8 @@ describe('the bubble over a simulated network (real World, real client Sessions)
     it.for([
         { lagMs: 100, jitterMs: 20 },
         { lagMs: 300, jitterMs: 60 },
-    ])('bubbles that recharge and block again are predicted exactly, at $lagMs ms lag (a shot every 2 s)', { timeout: 120_000 }, async (net) => {
-        const r = await fight(net, { everyMs: 2000, seconds: 180 });
+    ])('bubbles that recharge and block again are predicted exactly, at $lagMs ms lag (a shot every 3.5 s)', { timeout: 120_000 }, async (net) => {
+        const r = await fight(net, { everyMs: 3500, seconds: 300 });
         console.log(JSON.stringify(r));
         expect(r.rechargedAndPopped).toBeGreaterThan(5);
         expect(r.missed + r.phantom + r.late).toBe(0);

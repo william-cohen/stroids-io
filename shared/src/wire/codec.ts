@@ -111,9 +111,9 @@ import { DropKind, type Drop } from '../sim/drops';
  * Bumped by every change to the wire. A tab left open across a deploy meets a new one in the
  * Welcome and reloads, rather than reconnecting forever with frames it can't read.
  * 1: before #74 (no byte for it). 2: the lock (#74). 3: the laser (#76). 4: the top 3 (#83). 5: drops (#77).
- * 6: view lag on Input (#88). 7: missiles (#79).
+ * 6: view lag on Input (#88). 7: missiles (#79). 8: the bubble is down 5 s, not 3 (#101).
  */
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 export const MsgType = {
     Hello: 1,

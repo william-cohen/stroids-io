@@ -1,6 +1,6 @@
 // Time World.step (inputs, physics, snapshot encode + send) for 1..MAX_PLAYERS players, in Node.
 // workerd freezes timers during execution, so tick time can't be measured inside the DO.
-// Run: npx tsx scripts/bench-tick.ts           (BOTS=16 npx tsx scripts/bench-tick.ts: with bots)
+// Run: npx tsx scripts/bench-tick.ts           (BOTS=18 npx tsx scripts/bench-tick.ts: with bots)
 // LAYOUT=clumped packs the people into 1200 x 1200 in the middle (a crowd: every ship in view and lock range of
 // many), instead of where they spawn. VIEW_LAG=n is what each person's inputs report (#88; default 8).
 // The clock moves a tick per tick, and each person sends an input every 10 ticks, about what a player
@@ -44,7 +44,7 @@ async function bench(players: number, ticks = 3000, bots = 0, layout = 'spread',
         let i = 0;
         for (const p of w.players.values()) { p.ship.x = 4400 + ((i * 97) % 1200); p.ship.y = 4400 + ((i * 61) % 1200); i++; }
     }
-    // The World gives a crowd fewer bots (16 less one per person past four), so to cost 16 bots among 100 people
+    // The World gives a crowd fewer bots (BOT_TARGET less one per person past four), so to cost 18 bots among 100 people
     // raise the target by the crowd's share, then sync.
     if (bots > 0 && w.brains) {
         w.brains.target = bots + Math.max(0, players - 4);
