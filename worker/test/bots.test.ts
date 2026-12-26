@@ -3,7 +3,7 @@ import {
     ASTEROID_SEED, INPUT_THRUST, LifeEvent, MsgType, RESPAWN_TICKS, asteroidsNear, encodeInput, killShip,
     decodeEnter, decodeSnapshot, decodeWelcome, encodeHello, messageType,
 } from '@stroids/shared';
-import { BOT_CROWD, BOT_NAMES, BOT_TARGET, COMPANY_RANGE, PLACE_MIN, botsWanted } from '../src/bots';
+import { ACE_COUNT, BOT_CROWD, BOT_NAMES, BOT_TARGET, COMPANY_RANGE, PLACE_MIN, botsWanted } from '../src/bots';
 import { MAX_CATCH_UP, MAX_PLAYERS, World } from '../src/World';
 
 interface Internals {
@@ -11,7 +11,7 @@ interface Internals {
     bots: Set<{ id: number; name: string; drive: (t: number) => number; lastBits: number; ship: { x: number; y: number; vx: number; vy: number; alive: boolean; angle: number; shielded: boolean } }>;
     everyone: Set<{ id: number }>;
     lives: { step(p: { id: number }, bits: number, t: number, effects?: unknown): number };
-    brains: { stats: Record<string, number>; recs: Array<{ mode: string; until: number; target?: unknown }> };
+    brains: { stats: Record<string, number>; recs: Array<{ mode: string; until: number; target?: unknown }>; hunting(): Array<{ ace: unknown; target: unknown }> };
     stopLoop(): void;
     tick: number;
 }
@@ -151,21 +151,21 @@ describe('the bots in a World', () => {
         const names = [...s.w.bots].map((b) => b.name);
         expect(names.length).toBe(BOT_TARGET);
         for (const n of names) {
-            expect(n.startsWith('[bot] ')).toBe(true);
+            expect(/^\[(bot|ace)\] /.test(n)).toBe(true);
             expect(BOT_NAMES).toContain(n.slice(6));
         }
         expect(new Set(names).size).toBe(BOT_TARGET);
         expect(names.every((n) => n.length <= 16)).toBe(true); // a person's name can't be longer; the client has room for it
     });
 
-    it('a person sees them: they come in through Enter and the snapshot like any ship, with their [bot] name', async () => {
+    it('a person sees them: they come in through Enter and the snapshot like any ship, with their [bot] or [ace] name', async () => {
         const s = await setup();
         const a = s.join();
         // Put the person in the middle of the bots' ring so some are in view soon.
         s.step(30 * 120);
         expect(a.got.snaps).toBeGreaterThan(0);
         expect(a.got.enters.length).toBeGreaterThan(0);
-        for (const e of a.got.enters) expect(e.name.startsWith('[bot] ')).toBe(true);
+        for (const e of a.got.enters) expect(/^\[(bot|ace)\] /.test(e.name)).toBe(true);
         expect(a.got.enters.every((e) => e.id !== a.got.id)).toBe(true);
     });
 
@@ -382,4 +382,45 @@ describe('the bots in a World', () => {
             expect(s.w.everyone.has([...s.w.players.values()][0] ?? ({} as never))).toBe(false);
         });
     });
+});
+
+describe('aces (#107)', () => {
+    const tagged = (s: Awaited<ReturnType<typeof setup>>, tag: string) => [...s.w.bots].filter((b) => b.name.startsWith(tag));
+
+    it('three of a full set are aces, tagged [ace] where the others say [bot], and stay three as people crowd in and out', async () => {
+        const s = await setup();
+        const first = s.join('A');
+        expect(tagged(s, '[ace] ').length).toBe(ACE_COUNT);
+        expect(tagged(s, '[bot] ').length).toBe(BOT_TARGET - ACE_COUNT);
+        // Names are one pool: no ace shares a name with another bot.
+        expect(new Set([...s.w.bots].map((b) => b.name.slice(6))).size).toBe(BOT_TARGET);
+        const crowd = Array.from({ length: BOT_CROWD + 8 }, (_, i) => s.join(`P${i}`));
+        expect(s.world.getStats().bots).toBe(BOT_TARGET - 9);
+        expect(tagged(s, '[ace] ').length).toBe(ACE_COUNT); // the farthest ordinary bot goes first
+        for (const c of crowd) s.leave(c);
+        expect(s.world.getStats().bots).toBe(BOT_TARGET);
+        expect(tagged(s, '[ace] ').length).toBe(ACE_COUNT);
+        s.leave(first);
+    });
+
+    it('a smaller set (BOTS below the full count) has none: a test or a load run is not a fight with aces', async () => {
+        const s = await setup({ BOTS: BOT_TARGET - 1 });
+        s.join();
+        expect(s.world.getStats().bots).toBe(BOT_TARGET - 1);
+        expect(tagged(s, '[ace] ').length).toBe(0);
+    });
+
+    it('no two aces are after one ship at once, over three minutes among two people, and they do go hunting', async () => {
+        const s = await setup({}, 7);
+        s.join('A');
+        s.join('B');
+        let hunts = 0;
+        for (let t = 0; t < 30 * 180; t += 3) {
+            s.step(3);
+            const targets = s.w.brains.hunting().map((h) => h.target);
+            hunts += targets.length;
+            expect(new Set(targets).size).toBe(targets.length);
+        }
+        expect(hunts).toBeGreaterThan(0);
+    }, 60_000);
 });

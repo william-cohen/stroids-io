@@ -422,7 +422,7 @@ describe('with bots in the world (real World, real client Session)', () => {
             const sampler = setInterval(() => {
                 for (const id of sim.stats().bots ? botIds(sim.world) : []) {
                     const t = c.session.interp.get(id);
-                    if (t?.drawn) { ids.add(id); expect(t.name.startsWith('[bot] ')).toBe(true); }
+                    if (t?.drawn) { ids.add(id); expect(/^\[(bot|ace)\] /.test(t.name)).toBe(true); }
                 }
                 metBots = ids.size;
             }, 250);

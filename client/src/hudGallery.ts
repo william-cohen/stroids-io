@@ -253,6 +253,19 @@ const PRESETS: Record<string, Scene> = {
         ships: [orion], rocks: ROCKS,
         state: (s, t) => { s.me.alive = false; s.me.respawnLeft = Math.max(0, 3 - t); s.me.death = { cause: 'bolt', killer: '[bot] Orion' }; s.top = top(0).filter((r) => !r.you); },
     },
+    /** An ace (#107) has you in its lock, with an ordinary bot in view: both tags dim, the word reads first. */
+    ace: {
+        ships: [{ ...orion, name: '[ace] Orion' }, vega], rocks: ROCKS,
+        state: (s, t) => {
+            s.me.angle = 0.4; const p = Math.min(1, (t % (LOCK_S + 1)) / LOCK_S);
+            s.threats = [{ id: orion.id, name: '[ace] Orion', x: orion.x, y: orion.y, progress: p, locked: p >= 1, since: 100 }];
+        },
+    },
+    /** Shot down by an ace. */
+    deadace: {
+        ships: [{ ...orion, name: '[ace] Orion' }], rocks: ROCKS,
+        state: (s, t) => { s.me.alive = false; s.me.respawnLeft = Math.max(0, 3 - t); s.me.death = { cause: 'bolt', killer: '[ace] Orion' }; s.top = top(0).filter((r) => !r.you); },
+    },
     /** Locked with the laser ready, but the target has slipped out of the cone (the lock's grace): the chance dim, no Q. */
     grace: {
         ships: [vega, lyra], rocks: ROCKS,
