@@ -1,5 +1,5 @@
 import { Graphics, type Container } from 'pixi.js';
-import { LockKind, ShotResult, asteroidAt, tookBolt, type AsteroidField, type Point, type RockBreak, type Shot } from '@stroids/shared';
+import { LockKind, ShotResult, TELEGRAPH_TICKS, asteroidAt, tookBolt, type AsteroidField, type Point, type RockBreak, type Shot } from '@stroids/shared';
 import type { Interpolator } from '../../interp/Interpolator';
 import { PALETTE } from '../hud/palette';
 
@@ -70,9 +70,11 @@ export class BoltView {
     private readonly bursts: Burst[] = [];
     private readonly landed: Landed[] = [];
     private readonly breaks: RockBreak[] = [];
+    /** Rocks our bubble stopped (#112), by index: the tick of the touch, which their shards were shown at. */
+    private readonly rams = new Map<number, number>();
     private readonly p: Point = { x: 0, y: 0 };
     /** What has been shown, for scripts (window.__stroids). */
-    readonly shown = { bolts: 0, hits: 0, absorbed: 0, wide: 0, rocks: 0, breaks: 0, late: 0, dead: 0 };
+    readonly shown = { bolts: 0, hits: 0, absorbed: 0, wide: 0, rocks: 0, breaks: 0, late: 0, dead: 0, rams: 0 };
     /**
      * One of our own bolts has landed, for its word in the HUD's feedback slot: a miss or a rock on
      * the frame it is drawn landing, a bubble that took one once it has said so. A bolt that kills says
@@ -90,6 +92,7 @@ export class BoltView {
         this.bursts.length = 0;
         this.landed.length = 0;
         this.breaks.length = 0;
+        this.rams.clear();
     }
 
     /** A shot heard of: its bolt starts now from where its shooter is drawn. */
@@ -115,8 +118,28 @@ export class BoltView {
 
     /** A rock break heard of: shards when the predicted tick reaches it. */
     addBreak(b: RockBreak, scene: Scene): void {
-        if (b.tick < scene.tick - STALE_BREAK_TICKS) return;
+        if (b.tick < scene.tick - STALE_BREAK_TICKS || this.rammedBefore(b)) return;
         this.breaks.push(b);
+    }
+
+    /**
+     * Our bubble stopped rock `index` on `tick` (#112): its shards now, where it touched us. On our screen it is
+     * gone from then on, so its break (TELEGRAPH_TICKS later, or a bolt's before that) shows no shards again.
+     */
+    ram(index: number, tick: number, scene: Scene): void {
+        this.rams.delete(index);
+        this.rams.set(index, tick);
+        if (this.rams.size > 32) this.rams.delete(this.rams.keys().next().value!);
+        for (let i = this.breaks.length - 1; i >= 0; i--) if (this.rammedBefore(this.breaks[i])) this.breaks.splice(i, 1);
+        asteroidAt(scene.field, index, tick, this.p);
+        this.bursts.push({ x: this.p.x, y: this.p.y, ageMs: 0, lifeMs: SHARDS_MS, color: 0xd0c0a0, rock: true, seed: index });
+        this.shown.rams++;
+    }
+
+    /** Whether break `b` is of a rock our bubble stopped, shown shattered already. */
+    private rammedBefore(b: RockBreak): boolean {
+        const at = this.rams.get(b.index);
+        return at !== undefined && b.tick > at && b.tick <= at + TELEGRAPH_TICKS;
     }
 
     update(dtMs: number, scene: Scene): void {

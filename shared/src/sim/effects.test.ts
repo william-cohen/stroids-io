@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asteroidsNear, makeField, makeNearIndex } from './asteroids';
+import { asteroidsNear, isSmallRock, makeField, makeNearIndex } from './asteroids';
 import { LifeEvent, RESPAWN_TICKS, killShip, spawnShip, stepPlayer } from './collide';
 import {
     BUBBLE_RECHARGE_TICKS, EffectKind, KILL_POINTS, SPARE_UPGRADE_POINTS, Upgrade, absorbedBolt, applyUpgrade, bubbleUp, bubbleUpWith, killingHit, tookBolt, type Effect,
@@ -208,7 +208,7 @@ describe('the bubble', () => {
         expect(s).toMatchObject({ shielded: true, bubble: true, bubbleReadyTick: 0 });
     });
 
-    it('does not stop a rock', () => {
+    it('does not stop a rock bigger than a small one (#112 has the small ones: rammed.test.ts)', () => {
         const rocks = makeNearIndex(makeField(7, 500));
         const s = createShip(0, 0);
         spawnShip(s, rocks, 1, 100);
@@ -216,10 +216,12 @@ describe('the bubble', () => {
         s.shielded = false;
         // Park the ship on a rock at a later tick.
         let hit = -1;
+        let rock = -1;
         for (let t = 101; t < 4000 && hit < 0; t++) {
-            asteroidsNearOnce(rocks, t, s, () => { hit = t; });
+            asteroidsNear(rocks, t, s.x, s.y, 20, (i) => { hit = t; rock = i; });
         }
         expect(hit).toBeGreaterThan(0);
+        expect(isSmallRock(rocks.field, rock)).toBe(false);
         expect(stepPlayer(s, 0, hit, rocks, 1)).toBe(LifeEvent.Died);
         expect(s.bubble).toBe(false);
     });

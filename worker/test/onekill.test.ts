@@ -221,18 +221,22 @@ describe('a missile and a bolt on one ship', () => {
         let sawDead = 0;
         for (const lagMs of [0, 200]) {
             for (let k = 0; k <= 36; k += 2) {
-                const d = await duel(lagMs, { lasers: 1, missile: true });
-                // E first; the bolt follows k ticks later (a missile covers the 400 in about 28).
+                // Two shooters: a shot uses the lock up (#111), so one ship's bolt can't follow its own
+                // missile within 2 s. The first holds its lock the missile's 3 s; the second fires k ticks on.
+                const d = await duel(lagMs, { lasers: 1, missile: true, shooters: 2 });
+                await d.sim.run(500);
                 await d.press(d.a, INPUT_FIRE_MISSILE);
                 await d.sim.run(ms(k));
-                await d.press(d.a, INPUT_FIRE_LASER);
+                await d.press(d.c!, INPUT_FIRE_LASER);
                 await d.sim.run(3000);
                 const kills = d.w.combat.stats.kills;
-                const label = [lagMs, k, kills, d.shooter.paid.length, d.shooter.count(KILL)];
+                const paid = d.shooter.paid.length + d.other!.paid.length;
+                const said = d.shooter.count(KILL) + d.other!.count(KILL);
+                const label = [lagMs, k, kills, paid, said];
                 expect(label.slice(2)).toEqual([kills, kills, kills]);
                 expect(kills, label.join()).toBeLessThanOrEqual(1);
                 outcomes.add(`${kills}`);
-                if (d.shooter.bolts.shown.dead > 0) sawDead++;
+                if (d.other!.bolts.shown.dead > 0) sawDead++;
                 vi.clearAllTimers();
             }
         }

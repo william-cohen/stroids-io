@@ -44,7 +44,7 @@ function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; 
 
 describe('a bot brain on its own', () => {
     it('fires once it can, after a wait of its own: not on the lock\'s first tick, and not before the pause and its reaction time (#76, #80)', () => {
-        // Each bot "gets a lock" at tick 100 and "fires" (the laser goes to cooldown) when it presses: then
+        // Each bot "gets a lock" at tick 100 and "fires" (the shot uses the lock up) when it presses: then
         // it can't again until 100 ticks later.
         const readyAt = new Map<H, number>();
         const waits: number[] = [];

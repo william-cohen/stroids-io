@@ -1,7 +1,7 @@
 import {
-    EffectKind, LOCK_TICKS, MISSILE_COOLDOWN_TICKS, MISSILE_SPEED, MissileEnd, NO_INPUT_LEAD, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TICK_MS, TICK_RATE, TOP_ROWS, Threat,
+    EffectKind, LOCK_TICKS, MISSILE_SPEED, MissileEnd, NO_INPUT_LEAD, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TICK_MS, TICK_RATE, TOP_ROWS, Threat,
     angleDelta, asteroidAt, breakRock, cosA, makeField, makeNearIndex, moveMissile, sinA, steerMissile, sweepRocks,
-    type AsteroidField, type NearIndex, type RockContact, type Died, type Drop, type DropTaken, type EffectAt, type Enter, type InputBits, type Leave, type MissileGone, type MissileState,
+    type AsteroidField, type NearIndex, type RockContact, type Died, type Drop, type DropTaken, type EffectAt, type Enter, type InputBits, type Leave, type Renamed, type MissileGone, type MissileState,
     type RockBreak, type ShipState, type Shot, type Snapshot, type Top, type Welcome,
 } from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
@@ -62,13 +62,8 @@ export interface DrawnMissile {
     chasingUs: boolean;
 }
 
-/**
- * The missile's numbers for the HUD (#83), in one place: seconds until it can fire again (0 when
- * ready), the whole cooldown, and the nearest missile chasing us as drawn, if any.
- */
+/** The missile's news for the HUD (#83): the nearest missile chasing us as drawn, if any. */
 export interface MissileHud {
-    left: number;
-    cooldown: number;
     inbound: { id: number; x: number; y: number; shooter: number } | undefined;
 }
 
@@ -179,6 +174,13 @@ export class Session {
         if (this.welcome) this.interp.enter(e.id, e.name);
     }
 
+    /** A ship we know has a new name (#109): its tag, and its row if it is in the top 3. */
+    onRenamed(r: Renamed): void {
+        if (!this.welcome) return;
+        this.interp.rename(r.id, r.name);
+        if (this.topNames.has(r.id)) this.topNames.set(r.id, r.name);
+    }
+
     onLeave(l: Leave): void {
         this.interp.leave(l.id);
     }
@@ -242,12 +244,8 @@ export class Session {
         }
     }
 
-    /**
-     * The missile's HUD numbers at predicted tick `tick` (see MissileHud); `own` is where our ship is
-     * drawn, to pick the nearest missile chasing us.
-     */
-    missileHud(tick: number, own: { x: number; y: number }): MissileHud {
-        const ready = this.latest?.missileReady ?? 0;
+    /** The missile's HUD news (see MissileHud); `own` is where our ship is drawn, to pick the nearest missile chasing us. */
+    missileHud(own: { x: number; y: number }): MissileHud {
         let inbound: MissileHud['inbound'];
         let best = Infinity;
         const you = this.welcome?.you;
@@ -259,7 +257,7 @@ export class Session {
                 inbound = { id: m.id, x: m.x, y: m.y, shooter: m.shooter };
             }
         }
-        return { left: Math.max(0, (ready - tick) / TICK_RATE), cooldown: MISSILE_COOLDOWN_TICKS / TICK_RATE, inbound };
+        return { inbound };
     }
 
     /** Hand every missile end the drawing reached since the last call to `visit`. */
@@ -434,7 +432,12 @@ export class Session {
             const locked = o.threat === Threat.Locked;
             // Met already locked (we just joined): it began at least LOCK_TICKS ago.
             if (!known) threats.set(o.id, { since: locked ? snap.tick - LOCK_TICKS : snap.tick, locked });
-            else known.locked = locked;
+            else {
+                // Locked, then locking again: it shot at us, which used its lock up (#111), on a tick
+                // after the last snapshot's. Taken as the earliest, so LOCKED comes early, never late.
+                if (known.locked && !locked) known.since = snap.tick - SNAPSHOT_EVERY + 1;
+                known.locked = locked;
+            }
         }
     }
 

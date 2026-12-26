@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ANGLE_UNITS, ASTEROID_SEED, DropKind, EffectKind, RESPAWN_TICKS, INPUT_FIRE_MISSILE, INPUT_LEFT, INPUT_THRUST, LOCK_TICKS, LifeEvent, MISSILE_COOLDOWN_TICKS,
+    ANGLE_UNITS, ASTEROID_SEED, DropKind, EffectKind, RESPAWN_TICKS, INPUT_FIRE_MISSILE, INPUT_LEFT, INPUT_THRUST, LifeEvent, MISSILE_LOCK_TICKS,
     MISSILE_LIFE_TICKS, MISSILE_RADIUS, MISSILE_SPEED, MissileEnd, MsgType, SHIP_RADIUS, SNAPSHOT_EVERY, TELEGRAPH_TICKS,
     asteroidAt, createShip, isSpecial, decodeMissileGone, decodeRockBroken, makeField, makeNearIndex, rockGone, stepPlayer, sweepFirst,
     type MissileGone, type Point, type ShipState,
@@ -88,24 +88,23 @@ function shooter(x: number, y: number, deg = 0, from = 0): P {
 }
 
 describe('Missiles: firing', () => {
-    it('fires on E with the launcher and a complete lock on a ship, then not for 13 s', () => {
+    it('fires on E with the launcher and a lock held 3 s on a ship, which it uses up: the next needs 3 s more (#111)', () => {
         const a = shooter(5000, 5000);
         const b = ship(2, 5500, 5000);
         const w = world([a, b]);
-        w.run(LOCK_TICKS);
+        w.run(MISSILE_LOCK_TICKS + 1);
         expect(w.missiles.stats.fired).toBe(0);
-        w.run(2 * SNAPSHOT_EVERY);
+        w.run(1);
         expect(w.missiles.stats.fired).toBe(1);
-        const fireTick = w.missiles.missileReady(a) - MISSILE_COOLDOWN_TICKS;
-        expect(fireTick).toBe(2 + LOCK_TICKS);
-        // E is still held; the target lives on (far ahead of a missile it can't outrun forever), and nothing else goes.
-        w.leave(b);
-        // Off the line the first missile flies on, still in the arc.
-        const c = ship(3, 5470, 5171);
-        w.all.add(c);
-        w.run(MISSILE_COOLDOWN_TICKS - 2 * SNAPSHOT_EVERY - 2);
+        const fireTick = w.t;
+        expect(fireTick).toBe(2 + MISSILE_LOCK_TICKS);
+        expect(w.combat.lockOf(a).since).toBe(fireTick);
+        // E is still held: the lock on b starts again, and the next goes 3 s on. (The first is taken
+        // out of the sky, so b lives to be locked.)
+        (w.missiles as unknown as { flying: unknown[] }).flying.length = 0;
+        w.run(MISSILE_LOCK_TICKS - 1);
         expect(w.missiles.stats.fired).toBe(1);
-        w.run(2 * SNAPSHOT_EVERY);
+        w.run(1);
         expect(w.missiles.stats.fired).toBe(2);
     });
 
@@ -115,7 +114,7 @@ describe('Missiles: firing', () => {
         a.bits = () => (pressing ? INPUT_FIRE_MISSILE : 0);
         const b = ship(2, 5400, 5000);
         const w = world([a, b]);
-        w.run(LOCK_TICKS + 2 * SNAPSHOT_EVERY);
+        w.run(MISSILE_LOCK_TICKS + 2 * SNAPSHOT_EVERY);
         expect(w.combat.locked(a, w.t)).toBe(true);
         // Out of the arc, still in range: once a lock update has seen it go, grace holds the lock and E held fires nothing.
         b.ship.y = 5400; b.ship.x = 5000;
@@ -138,17 +137,17 @@ describe('Missiles: firing', () => {
         const w = world([a, b]);
         w.run(2);
         w.drops.make(DropKind.Missile, 5000, 5000, w.t + 1, w.all, () => {});
-        w.run(LOCK_TICKS + 2 * SNAPSHOT_EVERY, () => w.missiles.stats.fired > 0);
+        w.run(MISSILE_LOCK_TICKS + 2 * SNAPSHOT_EVERY, () => w.missiles.stats.fired > 0);
         const fired = w.t;
         expect(w.missiles.stats.fired).toBe(1);
         expect(a.ship.missile).toBe(true);
         // Claimed on tick 3, it lands on 18; E held fires when the lock (from the update on tick 2) completes.
-        expect(fired).toBe(2 + LOCK_TICKS);
+        expect(fired).toBe(2 + MISSILE_LOCK_TICKS);
         // Killed: it respawns bare, and E held fires nothing however long it waits.
         w.combat.strike(a, w.t + 1, { kind: EffectKind.Bolt, value: b.id });
         w.run(2);
         expect(a.ship.alive).toBe(false);
-        w.run(RESPAWN_TICKS + LOCK_TICKS + MISSILE_COOLDOWN_TICKS);
+        w.run(RESPAWN_TICKS + 3 * MISSILE_LOCK_TICKS);
         expect(a.ship.alive).toBe(true);
         expect(a.ship.missile).toBe(false);
         expect(w.missiles.stats.fired).toBe(1);
@@ -157,33 +156,22 @@ describe('Missiles: firing', () => {
     it('fires nothing without the launcher, without a lock, or while spawn-protected', () => {
         const bare = ship(1, 5000, 5000, 0, fireHeld);
         const w1 = world([bare, ship(2, 5400, 5000)]);
-        w1.run(LOCK_TICKS + 10);
+        w1.run(MISSILE_LOCK_TICKS + 10);
         expect(w1.missiles.stats.fired).toBe(0);
 
         // Facing away: no lock.
         const away = shooter(5000, 5000, 180);
         const w2 = world([away, ship(2, 5400, 5000)]);
-        w2.run(LOCK_TICKS + 10);
+        w2.run(MISSILE_LOCK_TICKS + 10);
         expect(w2.missiles.stats.fired).toBe(0);
 
         const shielded = shooter(5000, 5000);
         shielded.ship.shielded = true;
         const w3 = world([shielded, ship(2, 5400, 5000)]);
-        w3.run(LOCK_TICKS + 10);
+        w3.run(MISSILE_LOCK_TICKS + 10);
         expect(w3.missiles.stats.fired).toBe(0);
     });
 
-    it('is ready again at a new life, and when the launcher is picked up', () => {
-        const a = shooter(5000, 5000);
-        const b = ship(2, 5590, 5000);
-        const w = world([a, b]);
-        w.run(LOCK_TICKS + 4);
-        expect(w.missiles.stats.fired).toBe(1);
-        expect(w.missiles.missileReady(a)).toBeGreaterThan(w.t);
-        // A new life (as spawnShip does): ready at once.
-        a.ship.respawnTick = w.t;
-        expect(w.missiles.missileReady(a)).toBe(0);
-    });
 });
 
 describe('Missiles: flight', () => {
@@ -192,7 +180,7 @@ describe('Missiles: flight', () => {
         // The target sits 25° off the nose, inside the arc, and doesn't move.
         const b = ship(2, 5000 + 500 * Math.cos(25 * Math.PI / 180), 5000 + 500 * Math.sin(25 * Math.PI / 180));
         const w = world([a, b]);
-        w.run(LOCK_TICKS + 2 * SNAPSHOT_EVERY, () => w.missiles.count > 0);
+        w.run(MISSILE_LOCK_TICKS + 2 * SNAPSHOT_EVERY, () => w.missiles.count > 0);
         const m = w.missiles.all()[0];
         expect(Math.hypot(m.x - a.ship.x, m.y - a.ship.y)).toBeCloseTo(SHIP_RADIUS + MISSILE_RADIUS + 4, 3);
         let last = { x: m.x, y: m.y, angle: m.angle };
@@ -211,9 +199,11 @@ describe('Missiles: flight', () => {
 
     it('hits a ship holding course, which dies on the next tick, credited to the shooter', () => {
         const a = shooter(5000, 5000);
-        const b = ship(2, 5500, 5000, 90, cruise);
+        const b = ship(2, 5500, 5000, 90);
         const w = world([a, b]);
-        w.run(LOCK_TICKS + 4 + MISSILE_LIFE_TICKS, () => w.events.length > 0);
+        // It sits in the cone for the 3 s lock, then cruises off once the missile is out.
+        b.bits = (t) => (w.missiles.stats.fired ? cruise(t) : 0);
+        w.run(MISSILE_LOCK_TICKS + 4 + MISSILE_LIFE_TICKS, () => w.events.length > 0);
         const gone = w.gone();
         expect(gone).toHaveLength(1);
         expect(gone[0]).toMatchObject({ why: MissileEnd.Ship, struck: 2 });
@@ -229,7 +219,7 @@ describe('Missiles: flight', () => {
         const strikes: unknown[] = [];
         const strike = w.combat.strike.bind(w.combat);
         w.combat.strike = (p, tick, e) => { strikes.push(e); strike(p, tick, e); };
-        w.run(LOCK_TICKS + 200, () => w.events.length > 0);
+        w.run(MISSILE_LOCK_TICKS + 200, () => w.events.length > 0);
         expect(strikes).toEqual([{ kind: EffectKind.Pierce, value: 1 }]);
         expect(w.events[0]).toMatchObject({ p: b, e: LifeEvent.Killed });
         expect(b.ship.alive).toBe(false);
@@ -264,7 +254,7 @@ describe('Missiles: flight', () => {
             const b = ship(2, 3580 + offset, 5000, 180);
             const w = world([a, b]);
             b.bits = (t) => (w.missiles.stats.fired ? INPUT_THRUST : 0);
-            w.run(LOCK_TICKS + 200, () => w.events.length > 0);
+            w.run(MISSILE_LOCK_TICKS + 200, () => w.events.length > 0);
             expect(w.gone()[0], `offset ${offset}`).toMatchObject({ why: MissileEnd.Ship, struck: 2 });
         }
     });
@@ -274,21 +264,22 @@ describe('Missiles: flight', () => {
         const b = ship(2, 2590, 5000);
         const w = world([a, b]);
         b.bits = () => (w.missiles.stats.fired ? INPUT_THRUST : 0);
-        w.run(LOCK_TICKS + 4 + MISSILE_LIFE_TICKS + 2);
+        w.run(MISSILE_LOCK_TICKS + 4 + MISSILE_LIFE_TICKS + 2);
         expect(b.ship.alive).toBe(true);
         const gone = w.gone();
         expect(gone).toHaveLength(1);
         expect(gone[0].why).toBe(MissileEnd.Expired);
-        expect(gone[0].tick - (w.missiles.missileReady(a) - MISSILE_COOLDOWN_TICKS)).toBe(MISSILE_LIFE_TICKS);
+        expect(gone[0].tick - (2 + MISSILE_LOCK_TICKS)).toBe(MISSILE_LIFE_TICKS);
     });
 
     it('keeps chasing when the shooter loses the lock or leaves', () => {
         // The shooter turns away at once after firing, then leaves.
         const a = shooter(5000, 5000);
-        const b = ship(2, 5500, 5000, 90, cruise);
+        const b = ship(2, 5500, 5000, 90);
         const w = world([a, b]);
-        a.bits = (t) => (w.missiles.stats.fired ? INPUT_LEFT : INPUT_FIRE_MISSILE);
-        w.run(LOCK_TICKS + 10, () => w.missiles.stats.fired > 0);
+        b.bits = (t) => (w.missiles.stats.fired ? cruise(t) : 0);
+        a.bits = () => (w.missiles.stats.fired ? INPUT_LEFT : INPUT_FIRE_MISSILE);
+        w.run(MISSILE_LOCK_TICKS + 10, () => w.missiles.stats.fired > 0);
         w.run(10);
         w.leave(a);
         w.run(MISSILE_LIFE_TICKS, () => w.events.length > 0);
@@ -305,7 +296,7 @@ describe('Missiles: flight', () => {
             b.ship.x = 5500;
             b.ship.y = 5000;
             const w = world([a, b]);
-            w.run(LOCK_TICKS + 10, () => w.missiles.count > 0);
+            w.run(MISSILE_LOCK_TICKS + 10, () => w.missiles.count > 0);
             if (how === 'dies') {
                 b.ship.alive = false;
                 b.ship.respawnTick = w.t + 1000;
@@ -324,7 +315,7 @@ describe('Missiles: flight', () => {
         const b = ship(2, 10000, 5000);
         const w = world([a, b]);
         // b leaves as soon as it is fired at: the missile flies straight on into the wall.
-        w.run(LOCK_TICKS + 10, () => w.missiles.count > 0);
+        w.run(MISSILE_LOCK_TICKS + 10, () => w.missiles.count > 0);
         w.leave(b);
         w.run(40);
         const gone = w.gone();
@@ -341,7 +332,7 @@ describe('Missiles: flight', () => {
         const w = world([a, b, c]);
         // c joins once the lock is on b (ships nearer the nose are preferred, so add it after).
         w.all.delete(c);
-        w.run(LOCK_TICKS + 4, () => w.missiles.count > 0);
+        w.run(MISSILE_LOCK_TICKS + 4, () => w.missiles.count > 0);
         w.all.add(c);
         w.run(100, () => w.events.length > 0);
         expect(w.gone()[0]).toMatchObject({ why: MissileEnd.Ship, struck: 3 });
@@ -371,7 +362,7 @@ describe('Missiles: rocks', () => {
         }
         expect(rock).toBeGreaterThanOrEqual(0);
         // The rock moves; the shooter and target are placed (and kept) on its line at the firing tick.
-        const fireAt = LOCK_TICKS + 4;
+        const fireAt = MISSILE_LOCK_TICKS + 4;
         const keep = (t: number) => {
             const at: Point = { x: 0, y: 0 };
             // Aim along +x through where the rock will be ~20 ticks after firing.

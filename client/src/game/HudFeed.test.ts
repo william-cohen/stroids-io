@@ -4,8 +4,13 @@ import { HudFeed } from './HudFeed';
 
 const words = (f: HudFeed) => f.state.notes.map((n) => n.text);
 
+/** Set weapon `w` as the lock has it: `left` seconds of lock to go (Infinity: no lock it can use), `ready` a press fires. */
+function weapon(f: HudFeed, w: 'laser' | 'missile', left: number, ready = false): void {
+    Object.assign(f.state[w], { left, ready, charge: left === Infinity ? 0 : 1 - left / f.state[w].need });
+}
+
 describe('Q with nothing to shoot at', () => {
-    it('says NO LOCK once per press while the laser is ready and nothing is locked in the cone', () => {
+    it('says NO LOCK once per press while nothing is locked', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         f.state.me.alive = true;
         f.pressed(INPUT_FIRE_LASER, 0);
@@ -15,96 +20,96 @@ describe('Q with nothing to shoot at', () => {
         expect(words(f)).toEqual(['NO LOCK', 'NO LOCK']);
     });
 
-    it('says nothing when the shot goes (locked in the cone), or while dead', () => {
+    it('says nothing when the shot goes (READY), or while dead', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         f.state.me.alive = true;
-        f.state.lock = { kind: 'ship', id: 2, x: 0, y: 0, name: 'Orion', progress: 1, locked: true, inCone: true, hit: 80 };
+        weapon(f, 'laser', 0, true);
         f.pressed(INPUT_FIRE_LASER, 0);
         f.pressed(0, 16);
         f.state.me.alive = false;
-        f.state.lock = undefined;
+        weapon(f, 'laser', Infinity);
         f.pressed(INPUT_FIRE_LASER, 32);
         expect(words(f)).toEqual([]);
     });
-});
 
-describe('a weapon still charging', () => {
-    it('says CHARGING and its seconds left, before NO LOCK, locked or not', () => {
+    it('says NO LOCK for a lock charged but out of the cone (the server waits for it)', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         f.state.me.alive = true;
-        f.state.laser.left = 3.14;
+        weapon(f, 'laser', 0, false);
         f.pressed(INPUT_FIRE_LASER, 0);
-        expect(words(f)).toEqual(['CHARGING 3.2']);
+        expect(words(f)).toEqual(['NO LOCK']);
+    });
+});
+
+describe('a press before the lock has charged its weapon (#111)', () => {
+    it('says LOCKING and the seconds of lock left, rounded up', () => {
+        const f = new HudFeed(1280, 720, false, 'Nova');
+        f.state.me.alive = true;
+        weapon(f, 'laser', 1.14);
+        f.pressed(INPUT_FIRE_LASER, 0);
+        expect(words(f)).toEqual(['LOCKING 1.2']);
         f.pressed(0, 16);
-        f.state.lock = { kind: 'ship', id: 2, x: 0, y: 0, name: 'Orion', progress: 1, locked: true, inCone: true, hit: 80 };
-        f.state.laser.left = 0.02;
+        weapon(f, 'laser', 0.02);
         f.pressed(INPUT_FIRE_LASER, 32);
-        expect(words(f)).toEqual(['CHARGING 0.1']);
+        expect(words(f)).toEqual(['LOCKING 0.1']);
     });
 
     it('once per press, and a new press takes the last one\'s place instead of stacking', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         f.state.me.alive = true;
         for (let i = 0; i < 6; i++) {
-            f.state.laser.left = 5 - i * 0.25;
+            weapon(f, 'laser', 1.9 - i * 0.25);
             f.pressed(INPUT_FIRE_LASER, i * 100);
             f.pressed(INPUT_FIRE_LASER, i * 100 + 16); // still held
             f.pressed(0, i * 100 + 50);
         }
-        expect(words(f)).toEqual(['CHARGING 3.8']);
+        expect(words(f)).toEqual(['LOCKING 0.7']);
     });
 
-    it('E charging says so too; without the launcher it is still NO MISSILE', () => {
+    it('E says the missile\'s own seconds (3 s of lock); without the launcher it is still NO MISSILE', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         f.state.me.alive = true;
-        f.state.missile.left = 6;
+        weapon(f, 'laser', 0, true);
+        weapon(f, 'missile', 0.6);
         f.pressed(INPUT_FIRE_MISSILE, 0);
         f.pressed(0, 16);
         f.state.missile.owned = true;
         f.pressed(INPUT_FIRE_MISSILE, 32);
-        expect(words(f)).toEqual(['NO MISSILE', 'CHARGING 6.0']);
+        expect(words(f)).toEqual(['NO MISSILE', 'LOCKING 0.6']);
     });
 });
 
 describe('E with nothing to fire', () => {
-    const lock = (kind: 'ship' | 'rock', locked: boolean) => ({ kind, id: 2, x: 0, y: 0, name: kind === 'ship' ? 'Orion' : '', progress: locked ? 1 : 0.5, locked, inCone: false, hit: 80 });
-
     it('says NO MISSILE once per press without the launcher', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         f.state.me.alive = true;
         f.pressed(INPUT_FIRE_MISSILE, 0);
         f.pressed(INPUT_FIRE_MISSILE, 16);
         f.pressed(0, 32);
-        f.state.lock = lock('ship', true);
+        weapon(f, 'missile', 0, true);
         f.pressed(INPUT_FIRE_MISSILE, 48);
         expect(words(f)).toEqual(['NO MISSILE', 'NO MISSILE']);
     });
 
-    it('says NO LOCK with the launcher ready and no ship locked: none, still locking, or a rock', () => {
+    it('says NO LOCK with the launcher and no ship locked (none, or a rock: the missile is empty)', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         f.state.me.alive = true;
         f.state.missile.owned = true;
-        for (const l of [undefined, lock('ship', false), lock('rock', true)]) {
-            f.state.lock = l;
-            f.pressed(INPUT_FIRE_MISSILE, 0);
-            f.pressed(0, 16);
-        }
-        expect(words(f)).toEqual(['NO LOCK', 'NO LOCK', 'NO LOCK']);
+        weapon(f, 'missile', Infinity);
+        f.pressed(INPUT_FIRE_MISSILE, 0);
+        expect(words(f)).toEqual(['NO LOCK']);
     });
 
-    it('says nothing when it fires (a ship locked, out of the cone too), or while dead', () => {
+    it('says nothing when it fires, or while dead', () => {
         const f = new HudFeed(1280, 720, false, 'Nova');
         f.state.me.alive = true;
         f.state.missile.owned = true;
-        f.state.lock = lock('ship', true);
+        weapon(f, 'missile', 0, true);
         f.pressed(INPUT_FIRE_MISSILE, 0);
         f.pressed(0, 16);
-        f.state.lock = undefined;
         f.state.me.alive = false;
+        weapon(f, 'missile', Infinity);
         f.pressed(INPUT_FIRE_MISSILE, 64);
-        f.state.missile.owned = false;
-        f.pressed(0, 80);
-        f.pressed(INPUT_FIRE_MISSILE, 96);
         expect(words(f)).toEqual([]);
     });
 
@@ -144,7 +149,7 @@ describe('a rock death with a missile on us', () => {
         const session = {
             latest: undefined, field: undefined, welcome: { you: 1 },
             predictor: { state, pierceAt: () => 0 },
-            missileHud: () => ({ left: 0, cooldown: 13, inbound: { id: 5, x: 40, y: 0, shooter: 9 } }),
+            missileHud: () => ({ inbound: { id: 5, x: 40, y: 0, shooter: 9 } }),
             topNow: () => [], interp: new Map([[9, { id: 9, name: 'Orion', drawn: true, pose: { x: 300, y: 0, alive: true, bubble: false } }]]),
         } as unknown as Parameters<HudFeed['update']>[0];
         const f = new HudFeed(1280, 720, false, 'Nova');
@@ -165,7 +170,7 @@ describe("the corner's shield sign (#100)", () => {
         const session = {
             latest: undefined, field: undefined, welcome: { you: 1 },
             predictor: { state, pierceAt: () => 0 },
-            missileHud: () => ({ left: 0, cooldown: 13, inbound: undefined }),
+            missileHud: () => ({ inbound: undefined }),
             topNow: () => [], interp: new Map(),
         } as unknown as Parameters<HudFeed['update']>[0];
         const view = { center: { x: 0, y: 0 }, scale: { x: 1 } } as unknown as Parameters<HudFeed['update']>[2];

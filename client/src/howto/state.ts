@@ -9,9 +9,9 @@ export interface KeyValueStore {
 export const SEEN_KEY = 'stroids.howto.seen';
 /**
  * Which card was dismissed. Bumped when the card teaches something new, so a player who sent the
- * old one away sees the new one once: 2 is combat (#80).
+ * old one away sees the new one once: 2 is combat (#80), 3 the lock as the charge (#111).
  */
-export const CARD = '2';
+export const CARD = '3';
 
 /**
  * Whether the card is up. It starts up for a visitor who has not dismissed this card (`CARD`): the first thrust or the ×

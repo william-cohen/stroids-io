@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     ANGLE_UNITS, ASTEROID_SEED, LOCK_GRACE_TICKS, LOCK_RANGE, LOCK_TICKS, LockKind, SNAPSHOT_EVERY, Threat,
     asteroidAt, createShip, isSpecial, killShip, makeField, makeNearIndex, type Point, type ShipState,
-    EffectKind, INPUT_FIRE_LASER, KILL_POINTS, LASER_ACCURACY, LASER_COOLDOWN_TICKS, LASER_PASS, LASER_VOLLEY_TICKS, MsgType,
+    EffectKind, INPUT_FIRE_LASER, KILL_POINTS, LASER_ACCURACY, LASER_PASS, LASER_VOLLEY_TICKS, MsgType,
     hitChance, mulberry32, rocksInTheWay, spawnShip, ShotResult, TELEGRAPH_TICKS, decodeEffect, decodeRockBroken, decodeShot, rockGone,
 } from '@stroids/shared';
 import { Combat } from '../src/Combat';
@@ -310,6 +310,52 @@ describe('Combat: special rocks', () => {
         expect(w2.combat.lockOf(a)).toMatchObject({ kind: LockKind.Ship, id: 2, since: w2.t });
     });
 
+    it('a rock our bubble stopped (#112) neither spends nor restarts the charge, and the lock moves on once it breaks (#111)', () => {
+        const a = ship(1, 0, 0);
+        const b = ship(2, 0, 0);
+        b.ship.alive = false;
+        const w = world([a, b], 500);
+        const { special } = rocks(w.field, 2);
+        const players = new Set([a, b]);
+        const sent: number[] = [];
+        const toA: number[] = [];
+        const send = (p: P, msg: ArrayBuffer) => { sent.push(new Uint8Array(msg)[0]); if (p === a) toA.push(new Uint8Array(msg)[0]); };
+        const tracking = follow(w, a, special);
+        w.runTo(2 + LOCK_TICKS, tracking);
+        expect(w.combat.lockOf(a)).toMatchObject({ kind: LockKind.Rock, id: special, since: 2 });
+        // The bubble stops it: it breaks TELEGRAPH_TICKS on. Q is held on the full lock all the while.
+        const t0 = w.t;
+        w.combat.rammed(special, t0, players, send);
+        expect(new Set(sent)).toEqual(new Set([MsgType.RockBroken]));
+        a.lastBits = INPUT_FIRE_LASER;
+        const shots = () => toA.filter((m) => m === MsgType.Shot).length;
+        let lost = -1;
+        for (let t = t0 + 1; t <= t0 + TELEGRAPH_TICKS + LOCK_GRACE_TICKS + 4; t++) {
+            if (t % SNAPSHOT_EVERY === 0) w.runTo(t, tracking);
+            w.combat.fire(players, t, send);
+            const lock = w.combat.lockOf(a);
+            if (lock.kind === LockKind.Rock && lock.id === special) expect(lock.since, `t ${t}`).toBe(2); // not spent, not restarted
+            else if (lost < 0) lost = t;
+        }
+        expect(shots()).toBe(0);
+        // Gone at the break, the lock lets go after its grace.
+        expect(lost).toBeGreaterThan(t0 + TELEGRAPH_TICKS);
+        expect(lost).toBeLessThanOrEqual(t0 + TELEGRAPH_TICKS + LOCK_GRACE_TICKS + SNAPSHOT_EVERY);
+        // A ship in the arc then locks from nothing, and Q fires at it once that lock is full.
+        Object.assign(b.ship, { alive: true });
+        const t1 = w.t + SNAPSHOT_EVERY;
+        const ahead = (t: number) => { tracking(t); placeOff(b, a, 0, 250); };
+        w.runTo(t1, ahead);
+        expect(w.combat.lockOf(a)).toMatchObject({ kind: LockKind.Ship, id: 2, since: t1 });
+        for (let t = t1 + 1; t <= t1 + LOCK_TICKS; t++) {
+            if (t % SNAPSHOT_EVERY === 0) w.runTo(t, ahead);
+            w.combat.fire(players, t, send);
+            if (t < t1 + LOCK_TICKS) expect(shots(), `t ${t}`).toBe(0);
+        }
+        expect(shots()).toBe(1);
+        expect(w.combat.lockOf(a).since).toBe(t1 + LOCK_TICKS);
+    });
+
     it("can't lock a special rock outside the walls", () => {
         const field = makeField(ASTEROID_SEED);
         const p: Point = { x: 0, y: 0 };
@@ -448,16 +494,18 @@ describe('Combat: firing (#76)', () => {
         return { a, b, w, runTo, fire, mine: () => shots.filter((x) => x.to === 1).map((x) => x.shot!) };
     }
 
-    it('Q held fires as soon as the lock and the laser are ready, then every 7 s while it stays locked', () => {
+    it('Q held fires as soon as the lock is complete, which uses it up: then every 2 s while it stays locked (#111)', () => {
         const d = duel();
         d.a.lastBits = INPUT_FIRE_LASER;
         d.runTo(2 + LOCK_TICKS - 1);
         expect(d.mine()).toEqual([]); // not locked yet
         d.runTo(2 + LOCK_TICKS);
         expect(d.mine().map((s) => s.fireTick)).toEqual([2 + LOCK_TICKS]);
-        expect(d.w.combat.laserReady(d.a)).toBe(2 + LOCK_TICKS + LASER_COOLDOWN_TICKS);
-        d.runTo(2 + LOCK_TICKS + LASER_COOLDOWN_TICKS);
-        expect(d.mine().map((s) => s.fireTick)).toEqual([2 + LOCK_TICKS, 2 + LOCK_TICKS + LASER_COOLDOWN_TICKS]);
+        expect(d.w.combat.lockOf(d.a).since).toBe(2 + LOCK_TICKS);
+        d.runTo(2 + 2 * LOCK_TICKS - 1);
+        expect(d.mine().length).toBe(1);
+        d.runTo(2 + 2 * LOCK_TICKS);
+        expect(d.mine().map((s) => s.fireTick)).toEqual([2 + LOCK_TICKS, 2 + 2 * LOCK_TICKS]);
         // random 0: past the (no) rocks, and a hit.
         expect(d.mine()[0]).toMatchObject({ result: ShotResult.Ship, struck: 2, aimKind: LockKind.Ship, aimId: 2 });
     });
@@ -473,7 +521,7 @@ describe('Combat: firing (#76)', () => {
         expect(e.mine()).toEqual([]);
     });
 
-    it('three lasers fire three bolts 5 ticks apart, each rolled on its own; one cooldown from the first', () => {
+    it('three lasers fire three bolts 5 ticks apart, each rolled on its own, on the one lock the first used up', () => {
         let n = 0;
         const rolls = [0.1, 0.9, 0.1]; // hit, wide, hit (no rocks: one roll each)
         const d = duel(() => rolls[n++ % 3]);
@@ -484,10 +532,10 @@ describe('Combat: firing (#76)', () => {
         expect(d.mine().map((s) => [s.fireTick, s.result])).toEqual([
             [t0, ShotResult.Ship], [t0 + LASER_VOLLEY_TICKS, ShotResult.Wide], [t0 + 2 * LASER_VOLLEY_TICKS, ShotResult.Ship],
         ]);
-        expect(d.w.combat.laserReady(d.a)).toBe(t0 + LASER_COOLDOWN_TICKS);
+        expect(d.w.combat.lockOf(d.a).since).toBe(t0);
     });
 
-    it('a volley stops when its target dies, and a shooter who dies has its laser ready on the next life', () => {
+    it('a volley stops when its target dies, and when its shooter dies', () => {
         const d = duel();
         d.a.ship.lasers = 3;
         d.a.lastBits = INPUT_FIRE_LASER;
@@ -496,11 +544,14 @@ describe('Combat: firing (#76)', () => {
         killShip(d.b.ship, t0 + 1);
         d.runTo(t0 + 20);
         expect(d.mine().length).toBe(1);
-        // The shooter dies mid-cooldown and comes back: ready at once.
-        killShip(d.a.ship, t0 + 30);
-        d.runTo(t0 + 40);
-        spawnShip(d.a.ship, makeNearIndex(d.w.field), 1, t0 + 30 + 90);
-        expect(d.w.combat.laserReady(d.a)).toBe(0);
+        // The shooter dies after its first bolt: the rest of the volley goes nowhere.
+        const e = duel();
+        e.a.ship.lasers = 3;
+        e.a.lastBits = INPUT_FIRE_LASER;
+        e.runTo(t0);
+        killShip(e.a.ship, t0 + 1);
+        e.runTo(t0 + 20);
+        expect(e.mine().length).toBe(1);
     });
 
     it('rolls 0.8 × 0.65^n: hit, rock and wide rates measured for n = 0 to 3 rocks in the way', () => {

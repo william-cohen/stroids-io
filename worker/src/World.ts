@@ -10,7 +10,7 @@ import {
     VIEW_LEAVE_MARGIN,
     VIEW_RADIUS,
     EffectKind,
-    LockKind,
+    LockKind, MISSILE_LIFE_TICKS, MISSILE_LOCK_TICKS,
     LifeEvent,
     Upgrade,
     applyGains,
@@ -19,8 +19,10 @@ import {
     createShip,
     heldUpgrades,
     decodeHello,
+    decodeRename,
     decodeInput,
     encodeEnter,
+    encodeRenamed,
     encodeLeave,
     encodeSnapshot,
     encodeWelcome,
@@ -81,6 +83,12 @@ const TIMING_SAMPLES = 600;
 /** Per-socket message budget: inputs come only on change, at most 15/s, so this leaves room for jitter bursts. */
 export const MSG_RATE = 60;
 export const MSG_BURST = 120;
+/**
+ * A Rename costs this many messages of that budget (#109): it is told to everyone who has the ship in view,
+ * and to everyone if it is in the top 3. A real person renames a few times a visit; this lets 6 go at once and
+ * 3 a second after, and a socket sending more is over budget like any flood.
+ */
+export const RENAME_COST = 20;
 /**
  * This many over-budget messages within FLOOD_WINDOW_MS and the socket is closed as a flood.
  * A real client sends at most 15/s and never goes over; 60 drops in a second means sending at
@@ -186,6 +194,8 @@ export interface WorldStats extends LivesStats, CombatStats {
     droppedEarly: number;
     droppedMalformed: number;
     droppedRate: number;
+    /** Renames applied (#109): a name that did not change is not one. */
+    renames: number;
     kicked: number;
     snapshotsSent: number;
     snapshotBytes: number;
@@ -284,7 +294,7 @@ export class World {
     /** Dev-only loadouts asked for in the upgrade URL, until Hello. */
     private readonly devLoadout = new Map<WebSocket, Upgrade[]>();
     private readonly stats: Omit<WorldStats, 'players' | 'bots' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats | keyof CombatStats> = {
-        loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, kicked: 0,
+        loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, renames: 0, kicked: 0,
         snapshotsSent: 0, snapshotBytes: 0, othersSent: 0, enters: 0, leaves: 0,
     };
     private readonly helloTimeoutMs: number;
@@ -309,9 +319,9 @@ export class World {
         this.maxPlayers = Math.max(1, Math.min(MAX_PLAYERS_LIMIT, Number.isFinite(cap) ? cap : MAX_PLAYERS));
         const botCap = Math.floor(Number(env.BOTS ?? BOT_TARGET));
         this.botTarget = Math.max(0, Math.min(MAX_BOTS, Number.isFinite(botCap) ? botCap : BOT_TARGET));
-        // A ship has at most one missile out (the cooldown outlasts its flight), or two if it dies and finds a launcher again.
+        // A ship has at most a flight's worth of missiles out, one per missile lock (#111), and one more if it dies and finds a launcher again.
         const ships = this.maxPlayers + this.botTarget;
-        this.snapshotBuf = new ArrayBuffer(snapshotBytes(ships, 2 * ships));
+        this.snapshotBuf = new ArrayBuffer(snapshotBytes(ships, (Math.ceil(MISSILE_LIFE_TICKS / MISSILE_LOCK_TICKS) + 1) * ships));
         this.maxPerIp = this.production ? Number(env.MAX_CONNECTIONS_PER_IP ?? DEFAULT_MAX_CONNECTIONS_PER_IP) : 0;
         void ctx.blockConcurrencyWhile(async () => {
             let epochMs = await ctx.storage.get<number>('epochMs');
@@ -400,7 +410,8 @@ export class World {
             this.stats.droppedLate++;
             return;
         }
-        if (player && !this.spendToken(player)) {
+        const cost = typeof message !== 'string' && messageType(message) === MsgType.Rename ? RENAME_COST : 1;
+        if (player && !this.spendToken(player, cost)) {
             this.stats.droppedRate++;
             const now = this.now();
             if (now - player.strikesAt > FLOOD_WINDOW_MS) {
@@ -423,6 +434,7 @@ export class World {
         switch (messageType(message)) {
             case MsgType.Hello: return this.onHello(ws, message);
             case MsgType.Input: return this.onInput(player, message);
+            case MsgType.Rename: return this.onRename(player, message);
             default: this.stats.droppedMalformed++;
         }
     }
@@ -509,6 +521,29 @@ export class World {
         if (broken) ws.send(broken);
         const drops = this.drops.listMessage();
         if (drops) ws.send(drops);
+    }
+
+    /**
+     * A new name for a ship already in the world (#109): its score, upgrades and place are kept. Everyone who has the ship in
+     * view hears Renamed, and everyone hears Top again if it is in the top 3, so every name a client keeps follows. Ships
+     * that come into view later get the new name in their Enter.
+     */
+    private onRename(player: Person | undefined, message: ArrayBuffer): void {
+        const rename = decodeRename(message);
+        if (!player || !rename) {
+            this.stats.droppedMalformed++;
+            return;
+        }
+        const name = sanitizeName(rename.name);
+        if (name === player.name) return;
+        player.name = name;
+        this.stats.renames++;
+        const told = encodeRenamed(player.id, name);
+        for (const q of this.players.values()) if (q.visible.has(player)) this.trySend(q, told);
+        if (this.lives.top.includes(player)) {
+            const top = this.lives.topMessage();
+            for (const q of this.players.values()) this.trySend(q, top);
+        }
     }
 
     private onInput(player: Person | undefined, message: ArrayBuffer): void {
@@ -606,13 +641,13 @@ export class World {
             lockedBy: (bot) => this.combat.lockerOf(bot),
             lockedShip: (bot) => this.combat.lockTarget(bot),
             canFire: (bot, t, rocks) => {
-                if (!this.combat.locked(bot, t) || t < this.combat.laserReady(bot)) return false;
+                if (!this.combat.locked(bot, t)) return false;
                 const kind = this.combat.lockOf(bot).kind;
                 return kind === LockKind.Ship || (!!rocks && kind === LockKind.Rock);
             },
             drops: () => this.drops.list,
-            canFireMissile: (bot, t) => bot.ship.missile && this.combat.locked(bot, t) && this.combat.lockOf(bot).kind === LockKind.Ship
-                && this.combat.seen(bot) && t >= this.missiles.missileReady(bot),
+            canFireMissile: (bot, t) => bot.ship.missile && this.combat.locked(bot, t, MISSILE_LOCK_TICKS) && this.combat.lockOf(bot).kind === LockKind.Ship
+                && this.combat.seen(bot),
             missileChasing: (bot) => this.missiles.chasing(bot),
         };
     }
@@ -654,12 +689,12 @@ export class World {
         this.stallTicks = wall - this.tick;
     }
 
-    private spendToken(p: Person): boolean {
+    private spendToken(p: Person, cost = 1): boolean {
         const t = this.now();
         p.tokens = Math.min(MSG_BURST, p.tokens + ((t - p.tokensAt) * MSG_RATE) / 1000);
         p.tokensAt = t;
-        if (p.tokens < 1) return false;
-        p.tokens -= 1;
+        if (p.tokens < cost) return false;
+        p.tokens -= cost;
         return true;
     }
 
@@ -750,6 +785,8 @@ export class World {
             // What a weapon would take from this ship, as it is when the hit lands (upgrades landing this tick count).
             const held = effects.length > 0 && p.ship.alive ? this.heldBefore(p, effects) : undefined;
             const e = this.lives.step(p, p.lastBits, t, effects);
+            // Its bubble stopped a small rock (#112): the rock breaks for everyone, telegraphed.
+            if (e === LifeEvent.Stopped) combat.rammed(p.ship.rammed, t, this.everyone, this.trySendTo);
             if (e === LifeEvent.Killed) {
                 combat.killed(this.lives.killer, t, this.everyone, this.trySendTo);
                 if (held) this.drops.fromKill(p.ship.x, p.ship.y, held, t, this.everyone, this.trySendTo);
@@ -761,10 +798,11 @@ export class World {
         }
         this.drops.step(t, this.everyone, this.trySendTo);
         // Fire after everyone has flown this tick: a bolt is decided from where things are now.
+        // The missile first: Q and E on a lock that has charged both fire the missile (#111).
+        this.missiles.fire(this.everyone, t);
         combat.fire(this.everyone, t, this.trySendTo);
         // Missiles out already fly this tick (a hit lands on the next); new ones fly from the next.
         this.missiles.step(this.everyone, t, this.trySendTo);
-        this.missiles.fire(this.everyone, t);
         this.lives.endTick(this.everyone, t, this.trySendTo);
         this.combat.record(this.everyone, t);
         if (t % SNAPSHOT_EVERY === 0) {
@@ -837,8 +875,7 @@ export class World {
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
                     top: this.lives.topRows, yourRank: this.lives.rankOf(p),
-                    lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p),
-                    missileReady: this.missiles.missileReady(p), you: p.ship,
+                    lock: this.combat.lockOf(p), you: p.ship,
                 },
                 others,
                 this.snapshotBuf,

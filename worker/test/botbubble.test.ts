@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    BUBBLE_RECHARGE_TICKS, INPUT_FIRE_LASER, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_TICKS, LockKind, MsgType, RESPAWN_TICKS, ShotResult, TELEGRAPH_TICKS, Upgrade, applyUpgrade, decodeWelcome, encodeHello, messageType,
+    BUBBLE_RECHARGE_TICKS, INPUT_FIRE_LASER, KILL_POINTS, LOCK_TICKS, LockKind, MsgType, RESPAWN_TICKS, ShotResult, TELEGRAPH_TICKS, Upgrade, applyUpgrade, decodeWelcome, encodeHello, messageType,
     type ShipState,
 } from '@stroids/shared';
 import type { Bolt, Combat } from '../src/Combat';
@@ -135,8 +135,9 @@ function fireAt(s: Awaited<ReturnType<typeof setup>>): number {
 }
 
 /**
- * #101: the bubble is down 5 s and the laser takes 7 s, so a bubble is back before one attacker's next
- * shot. The attacker here is a person with Q held and the real lock and laser (no decided bolts handed in):
+ * #111: the bubble is down 5 s and the laser needs only the 2 s lock again, so one attacker's second
+ * bolt, 2 s after the first, finds the bubble down and kills (it was 7 s, #101, and the bubble was back
+ * for every shot). The attacker here is a person with Q held and the real lock and laser (no decided bolts handed in):
  * a bot with a bubble, held still 300 units ahead in an empty sky.
  */
 describe('one attacker against a bubble (the laser really firing)', () => {
@@ -150,30 +151,26 @@ describe('one attacker against a bubble (the laser really firing)', () => {
         /** Step to the next bolt landing, and say what the bubble looks like then. */
         const landing = () => {
             const shots = stats.shots;
-            for (let i = 0; i < 4 * LASER_COOLDOWN_TICKS && stats.shots === shots; i++) s.step();
+            for (let i = 0; i < 4 * LOCK_TICKS && stats.shots === shots; i++) s.step();
             s.step(TELEGRAPH_TICKS);
             return { alive: s.bot.ship.alive, ready: s.bot.ship.bubbleReadyTick, tick: s.tick() };
         };
         return { ...s, stats, landing };
     }
 
-    it('with one bolt, always hitting, every 7 s: the bubble takes every shot, and the bot never dies', async () => {
-        expect(BUBBLE_RECHARGE_TICKS).toBeLessThan(LASER_COOLDOWN_TICKS);
+    it('with one bolt, always hitting: the bubble takes the first, and the second, 2 s later, kills through the recharge', async () => {
+        expect(LOCK_TICKS).toBeLessThan(BUBBLE_RECHARGE_TICKS);
         const s = await attacker(1);
-        const popped: number[] = [];
-        for (let i = 0; i < 3; i++) {
-            const l = s.landing();
-            expect(l.alive).toBe(true);
-            popped.push(l.ready);
-            // The recharge began on the tick this bolt landed.
-            expect(l.ready).toBe(l.tick + BUBBLE_RECHARGE_TICKS);
-        }
-        expect(s.stats.hits).toBe(3);
-        expect(s.stats.kills).toBe(0);
-        // Each shot found the bubble back up: the pops are a laser cooldown apart.
-        expect(popped[1] - popped[0]).toBe(LASER_COOLDOWN_TICKS);
-        expect(popped[2] - popped[1]).toBe(LASER_COOLDOWN_TICKS);
-        expect(LOCK_TICKS).toBeLessThan(LASER_COOLDOWN_TICKS);
+        const first = s.landing();
+        expect(first.alive).toBe(true);
+        // The recharge began on the tick this bolt landed.
+        expect(first.ready).toBe(first.tick + BUBBLE_RECHARGE_TICKS);
+        const second = s.landing();
+        expect(second.tick - first.tick).toBe(LOCK_TICKS);
+        expect(second.tick).toBeLessThan(first.ready);
+        expect(second.alive).toBe(false);
+        expect(s.stats.hits).toBe(2);
+        expect(s.stats.kills).toBe(1);
     });
 
     it('with two bolts a volley, the first volley kills: the second bolt lands inside the recharge', async () => {

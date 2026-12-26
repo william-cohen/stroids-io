@@ -17,7 +17,7 @@ import { drawHead } from './game/combat/BoltView';
 import { drawDart, drawTrail } from './game/combat/MissileView';
 import { FONT } from './game/font';
 import { safe } from './game/hud/layout';
-import { BUBBLE_RECHARGE_TICKS, LASER_COOLDOWN_TICKS, LOCK_TICKS, TICK_RATE } from '@stroids/shared';
+import { BUBBLE_RECHARGE_TICKS, LOCK_TICKS, MISSILE_LOCK_TICKS, TICK_RATE } from '@stroids/shared';
 import { fontReady } from './game/font';
 import { Hud } from './game/hud/Hud';
 import { addNote, emptyHud, type HudShip, type HudState } from './game/hud/HudState';
@@ -31,7 +31,7 @@ const W = +(Q.get('w') ?? 1216), H = +(Q.get('h') ?? 684);
 const AT = Q.has('at') ? +Q.get('at')! : undefined;
 /** A pretend notch: `safe=l,t,r,b` in CSS px, as a phone's safe-area insets. */
 if (Q.has('safe')) [safe.left, safe.top, safe.right, safe.bottom] = Q.get('safe')!.split(',').map(Number);
-const LOCK_S = LOCK_TICKS / TICK_RATE, LASER_S = LASER_COOLDOWN_TICKS / TICK_RATE;
+const LOCK_S = LOCK_TICKS / TICK_RATE, MISSILE_S = MISSILE_LOCK_TICKS / TICK_RATE;
 
 interface Scene {
     /** Other ships: world position (your ship is at 0, 0) and heading in radians. */
@@ -54,9 +54,29 @@ const top = (you: number) => [{ rank: 1, name: '[bot] Vega', score: 2310, you: f
 /** The angle from your ship to (x, y). */
 const toward = (x: number, y: number) => Math.atan2(y, x);
 
+/** Your lock on `sh`, held `p` × 2 s (1.5: 3 s, the missile's charge too). */
 const lock = (s: HudState, sh: HudShip, p: number, hit: number) => {
     s.lock = { kind: 'ship', id: sh.id, x: sh.x, y: sh.y, name: sh.name, progress: Math.min(1, p), locked: p >= 1, inCone: true, hit };
+    held = p * LOCK_S;
 };
+/** Seconds the preset's lock has been held, if `lock` set it (else it is the lock's progress). */
+let held: number | undefined;
+
+/** The weapons and the missile's arc from the preset's lock, as HudFeed has them (#111: the lock is the charge). */
+function charge(s: HudState): void {
+    const l = s.lock, h = l ? held ?? l.progress * LOCK_S : undefined;
+    held = undefined;
+    const set = (w: HudState['laser'], need: number, on: boolean) => {
+        w.need = need;
+        w.charge = on && h !== undefined ? Math.min(1, h / need) : 0;
+        w.left = on && h !== undefined ? Math.max(0, need - h) : Infinity;
+        w.ready = w.owned && w.left <= 0 && !!l?.inCone;
+    };
+    const ship = l?.kind === 'ship';
+    if (l) l.missile = ship && s.missile.owned ? Math.max(0, Math.min(1, (h! - LOCK_S) / (MISSILE_S - LOCK_S))) : undefined;
+    set(s.laser, LOCK_S, !!l);
+    set(s.missile, MISSILE_S, ship);
+}
 
 /** The busy fight (#98): you lock Vega (bubbled), your bolt on its way; Orion has locked you and its missile is coming; a drop and a special rock near. */
 const busyFx = (g: Graphics, nowMs: number, k: number) => {
@@ -83,7 +103,7 @@ const PRESETS: Record<string, Scene> = {
         ships: [{ ...vega, bubble: true }, orion], rocks: [...ROCKS, { x: 60, y: 120, k: 1, special: true }],
         fx: busyFx,
         state: (s) => {
-            s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.thrusters = 1; s.missile.owned = true; s.missile.left = 4.5; s.bubble = true;
+            s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.thrusters = 1; s.missile.owned = true; s.bubble = true;
             lock(s, { ...vega, bubble: true }, 1.5, 52);
             s.missileInbound = true;
             s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 1, locked: true, since: 100 }];
@@ -92,7 +112,7 @@ const PRESETS: Record<string, Scene> = {
     /** Locked on by Orion, nothing of yours going on. */
     lockedon: {
         ships: [orion, { ...lyra, x: 230, y: 230 }], rocks: ROCKS,
-        state: (s) => { s.me.angle = 0.4; s.laser.left = 2.5; s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 1, locked: true, since: 100 }]; },
+        state: (s) => { s.me.angle = 0.4; s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 1, locked: true, since: 100 }]; },
     },
     /** Your bubble down, refilling (BUBBLE_RECHARGE_TICKS), `at` ms into it. */
     bubble: {
@@ -115,7 +135,7 @@ const PRESETS: Record<string, Scene> = {
             return [];
         },
         state: (s, t) => {
-            s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.me.score = 860; s.thrusters = 1; s.laser.left = 4.1;
+            s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.me.score = 860; s.thrusters = 1;
             s.bubble = true; s.bubbleLeft = Math.max(0, s.bubbleRecharge - t);
             lock(s, vega, 0.7, 80);
             s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 0.6, locked: false, since: 100 }];
@@ -130,28 +150,54 @@ const PRESETS: Record<string, Scene> = {
             lock(s, { ...vega, bubble: true }, 1.5, 52);
         },
     },
-    /** CHARGING: Q pressed with the laser on its cooldown. */
-    charging: { ships: [lyra], rocks: ROCKS, state: (s, t) => { s.me.angle = -0.5; s.laser.left = 3.2; if (t >= 0 && !s.notes.length) addNote(s, 'CHARGING 3.2', PALETTE.mid, s.nowMs); } },
+    /** LOCKING: Q pressed 0.8 s into the lock (#111; it was CHARGING). */
+    early: {
+        ships: [vega, lyra], rocks: ROCKS,
+        state: (s, t) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; lock(s, vega, 0.4, 80); if (t >= 0 && !s.notes.length) addNote(s, 'LOCKING 1.2', PALETTE.mid, s.nowMs); },
+    },
     /** Flying, nothing near: the cone at rest. */
     idle: { ships: [lyra], rocks: ROCKS, state: (s) => { s.me.angle = -0.5; } },
     /** Something lockable in the cone. */
     candidate: { ships: [vega, lyra], rocks: ROCKS, state: (s) => { s.me.angle = toward(vega.x, vega.y) + 0.2; s.candidate = true; } },
-    /** Your lock filling: loops over the 2 s, then holds locked. */
+    /** Your lock filling: loops over the 2 s, then holds locked (no launcher). */
     locking: {
         ships: [vega, lyra], rocks: ROCKS,
-        state: (s, t) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.left = 3.2; lock(s, vega, (t % (LOCK_S + 1)) / LOCK_S, 80); },
+        state: (s, t) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; lock(s, vega, (t % (LOCK_S + 1)) / LOCK_S, 80); },
+    },
+    /** With a launcher (#111): the ring over 2 s, the laser READY, the missile's arc over the third second, both READY; then a shot and it starts again. */
+    charge: {
+        ships: [vega, lyra], rocks: ROCKS,
+        state: (s, t) => {
+            s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.missile.owned = true;
+            lock(s, vega, (t % (MISSILE_S + 1)) / LOCK_S, 80);
+        },
+    },
+    /** Locked 2.5 s with a launcher: the laser READY, the missile half charged. */
+    laserready: {
+        ships: [vega, lyra], rocks: ROCKS,
+        state: (s) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.missile.owned = true; lock(s, vega, 1.25, 80); },
+    },
+    /** Locked 3 s with a launcher: both READY, `Q  80%  E`. */
+    bothready: {
+        ships: [vega, lyra], rocks: ROCKS,
+        state: (s) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.missile.owned = true; lock(s, vega, 1.5, 80); },
+    },
+    /** Just fired (0.3 s ago): the lock used up, starting again on the same ship. */
+    fired: {
+        ships: [vega, lyra], rocks: ROCKS,
+        state: (s) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.missile.owned = true; lock(s, vega, 0.15, 80); },
     },
     /** Locked with the laser ready: `Q  52%` over the target, Q boxed in the corner. */
     armed: {
         ships: [{ ...vega, bubble: true }, lyra], rocks: ROCKS,
         fx: (g, nowMs, k) => (drawHex(g, 0, 0, UP, nowMs), drawHex(g, vega.x * k, vega.y * k, UP, nowMs), []),
-        state: (s) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.thrusters = 2; s.missile.owned = true; s.missile.left = 6; lock(s, vega, 1.5, 52); s.bubble = true; },
+        state: (s) => { s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.laser.shots = 2; s.thrusters = 2; s.missile.owned = true; lock(s, vega, 1.5, 52); s.bubble = true; },
     },
     /** Locked on you by Orion while Atlas is still locking, and you are locking Atlas. */
     victim: {
         ships: [atlas, orion], rocks: ROCKS,
         state: (s) => {
-            s.me.angle = toward(atlas.x, atlas.y); s.candidate = true; s.laser.shots = 2; s.laser.left = 3.2; s.missile.owned = true; s.missile.left = 8; s.thrusters = 2;
+            s.me.angle = toward(atlas.x, atlas.y); s.candidate = true; s.laser.shots = 2; s.missile.owned = true; s.thrusters = 2;
             lock(s, atlas, 0.6, 80);
             s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 1, locked: true, since: 100 }, { id: atlas.id, name: atlas.name, x: atlas.x, y: atlas.y, progress: 0.65, locked: false, since: 140 }];
             s.top = [{ rank: 1, name: '[bot] Orion', score: 1480, you: false }, { rank: 2, name: 'YOU', score: 1240, you: true }, { rank: 3, name: '[bot] Atlas', score: 620, you: false }];
@@ -191,17 +237,17 @@ const PRESETS: Record<string, Scene> = {
         ships: [orion], rocks: ROCKS,
         state: (s) => { s.missileInbound = true; s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 1, locked: true, since: 100 }]; },
     },
-    /** The laser charging, coming ready (the pop at t = 2 s), then a bolt's word in the slot. */
+    /** A lock charging both weapons: the laser ready at t = 2 s, the missile at 3 s, then a bolt's word in the slot. */
     weapons: {
-        ships: [lyra], rocks: ROCKS,
+        ships: [{ ...lyra, x: 200, y: -200 }], rocks: ROCKS,
         state: (s, t) => {
-            s.me.angle = -0.6; s.laser.shots = 3; s.missile.owned = true; s.thrusters = 3;
-            s.laser.left = Math.max(0, 2 - t); s.missile.left = Math.max(0, 6.5 - t);
-            if (t > 2.6 && !s.notes.length) addNote(s, 'MISS', PALETTE.mid, s.nowMs);
+            s.me.angle = toward(200, -200); s.candidate = true; s.laser.shots = 3; s.missile.owned = true; s.thrusters = 3;
+            lock(s, { ...lyra, x: 200, y: -200 }, Math.min(t, MISSILE_S) / LOCK_S, 80);
+            if (t > 3.6 && !s.notes.length) addNote(s, 'MISS', PALETTE.mid, s.nowMs);
         },
     },
     /** Your bolt landed: KILL +250 in the slot. */
-    kill: { ships: [], rocks: ROCKS, state: (s, t) => { s.laser.left = LASER_S - 0.6; if (t >= 0 && !s.notes.length) addNote(s, 'KILL +250', PALETTE.mine, s.nowMs); } },
+    kill: { ships: [], rocks: ROCKS, state: (s, t) => { if (t >= 0 && !s.notes.length) addNote(s, 'KILL +250', PALETTE.mine, s.nowMs); } },
     /** Shot down: the wait to respawn. */
     dead: {
         ships: [orion], rocks: ROCKS,
@@ -228,7 +274,7 @@ const PRESETS: Record<string, Scene> = {
     /** Your target low on the left, behind the corner block: its words go above it. */
     lowleft: {
         ships: [{ ...vega, x: -470, y: 230 }], rocks: ROCKS,
-        state: (s) => { s.me.angle = toward(-470, 230); lock(s, { ...vega, x: -470, y: 230 }, 0.7, 80); s.laser.left = 2; },
+        state: (s) => { s.me.angle = toward(-470, 230); lock(s, { ...vega, x: -470, y: 230 }, 0.7, 80); },
     },
     /** Your target armed, down in the corner block itself (seen live, #72). */
     corner: {
@@ -240,7 +286,7 @@ const PRESETS: Record<string, Scene> = {
     topright: {
         far: true,
         ships: [{ ...vega, x: 520, y: -320 }], rocks: ROCKS,
-        state: (s) => { s.me.angle = toward(520, -320); s.candidate = true; lock(s, { ...vega, x: 520, y: -320 }, 0.6, 80); s.laser.left = 3; },
+        state: (s) => { s.me.angle = toward(520, -320); s.candidate = true; lock(s, { ...vega, x: 520, y: -320 }, 0.6, 80); },
     },
     /** Your lock on a special rock up where the warning goes, while someone locks you (the cold start, #80). */
     warnrock: {
@@ -445,6 +491,7 @@ async function main(): Promise<void> {
         s.top = top(1240);
         s.ships = scene.ships.map(({ angle: _a, ...rest }) => rest);
         scene.state(s, t);
+        charge(s);
         for (const o of [...s.ships, ...s.threats, ...(s.lock ? [s.lock] : [])]) { o.x *= K; o.y *= K; }
         me.rotation = s.me.angle + Math.PI / 2;
         me.visible = s.me.alive;

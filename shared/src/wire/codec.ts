@@ -6,17 +6,18 @@
  * Client -> server
  *   Hello     [0]=1  [1] u8 nameLen  [2..] UTF-8 name (nameLen <= MAX_NAME_BYTES)
  *   Input     [0]=2  [1] u32 seq  [5] u32 tick  [9] u8 bits  [10] u8 viewLag       11 bytes
+ *   Rename    [0]=15 [1] u8 nameLen  [2..] UTF-8 name    a new name for the same ship (#109)
  *
  * Server -> client
  *   Welcome   [0]=3  [1] u8 protocol  [2] u16 you  [4] u32 tick  [8] f64 epochMs  [16] u32 seed   20 bytes
  *   Snapshot  [0]=4  [1] u32 tick  [5] u32 ackSeq  [9] i8 inputLead
  *                    [10] 3 x (u16 id, u32 score)  [28] u16 yourRank                  the top 3 (20 bytes)
- *                    [30] u8 lockKind  [31] u16 lockId  [33] u32 lockSince  [37] u32 laserReady
- *                    [41] u32 missileReady
- *                    [45] Ship you  [78] u16 count  [80] count x (u16 id, u8 threat, Ship)
+ *                    [30] u8 lockKind  [31] u16 lockId  [33] u32 lockSince
+ *                    [37] Ship you  [72] u16 count  [74] count x (u16 id, u8 threat, Ship)
  *                    then u16 missiles, missiles x Missile (17 bytes: u16 id, u16 shooter, u16 target,
  *                    f32 x, f32 y, u16 angle, u8 age)
  *   Enter     [0]=5  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship came into view
+ *   Renamed   [0]=16 [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship already in view has a new name
  *   Leave     [0]=6  [1] u16 id                                      3 bytes, a ship left it
  *   Died      [0]=7  [1] u16 id  [3] u32 tick  [7] f32 x  [11] f32 y  [15] u16 killer  [17] u8 cause   18 bytes
  *   Top       [0]=8  [1] u8 count (0..3)  [2..] count x (u16 id, u8 nameLen, UTF-8 name)   who is in the top 3
@@ -28,12 +29,13 @@
  *   DropTaken [0]=13 [1] u16 id  [3] u16 ship  [5] u32 tick                                       9 bytes
  *   MissileGone [0]=14 [1] u16 id  [3] u16 shooter  [5] u32 tick  [9] f32 x  [13] f32 y  [17] u8 why  [18] u16 struck   20 bytes
  *
- *   Ship (33 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
+ *   Ship (35 bytes)  f32 x, f32 y, f32 vx, f32 vy, u16 angle,
  *                    u8 flags (bit 0 = thrusting, bit 1 = alive, bit 2 = grace, bit 3 = shielded,
  *                              bit 4 = missile, bit 5 = bubble),
  *                    u32 respawnTick, u32 score,
  *                    u8 shieldLinger (ticks of shield left once the first thrust has come; 0 until then),
- *                    u8 gear (bits 0-1 lasers, bits 2-3 thrusters), u32 bubbleReadyTick
+ *                    u8 gear (bits 0-1 lasers, bits 2-3 thrusters), u32 bubbleReadyTick,
+ *                    u16 rammed (the rock the bubble stopped, #112; 0xffff none)
  *
  *   Missile (17 bytes)  u16 id, u16 shooter, u16 target, f32 x, f32 y, u16 angle, u8 age (tick - born)
  *
@@ -41,9 +43,10 @@
  * that meets another (or a Welcome it can't decode) is out of date and reloads the page.
  *
  * Snapshot.lock is your lock (sim/combat.ts): lockKind is LockKind (0 none, 1 a ship, 2 a
- * special rock), lockId the ship's id or the rock's index, lockSince the tick it began; it is
- * complete once tick - lockSince >= LOCK_TICKS. Each other ship's threat byte is Threat: 0,
- * 1 it is locking you, 2 it has locked you.
+ * special rock), lockId the ship's id or the rock's index, lockSince the tick it began or your last
+ * shot used it up (#111: the lock is the charge, and there are no cooldowns); the laser can fire once
+ * tick - lockSince >= LOCK_TICKS, the missile once it is MISSILE_LOCK_TICKS on a ship. Each other
+ * ship's threat byte is Threat: 0, 1 it is locking you, 2 it has locked you (and back to 1 after each shot).
  *
  * Snapshot's first three rows are the top 3 by score, best first, each (u16 id, u32 score) with
  * the score at Snapshot.tick; id 0 is an empty row. Only ships with a score above 0 rank, and a
@@ -75,9 +78,6 @@
  * `expiryTick`; kind is DropKind. It is announced before its openTick, so a client has it before its
  * own prediction reaches that tick. DropTaken says who took drop `id` on `tick`: the drop is gone for
  * everyone, and the upgrade it was lands on that ship 15 ticks later (an Effect, to that player).
- *
- * Snapshot.laserReady is the tick your laser can fire again (at or before Snapshot.tick: ready), and
- * missileReady your missile's, if you have the launcher.
  *
  * Snapshot.missiles are the missiles (#79, sim/missile.ts) within VIEW_RADIUS of you, as they are after
  * Snapshot.tick's step. A missile's `target` is the ship it chases (0: none, it flies straight on).
@@ -111,9 +111,11 @@ import { DropKind, type Drop } from '../sim/drops';
  * Bumped by every change to the wire. A tab left open across a deploy meets a new one in the
  * Welcome and reloads, rather than reconnecting forever with frames it can't read.
  * 1: before #74 (no byte for it). 2: the lock (#74). 3: the laser (#76). 4: the top 3 (#83). 5: drops (#77).
- * 6: view lag on Input (#88). 7: missiles (#79). 8: the bubble is down 5 s, not 3 (#101).
+ * 6: view lag on Input (#88). 7: missiles (#79). 8: the bubble is down 5 s, not 3 (#101). 9: Rename and Renamed (#109).
+ * 10: a ship's `rammed` rock (#112).
+ * 11: no laserReady or missileReady: the lock is the charge (#111).
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 11;
 
 export const MsgType = {
     Hello: 1,
@@ -130,6 +132,8 @@ export const MsgType = {
     Drops: 12,
     DropTaken: 13,
     MissileGone: 14,
+    Rename: 15,
+    Renamed: 16,
 } as const;
 export type MsgType = (typeof MsgType)[keyof typeof MsgType];
 
@@ -143,7 +147,9 @@ export const NO_INPUT_LEAD = 127;
 
 export const INPUT_BYTES = 11;
 export const WELCOME_BYTES = 20;
-export const SHIP_BYTES = 33;
+export const SHIP_BYTES = 35;
+/** `rammed` on the wire when there is none. */
+const NO_ROCK = 0xffff;
 export const DIED_BYTES = 18;
 export const SHOT_BYTES = 17;
 export const EFFECT_BYTES = 8;
@@ -157,9 +163,7 @@ const RANK_AT = TOP_AT + TOP_ROWS * TOP_ROW_BYTES;
 const LOCK_AT = RANK_AT + 2;
 export const MISSILE_BYTES = 17;
 export const MISSILE_GONE_BYTES = 20;
-const LASER_READY_AT = LOCK_AT + 7;
-const MISSILE_READY_AT = LASER_READY_AT + 4;
-const YOU_AT = MISSILE_READY_AT + 4;
+const YOU_AT = LOCK_AT + 7;
 const COUNT_AT = YOU_AT + SHIP_BYTES;
 const SNAPSHOT_HEADER = COUNT_AT + 2;
 /** Per other ship: u16 id, u8 threat, Ship. */
@@ -168,6 +172,9 @@ const MAX_LOCK_KIND = LockKind.Rock;
 const MAX_THREAT = Threat.Locked;
 
 export interface Hello { name: string }
+/** A ship that is already in view has a new name; `Rename` (client to server) carries just the name. */
+export interface Rename { name: string }
+export interface Renamed { id: number; name: string }
 /**
  * `viewLag`: how many ticks behind its predicted tick the client draws other ships, rounded (any
  * u8; the server clamps it to VIEW_LAG_MAX). The server tests lock targets that far back (#88).
@@ -227,10 +234,6 @@ export interface Snapshot {
     yourRank: number;
     /** Your lock. */
     lock: LockView;
-    /** The tick your laser is ready again (at or before `tick`: ready now). */
-    laserReady: number;
-    /** The tick your missile is ready again (at or before `tick`: ready, if you have the launcher). */
-    missileReady: number;
     you: ShipState;
     others: OtherShip[];
     /** The missiles in view, after this tick's step. */
@@ -296,6 +299,23 @@ export function decodeHello(data: ArrayBuffer | ArrayBufferView): Hello | null {
     }
 }
 
+// --- Rename ---
+
+/** The same bytes as Hello's but its own type: the ship you already have gets a new name. */
+export function encodeRename(name: string): ArrayBuffer {
+    const out = new Uint8Array(encodeHello(name));
+    out[0] = MsgType.Rename;
+    return out.buffer;
+}
+
+export function decodeRename(data: ArrayBuffer | ArrayBufferView): Rename | null {
+    const v = view(data);
+    if (v.byteLength < 2 || v.getUint8(0) !== MsgType.Rename) return null;
+    const bytes = new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+    bytes[0] = MsgType.Hello;
+    return decodeHello(bytes);
+}
+
 // --- Input ---
 
 /** `viewLag` is clamped to a u8 here (see Input); 0 for a sender that draws nobody (a bot, a test). */
@@ -359,6 +379,7 @@ function writeShip(v: DataView, at: number, s: ShipState): void {
     v.setUint8(at + 27, s.shieldLinger);
     v.setUint8(at + 28, s.lasers | (s.thrusters << 2));
     v.setUint32(at + 29, s.bubbleReadyTick, true);
+    v.setUint16(at + 33, s.rammed < 0 ? NO_ROCK : s.rammed, true);
 }
 
 function readShip(v: DataView, at: number): ShipState | null {
@@ -370,6 +391,7 @@ function readShip(v: DataView, at: number): ShipState | null {
     const flags = v.getUint8(at + 18);
     const shieldLinger = v.getUint8(at + 27);
     const gear = v.getUint8(at + 28);
+    const rammed = v.getUint16(at + 33, true);
     const lasers = gear & 3;
     const thrusters = (gear >> 2) & 3;
     if (!Number.isFinite(x + y + vx + vy) || angle >= 4096 || flags > 63 || shieldLinger > SHIELD_LINGER_TICKS) return null;
@@ -379,6 +401,7 @@ function readShip(v: DataView, at: number): ShipState | null {
         thrusting: (flags & 1) !== 0, alive: (flags & 2) !== 0, grace: (flags & 4) !== 0, shielded: (flags & 8) !== 0,
         respawnTick: v.getUint32(at + 19, true), score: v.getUint32(at + 23, true), shieldLinger,
         lasers, thrusters, missile: (flags & 16) !== 0, bubble: (flags & 32) !== 0, bubbleReadyTick: v.getUint32(at + 29, true),
+        rammed: rammed === NO_ROCK ? -1 : rammed,
     };
 }
 
@@ -396,7 +419,7 @@ export function snapshotBytes(otherCount: number, missileCount = 0): number {
 export function encodeSnapshot(
     s: {
         tick: number; ackSeq: number; inputLead: number; top: ReadonlyArray<TopRow>; yourRank: number; lock: LockView;
-        laserReady: number; missileReady?: number; you: ShipState;
+        you: ShipState;
     },
     others: ReadonlyArray<OtherShip>,
     into?: ArrayBuffer,
@@ -419,8 +442,6 @@ export function encodeSnapshot(
     v.setUint8(LOCK_AT, s.lock.kind);
     v.setUint16(LOCK_AT + 1, s.lock.id, true);
     v.setUint32(LOCK_AT + 3, s.lock.since, true);
-    v.setUint32(LASER_READY_AT, s.laserReady, true);
-    v.setUint32(MISSILE_READY_AT, s.missileReady ?? 0, true);
     writeShip(v, YOU_AT, s.you);
     v.setUint16(COUNT_AT, others.length, true);
     let at = SNAPSHOT_HEADER;
@@ -489,7 +510,7 @@ export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot | 
     return {
         tick, ackSeq: v.getUint32(5, true), inputLead: v.getInt8(9),
         top, yourRank: v.getUint16(RANK_AT, true), lock,
-        laserReady: v.getUint32(LASER_READY_AT, true), missileReady: v.getUint32(MISSILE_READY_AT, true), you, others, missiles,
+        you, others, missiles,
     };
 }
 
@@ -524,6 +545,14 @@ function decodeIdName(type: MsgType, data: ArrayBuffer | ArrayBufferView): { id:
     } catch {
         return null;
     }
+}
+
+export function encodeRenamed(id: number, name: string): ArrayBuffer {
+    return encodeIdName(MsgType.Renamed, id, name);
+}
+
+export function decodeRenamed(data: ArrayBuffer | ArrayBufferView): Renamed | null {
+    return decodeIdName(MsgType.Renamed, data);
 }
 
 export const LEAVE_BYTES = 3;
