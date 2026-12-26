@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INPUT_RIGHT, INPUT_THRUST, TICK_MS, encodeHello, encodeInput } from '@stroids/shared';
+import { BOT_TARGET } from '../src/bots';
 import { startSim, type NetOptions } from './netsim';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
@@ -405,3 +406,40 @@ describe('other ships over a simulated network (real World, real client Sessions
         void TICK_MS;
     });
 });
+
+describe('with bots in the world (real World, real client Session)', () => {
+    it('a player alone with the full set of bots predicts exactly as without: no correction, no late input, and the bots are drawn with their names', async () => {
+        for (const net of [{ lagMs: 150, jitterMs: 30 }, { lagMs: 300, jitterMs: 60 }]) {
+            const sim = await startSim({ bots: BOT_TARGET });
+            const c = sim.join({ ...net, seed: 5 });
+            sim.wander(c, 7);
+            await sim.run(3000);
+            const late0 = c.session.lateInputs;
+            const corrections0 = c.session.predictor.corrections;
+            c.errors.length = 0;
+            let metBots = 0;
+            const ids = new Set<number>();
+            const sampler = setInterval(() => {
+                for (const id of sim.stats().bots ? botIds(sim.world) : []) {
+                    const t = c.session.interp.get(id);
+                    if (t?.drawn) { ids.add(id); expect(t.name.startsWith('[bot] ')).toBe(true); }
+                }
+                metBots = ids.size;
+            }, 250);
+            await sim.run(120_000);
+            clearInterval(sampler);
+            expect(sim.stats().bots).toBe(BOT_TARGET);
+            expect(c.session.lateInputs - late0).toBeLessThanOrEqual(2);
+            expect(c.session.clock.resyncs).toBe(0);
+            expect(Math.max(...c.errors)).toBe(0);
+            expect(c.session.predictor.corrections - corrections0).toBe(0);
+            expect(metBots).toBeGreaterThan(0);
+            expect(c.session.interp.held).toBe(0);
+            vi.clearAllTimers();
+        }
+    });
+});
+
+function botIds(world: unknown): number[] {
+    return [...(world as { bots: Set<{ id: number }> }).bots].map((b) => b.id);
+}

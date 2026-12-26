@@ -9,7 +9,15 @@ import {
     TICK_RATE,
     VIEW_LEAVE_MARGIN,
     VIEW_RADIUS,
+    EffectKind,
+    LockKind,
+    LifeEvent,
+    Upgrade,
+    applyGains,
+    applyUpgrade,
+    copyShip,
     createShip,
+    heldUpgrades,
     decodeHello,
     decodeInput,
     encodeEnter,
@@ -18,10 +26,16 @@ import {
     encodeWelcome,
     messageType,
     snapshotBytes,
+    type Effect,
     type InputBits,
+    type MissileState,
     type OtherShip,
     type ShipState,
 } from '@stroids/shared';
+import { BOT_TARGET, Bots, type BotHost } from './bots';
+import { Combat, type CombatStats } from './Combat';
+import { Missiles } from './Missiles';
+import { Drops } from './Drops';
 import { Lives, type LivesStats } from './lives';
 import { Samples, type Summary } from './samples';
 import { ShipGrid } from './ShipGrid';
@@ -39,6 +53,8 @@ export interface Env {
     MAX_CONNECTIONS_PER_IP?: string | number;
     /** Overrides MAX_PLAYERS (load tests: `wrangler dev --var MAX_PLAYERS:1000`). Unset in wrangler.jsonc. */
     MAX_PLAYERS?: string | number;
+    /** The bots wanted while a few people are on (BOT_TARGET when unset). 0 turns bots off: tests and load runs use it. */
+    BOTS?: string | number;
 }
 
 export const DEFAULT_MAX_CONNECTIONS_PER_IP = 8;
@@ -58,6 +74,8 @@ export const MAX_CATCH_UP = 30;
 export const MAX_PLAYERS = 150;
 /** Ids are u16 and 0 is nobody, so no cap can go past this, whatever `Env.MAX_PLAYERS` says. */
 export const MAX_PLAYERS_LIMIT = 0xfffe;
+/** The most bots `Env.BOTS` can ask for. */
+export const MAX_BOTS = 64;
 /** Tick timings kept for the stats route: 20 s of ticks. */
 const TIMING_SAMPLES = 600;
 /** Per-socket message budget: inputs come only on change, at most 15/s, so this leaves room for jitter bursts. */
@@ -100,14 +118,36 @@ const RING_MASK = RING - 1;
 
 interface InputSlot { tick: number; seq: number; bits: InputBits }
 
+/**
+ * A ship in the world, and what the World needs to run it and show it to others. Most are
+ * people (a `Person`, with a socket); a bot is a Player with no socket and no snapshots,
+ * whose input comes from a brain (see `addBot`).
+ */
 interface Player {
     id: number;
     name: string;
-    ws: WebSocket;
+    /** Set for a person; a bot has none, so nothing is ever sent to it. */
+    ws?: WebSocket;
     ship: ShipState;
+    /** The input this ship flies under until the next one replaces it. */
+    lastBits: InputBits;
+    /**
+     * The other players this client has been told about (sent Enter, not yet Leave).
+     * Only these appear in its snapshots, and only they hear of this ship's death (Died).
+     * Always empty for a bot, which is told nothing.
+     */
+    visible: Set<Player>;
+    /** Marks the players found near this client in the current pass; see sendSnapshots. */
+    seen: number;
+    /** Dev only (`?loadout=`): the upgrades this ship gets at every spawn. */
+    loadout?: Upgrade[];
+}
+
+/** A player on a socket: it sends inputs, is rate limited and idles out, and gets snapshots. */
+interface Person extends Player {
+    ws: WebSocket;
     inputs: InputSlot[];
     lastSeq: number;
-    lastBits: InputBits;
     /** Seq of the last input applied by a step. (u32: wraps after 4.5 years at 30 Hz, so never in practice.) */
     ackSeq: number;
     /** When the last valid input arrived, for the idle timeout. */
@@ -122,18 +162,20 @@ interface Player {
     minLead: number;
     tokens: number;
     tokensAt: number;
-    /**
-     * The other players this client has been told about (sent Enter, not yet Leave).
-     * Only these appear in its snapshots, and only they hear of this ship's death (Died).
-     */
-    visible: Set<Player>;
-    /** Marks the players found near this client in the current pass; see sendSnapshots. */
-    seen: number;
+    /** As the last input reported it (any u8): how far behind its predicted tick it draws others. Combat clamps and smooths it. */
+    viewLag: number;
+}
+
+/** A ship flown by the server itself: `drive` returns its input for tick `t`, like a player's keys. */
+export interface Bot extends Player {
+    drive(t: number): InputBits;
 }
 
 /** Counters for tests and the debug overlay; not part of the game. */
-export interface WorldStats extends LivesStats {
+export interface WorldStats extends LivesStats, CombatStats {
+    /** People, not bots. */
     players: number;
+    bots: number;
     sockets: number;
     loopRunning: boolean;
     loopStarts: number;
@@ -191,8 +233,14 @@ export class World {
     private seed = 0;
     /** The last tick stepped. */
     private tick = 0;
-    private readonly players = new Map<WebSocket, Player>();
+    /** The people: players with a socket, by socket. Only these cap the world, keep the loop going and get messages. */
+    private readonly players = new Map<WebSocket, Person>();
+    /** Every ship in the world, people and bots, in the order they joined: what steps, collides and is seen. */
+    private readonly everyone = new Set<Player>();
+    private readonly bots = new Set<Bot>();
     private nextId = 1;
+    /** Bots count ids down from the top, people up from 1, so a bot never takes the id a person would have had. */
+    private nextBotId = 0xffff;
     private timer: ReturnType<typeof setTimeout> | undefined;
     /** Until when a stall's queued inputs are let through as late, not counted as a flood. */
     private settleUntil = 0;
@@ -208,19 +256,34 @@ export class World {
     private readonly entering: Player[] = [];
     private pass = 0;
     private readonly maxPlayers: number;
+    private readonly botTarget: number;
+    /** Made once the seed is known. */
+    private brains!: Bots<Bot>;
     private readonly snapshotBuf: ArrayBuffer;
     /** Load test timings (ms; zero in production, where the clock is frozen inside an event), newest last. */
     private readonly tickMs = new Samples(TIMING_SAMPLES);
     private readonly snapshotMs = new Samples(TIMING_SAMPLES / SNAPSHOT_EVERY);
     private readonly lateMs = new Samples(TIMING_SAMPLES);
     private readonly bytesPerTick = new Samples(TIMING_SAMPLES);
-    /** Every byte sent to a player so far (snapshots, Enter, Leave, Died, Leader). */
+    /** Every byte sent to a player so far (snapshots, Enter, Leave, Died, Top). */
     private bytesSent = 0;
     /** Collisions, score and the leader; made once the seed is known. */
     private lives!: Lives<Player>;
+    /** Locks (later, firing): updated on snapshot ticks, with the grid. */
+    private combat!: Combat<Player>;
+    /** Missiles in flight (#79). */
+    private missiles!: Missiles<Player>;
+    private readonly missilesInView: MissileState[] = [];
+    /** The drops lying about, and who takes them (#77). */
+    private drops!: Drops<Player>;
+    /** Scratch for what a ship held when a weapon killed it. */
+    private readonly heldScratch = createShip(0, 0);
+    private readonly held: number[] = [];
     /** Dev-only spawn points asked for in the upgrade URL, until Hello. */
     private readonly devSpawn = new Map<WebSocket, { x: number; y: number }>();
-    private readonly stats: Omit<WorldStats, 'players' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats> = {
+    /** Dev-only loadouts asked for in the upgrade URL, until Hello. */
+    private readonly devLoadout = new Map<WebSocket, Upgrade[]>();
+    private readonly stats: Omit<WorldStats, 'players' | 'bots' | 'sockets' | 'loopRunning' | 'tick' | keyof LivesStats | keyof CombatStats> = {
         loopStarts: 0, ticksRun: 0, applied: 0, droppedLate: 0, droppedEarly: 0, droppedMalformed: 0, droppedRate: 0, kicked: 0,
         snapshotsSent: 0, snapshotBytes: 0, othersSent: 0, enters: 0, leaves: 0,
     };
@@ -244,7 +307,11 @@ export class World {
         this.production = env.ENV === 'production';
         const cap = Math.floor(Number(env.MAX_PLAYERS ?? MAX_PLAYERS));
         this.maxPlayers = Math.max(1, Math.min(MAX_PLAYERS_LIMIT, Number.isFinite(cap) ? cap : MAX_PLAYERS));
-        this.snapshotBuf = new ArrayBuffer(snapshotBytes(this.maxPlayers));
+        const botCap = Math.floor(Number(env.BOTS ?? BOT_TARGET));
+        this.botTarget = Math.max(0, Math.min(MAX_BOTS, Number.isFinite(botCap) ? botCap : BOT_TARGET));
+        // A ship has at most one missile out (the cooldown outlasts its flight), or two if it dies and finds a launcher again.
+        const ships = this.maxPlayers + this.botTarget;
+        this.snapshotBuf = new ArrayBuffer(snapshotBytes(ships, 2 * ships));
         this.maxPerIp = this.production ? Number(env.MAX_CONNECTIONS_PER_IP ?? DEFAULT_MAX_CONNECTIONS_PER_IP) : 0;
         void ctx.blockConcurrencyWhile(async () => {
             let epochMs = await ctx.storage.get<number>('epochMs');
@@ -257,6 +324,13 @@ export class World {
             this.epochMs = epochMs;
             this.seed = seed;
             this.lives = new Lives(seed, this.asteroidCount);
+            this.combat = new Combat(this.lives.index);
+            this.drops = new Drops(this.combat);
+            this.combat.onRockBreak = (index, landTick, players, send) => {
+                this.drops.fromRock(this.lives.index.field, index, landTick, players, send);
+            };
+            this.missiles = new Missiles(this.lives.index, this.combat);
+            this.brains = new Bots(this.botHost(), seed, this.botTarget);
             this.tick = this.tickAt(this.now());
         });
     }
@@ -286,6 +360,8 @@ export class World {
         }
         const spawn = devSpawnFrom(this.env, request.url);
         if (spawn) this.devSpawn.set(server, spawn);
+        const loadout = devLoadoutFrom(this.env, request.url);
+        if (loadout) this.devLoadout.set(server, loadout);
         return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -368,7 +444,9 @@ export class World {
         return {
             ...this.stats,
             ...this.lives.stats,
+            ...this.combat.stats,
             players: this.players.size,
+            bots: this.bots.size,
             sockets: this.ctx.getWebSockets().length,
             loopRunning: this.timer !== undefined,
             kicked: this.stats.kicked,
@@ -404,26 +482,36 @@ export class World {
         if (!this.timer) this.startLoop();
         // Ids wrap at 0xffff; skip any still in use (at most maxPlayers are, so this ends).
         const used = new Set<number>();
-        for (const q of this.players.values()) used.add(q.id);
+        for (const q of this.everyone) used.add(q.id);
         let id = this.nextId;
         while (used.has(id)) id = (id % 0xffff) + 1;
         this.nextId = (id % 0xffff) + 1;
         const ship = createShip(0, 0, Math.floor(Math.random() * 4096));
-        const player: Player = {
+        const player: Person = {
             id, name: sanitizeName(hello.name), ws, ship,
             inputs: Array.from({ length: RING }, () => ({ tick: -1, seq: 0, bits: 0 })),
             lastSeq: 0, lastBits: 0, ackSeq: 0, minLead: NO_INPUT_LEAD, lastInputAt: this.now(), strikes: 0, strikesAt: 0, freeLeft: 0, freeStall: 0,
-            tokens: MSG_BURST, tokensAt: this.now(),
+            tokens: MSG_BURST, tokensAt: this.now(), viewLag: 0,
             visible: new Set(), seen: 0,
         };
         this.lives.spawn(player, this.tick, this.devSpawn.get(ws));
         this.devSpawn.delete(ws);
+        player.loadout = this.devLoadout.get(ws);
+        this.devLoadout.delete(ws);
+        for (const u of player.loadout ?? []) applyUpgrade(player.ship, u);
         this.players.set(ws, player);
+        this.everyone.add(player);
+        this.brains.sync(this.players.size);
         ws.send(encodeWelcome({ you: id, tick: this.tick, epochMs: this.epochMs, seed: this.seed }));
-        ws.send(this.lives.leaderMessage());
+        ws.send(this.lives.topMessage());
+        // Before any snapshot: the rocks gone now or about to go, so the first prediction meets the same field.
+        const broken = this.combat.brokenMessage(this.tick);
+        if (broken) ws.send(broken);
+        const drops = this.drops.listMessage();
+        if (drops) ws.send(drops);
     }
 
-    private onInput(player: Player | undefined, message: ArrayBuffer): void {
+    private onInput(player: Person | undefined, message: ArrayBuffer): void {
         const input = decodeInput(message);
         if (!player || !input || input.seq <= player.lastSeq) {
             this.stats.droppedMalformed++;
@@ -431,6 +519,7 @@ export class World {
         }
         player.lastSeq = input.seq;
         player.lastInputAt = this.now();
+        player.viewLag = input.viewLag;
         // A newer input for an earlier tick means the client's clock jumped back: the inputs it
         // queued for later ticks are from the time it abandoned, so they go (even if this one is
         // late). It sends only on change, so nothing else would replace them.
@@ -468,10 +557,68 @@ export class World {
 
     private leave(ws: WebSocket): void {
         this.devSpawn.delete(ws);
+        this.devLoadout.delete(ws);
         const p = this.players.get(ws);
-        if (p) this.lives.forget(p);
+        if (p) this.removeShip(p);
         this.players.delete(ws);
+        this.brains.sync(this.players.size);
         if (this.players.size === 0) this.stopLoop();
+    }
+
+    private removeShip(p: Player): void {
+        this.lives.forget(p);
+        this.combat.forget(p);
+        this.missiles.forget(p);
+        this.everyone.delete(p);
+    }
+
+    /**
+     * Put a bot in the world: a ship with no socket, flown by `drive` (its input for each tick)
+     * through the same `Lives.step` as everyone's. It is seen by people like any ship, hears
+     * nothing, never counts toward the cap, never keeps the loop going and has no idle
+     * timeout. Returns the handle `removeBot` takes.
+     */
+    addBot(name: string, drive: (t: number) => InputBits, at?: { x: number; y: number }): Bot {
+        const used = new Set<number>();
+        for (const q of this.everyone) used.add(q.id);
+        let id = this.nextBotId;
+        while (used.has(id)) id = id <= 1 ? 0xffff : id - 1;
+        this.nextBotId = id <= 1 ? 0xffff : id - 1;
+        const bot: Bot = { id, name, ship: createShip(0, 0), lastBits: 0, visible: new Set(), seen: 0, drive };
+        this.lives.spawn(bot, this.tick, at);
+        this.everyone.add(bot);
+        this.bots.add(bot);
+        return bot;
+    }
+
+    /** What `Bots` sees of the World. */
+    private botHost(): BotHost<Bot> {
+        const world = this;
+        return {
+            get tick() { return world.tick; },
+            index: this.lives.index,
+            people: () => this.players.values(),
+            shipsNear: (x, y, r, out) => this.grid.query(x, y, r, out as Player[]),
+            addBot: (name, drive, at) => this.addBot(name, drive, at),
+            removeBot: (bot) => this.removeBot(bot),
+            respawn: (bot, t, at) => this.lives.respawn(bot, t, at),
+            has: (ship) => this.everyone.has(ship as Player),
+            lockedBy: (bot) => this.combat.lockerOf(bot),
+            canFire: (bot, t, rocks) => {
+                if (!this.combat.locked(bot, t) || t < this.combat.laserReady(bot)) return false;
+                const kind = this.combat.lockOf(bot).kind;
+                return kind === LockKind.Ship || (!!rocks && kind === LockKind.Rock);
+            },
+            drops: () => this.drops.list,
+            canFireMissile: (bot, t) => bot.ship.missile && this.combat.locked(bot, t) && this.combat.lockOf(bot).kind === LockKind.Ship
+                && this.combat.seen(bot) && t >= this.missiles.missileReady(bot),
+            missileChasing: (bot) => this.missiles.chasing(bot),
+        };
+    }
+
+    removeBot(bot: Bot): void {
+        this.bots.delete(bot);
+        this.removeShip(bot);
     }
 
     /**
@@ -480,7 +627,7 @@ export class World {
      * up to the stall's ticks plus STALL_FREE_SPARE per socket (what a real client queued).
      * Past that, and outside a stall, this is false and the budget applies as usual.
      */
-    private lateFromStall(p: Player, message: ArrayBuffer | string): boolean {
+    private lateFromStall(p: Person, message: ArrayBuffer | string): boolean {
         if (typeof message === 'string' || messageType(message) !== MsgType.Input) return false;
         const now = this.now();
         const wall = this.tickAt(now);
@@ -506,7 +653,7 @@ export class World {
         this.stallTicks = wall - this.tick;
     }
 
-    private spendToken(p: Player): boolean {
+    private spendToken(p: Person): boolean {
         const t = this.now();
         p.tokens = Math.min(MSG_BURST, p.tokens + ((t - p.tokensAt) * MSG_RATE) / 1000);
         p.tokensAt = t;
@@ -554,8 +701,10 @@ export class World {
             this.noteStall(target);
         }
         if (target - this.tick > MAX_CATCH_UP) {
+            const from = this.tick;
             this.tick = target - MAX_CATCH_UP;
-            this.lives.skipped(this.players);
+            this.lives.skipped(this.everyone);
+            this.combat.skipped(from, this.tick);
         }
         while (this.tick < target) {
             // The tick advances even if its step throws, so one bad tick can't wedge the loop.
@@ -574,6 +723,8 @@ export class World {
         const started = performance.now();
         const bytesBefore = this.bytesSent;
         this.stats.ticksRun++;
+        const { combat } = this;
+        combat.land(t);
         for (const p of this.players.values()) {
             const slot = p.inputs[t & RING_MASK];
             if (slot.tick === t) {
@@ -581,9 +732,40 @@ export class World {
                 p.ackSeq = slot.seq;
                 this.stats.applied++;
             }
-            this.lives.step(p, p.lastBits, t);
         }
-        this.lives.endTick(this.players, t, this.trySendTo);
+        for (const b of this.bots) {
+            // A brain that throws loses that bot its input for the tick (and is counted and logged), as a
+            // ship that throws in Lives.step does: it must not cost every other ship its tick.
+            try {
+                b.lastBits = b.drive(t);
+            } catch (err) {
+                b.lastBits = 0;
+                this.lives.stats.lifeErrors++;
+                console.error('bot drive failed', b.id, err);
+            }
+        }
+        for (const p of this.everyone) {
+            const effects = combat.effectsOf(p);
+            // What a weapon would take from this ship, as it is when the hit lands (upgrades landing this tick count).
+            const held = effects.length > 0 && p.ship.alive ? this.heldBefore(p, effects) : undefined;
+            const e = this.lives.step(p, p.lastBits, t, effects);
+            if (e === LifeEvent.Killed) {
+                combat.killed(this.lives.killer, t, this.everyone, this.trySendTo);
+                if (held) this.drops.fromKill(p.ship.x, p.ship.y, held, t, this.everyone, this.trySendTo);
+            }
+            if ((e === LifeEvent.Died || e === LifeEvent.Killed) && p.loadout) {
+                // Dev only: the loadout again at the respawn, telegraphed like any upgrade.
+                for (const u of p.loadout) combat.telegraph(p, p.ship.respawnTick, { kind: EffectKind.Upgrade, value: u }, this.trySendTo);
+            }
+        }
+        this.drops.step(t, this.everyone, this.trySendTo);
+        // Fire after everyone has flown this tick: a bolt is decided from where things are now.
+        combat.fire(this.everyone, t, this.trySendTo);
+        // Missiles out already fly this tick (a hit lands on the next); new ones fly from the next.
+        this.missiles.step(this.everyone, t, this.trySendTo);
+        this.missiles.fire(this.everyone, t);
+        this.lives.endTick(this.everyone, t, this.trySendTo);
+        this.combat.record(this.everyone, t);
         if (t % SNAPSHOT_EVERY === 0) {
             const snapshotStarted = performance.now();
             this.sendSnapshots(t);
@@ -592,6 +774,12 @@ export class World {
         if (t % TICK_RATE === 0) this.closeIdle();
         this.tickMs.push(performance.now() - started);
         this.bytesPerTick.push(this.bytesSent - bytesBefore);
+    }
+
+    /** The upgrades `p` has once `effects` have landed on it, before anything kills it: what it could leave behind. */
+    private heldBefore(p: Player, effects: readonly Effect[]): readonly number[] {
+        applyGains(copyShip(p.ship, this.heldScratch), effects);
+        return heldUpgrades(this.heldScratch, this.held);
     }
 
     /** Once a second: free the slots of players who have sent nothing for IDLE_TIMEOUT_MS (a hidden tab, a bot). */
@@ -605,11 +793,14 @@ export class World {
     private sendSnapshots(t: number): void {
         const { all, near, entering, others, grid } = this;
         all.length = 0;
-        for (const p of this.players.values()) all.push(p);
+        for (const p of this.everyone) all.push(p);
         grid.build(all);
+        this.combat.update(all, grid, t);
+        this.missiles.beginSnapshots();
         const enterR2 = VIEW_RADIUS * VIEW_RADIUS;
         const keepR = VIEW_RADIUS + VIEW_LEAVE_MARGIN;
-        for (const p of all) {
+        // Everyone is in the grid to be seen, but only people look: a bot is told nothing.
+        for (const p of this.players.values()) {
             // Who is in view now: anyone within VIEW_RADIUS, and whoever was already in
             // view until they are VIEW_LEAVE_MARGIN farther.
             const pass = ++this.pass;
@@ -625,7 +816,7 @@ export class World {
                     entering.push(o);
                 }
                 o.seen = pass;
-                others.push({ id: o.id, ship: o.ship });
+                others.push({ id: o.id, ship: o.ship, threat: this.combat.threat(o, p, t) });
             }
             // Leave first, then Enter, then the snapshot that holds the new ships: the
             // socket keeps order, so the client has met every id before it sees its state.
@@ -644,10 +835,13 @@ export class World {
             const msg = encodeSnapshot(
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
-                    leaderId: this.lives.leaderId, leaderScore: this.lives.leaderScore, you: p.ship,
+                    top: this.lives.topRows, yourRank: this.lives.rankOf(p),
+                    lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p),
+                    missileReady: this.missiles.missileReady(p), you: p.ship,
                 },
                 others,
                 this.snapshotBuf,
+                this.missiles.inView(p, this.missilesInView),
             );
             p.minLead = NO_INPUT_LEAD;
             this.trySend(p, msg);
@@ -660,6 +854,7 @@ export class World {
     private readonly trySendTo = (p: Player, msg: ArrayBuffer): void => this.trySend(p, msg);
 
     private trySend(p: Player, msg: ArrayBuffer | Uint8Array): void {
+        if (!p.ws) return; // a bot
         try {
             p.ws.send(msg);
             this.bytesSent += msg.byteLength;
@@ -675,6 +870,27 @@ export class World {
  */
 export function devSpawnFrom(env: Env, url: string): { x: number; y: number } | undefined {
     return env.ENV === 'development' ? parseSpawn(new URL(url).searchParams.get('spawn')) : undefined;
+}
+
+/**
+ * The loadout a `/ws?loadout=lasers:3,bubble:1` upgrade asks for, honoured only when ENV is
+ * "development", like `?spawn=`: upgrades the ship gets at every spawn, for tests and videos. Keys
+ * are lasers, thrusters, bubble and missile, each with a count; anything else is ignored.
+ */
+export function devLoadoutFrom(env: Env, url: string): Upgrade[] | undefined {
+    if (env.ENV !== 'development') return undefined;
+    const q = new URL(url).searchParams.get('loadout');
+    if (!q) return undefined;
+    const kinds: Record<string, Upgrade> = { lasers: Upgrade.Laser, thrusters: Upgrade.Thrusters, bubble: Upgrade.Bubble, missile: Upgrade.Missile };
+    const out: Upgrade[] = [];
+    for (const part of q.split(',')) {
+        const [key, n] = part.split(':');
+        const kind = kinds[key];
+        // lasers:3 means three in all, and a ship starts with one.
+        const count = Math.min(3, Math.max(0, Math.floor(Number(n ?? 1)) || 0)) - (kind === Upgrade.Laser ? 1 : 0);
+        if (kind) for (let i = 0; i < count; i++) out.push(kind);
+    }
+    return out.length ? out : undefined;
 }
 
 /** `x,y` inside the walls, or undefined. */

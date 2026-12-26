@@ -1,10 +1,47 @@
 # Stroids
 
 A browser-based multiplayer game inspired by Atari's *Asteroids*. Fly a ship
-around a large shared world, avoid asteroids and other players, and stay alive
-to climb the scoreboard.
+around a large shared world, dodge the asteroids, lock on to other ships and shoot them down,
+and build up your ship from what the special rocks leave behind.
 
 Started in 2018–2019, revived in 2026. Work in progress: see [Status](#status).
+
+## How to play
+
+**Controls.** W or ↑ thrusts, A/D or ←/→ turn. Q fires the laser, E a missile. On a phone: the ^ and < > buttons,
+LASER and MISSILE. The ship drifts: there is no brake, only turning round and thrusting.
+
+**Staying alive.** One hit kills: a rock, a bolt or a missile. You are back 3 s later at a clear spot, with
+your score at 0 and none of your upgrades. A new ship is shielded from rocks until your first thrust, and for 1 s
+after it. You score 10 points a second alive, 250 for a kill and 100 for a Points drop.
+
+**Locking and firing.** Combat is semi-realtime, as in *FTL*: you aim with your nose, not your thumb.
+- Keep a ship (or a glowing rock with a ring round it) in the dotted cone ahead of you, within 600, for 2 s,
+  and it locks: a dashed ring closes on it, then goes solid with the chance to hit over it (80%). `Q  80%` in
+  green means Q fires now, and the corner says `Q LASER READY`. Q without a lock says NO LOCK; Q while the laser
+  charges says CHARGING and the seconds left.
+- Each rock near the bolt's path (a rock past the target counts too) may take it instead: the chance falls to
+  0.65 times as much for each. A bolt lands 0.5 s after it is fired, and says how it went: MISS,
+  BLOCKED (a rock took it), SHIELDED (their bubble took it). KILL +250 is said once per kill the server pays for, as
+  the ship blows up, whichever weapon did it: the later bolts of a volley fly on through a ship already dead and say
+  nothing. The laser is ready again 7 s after it fires.
+- Someone locking on to you shows in red: LOCKING, then LOCKED, at the top, a ring round you and round them (their
+  name tag says who), the screen's edge glowing, and a pointer if they are off screen. Turn out of their cone
+  and fly, or put a rock between you, before they fire.
+
+**Upgrades.** A glowing rock you shoot, and a ship you kill, leave a drop: fly into it within 20 s to take it.
+Your shield and thrusters show by your score as the drops' own signs: the blue shield, its bar filling while it
+recharges, and a chevron lit for each thruster level out of three.
+- A laser: one more bolt a shot, up to 3.
+- Thrusters: 12% more thrust a level, up to 3.
+- A shield bubble: it takes a bolt, then is down for 5 s.
+- A missile launcher: E fires a missile at the ship you have locked (13 s between missiles). It homes, but slowly,
+  and a ship at full speed can outrun it; a rock stops it, and it goes through a bubble. MISSILE, framed and
+  flashing, means one is after you. E with no launcher says NO MISSILE; E without a ship locked says NO LOCK (a
+  missile needs a ship, not a rock).
+- Points: 100. An upgrade you already have the most of is worth 100 points instead.
+
+The how-to card says the short version the first time you play (and once more for anyone who closed the old card).
 
 ## Layout
 
@@ -25,8 +62,8 @@ npm install
 npm run dev        # worker on :8787 (wrangler dev) + client on :5173 (Vite)
 ```
 
-Open http://localhost:5173. Arrow keys (or WASD) to fly. On mobile there are on-screen buttons.
-There is no sign-in yet: each tab plays as a random `TestDev_N`.
+Open http://localhost:5173 (see [How to play](#how-to-play)). On mobile there are on-screen buttons.
+There is no sign-in yet: each tab plays as `?name=…` or a random `TestDev_N`.
 No Cloudflare account is needed: `wrangler dev` runs the Worker locally in workerd.
 `WORKER_PORT=… CLIENT_PORT=… npm run dev` picks other ports; Ctrl-C stops both servers
 and everything they started.
@@ -125,15 +162,78 @@ workerd (a golden-hash test checks this).
   hides the jump in a render offset that fades over about 100 ms.
 - **Asteroids** are a pure function of the world's seed and the tick, so they are never sent.
   The client draws them at its predicted tick, the same moment its ship is in.
+- **Shots are telegraphed.** The server decides a laser bolt on the tick it is fired: it hits
+  the target with 0.8, after passing each rock within 80 of its path with 0.65 (one that
+  doesn't pass takes the bolt and breaks), else it flies wide. What happens lands 15 ticks
+  (0.5 s) later, and the news (`Shot`, `RockBroken`, `Effect`) is sent at once. A client
+  more than 15 ticks ahead (about 350 ms of lag with 60 ms of jitter) hears it late and replays
+  from the landing tick. Hits, points and upgrades reach your ship as effects applied by
+  `stepPlayer` on their tick, so the client predicts them exactly. A broken rock is gone until
+  it next crosses the world's seam, the same on every client, and a joiner is told the broken
+  ones before its first snapshot.
+- **Drops** (#77). A special rock a laser breaks, or a ship a weapon kills, leaves one drop (a laser, thrusters,
+  points, a shield or a missile). The server rolls it when the shot is decided and tells everyone before the drop
+  *opens* (a rock's opens when it breaks, a kill's 15 ticks after the kill), so every client has it before its own
+  prediction reaches that tick. From then on, each tick, an open drop goes to the live ship within 60 units (the nearest,
+  then the lower id): positions are the server's ticks, which are the ticks every client stepped its ship at, so
+  who gets there first doesn't depend on lag. A claim is told to everyone (`DropTaken`) and lands on the claimer 15 ticks
+  later as an `Effect`, like a laser's hit, so thrusters (which change flight) stay predicted. You see yourself on a
+  drop about a round trip before you hear who got it: the price of that fairness, with no optimistic pickup.
+- **Bots** are ships with no socket, flown by the World itself (`worker/src/bots.ts`): each tick a bot's brain returns
+  the same input bits a keyboard would, and they go through the same `stepPlayer` as anyone's. Clients draw them like
+  any other ship, from the snapshot, under a `[bot] Name`; nothing about a bot is predicted, so nothing in the netcode
+  changes. They exist only while a person is connected (the first Hello adds them, the last leave removes them, so an
+  empty world still sleeps), 18 of them, one fewer for each person past the fourth. `BOTS=n` overrides the 18; tests and
+  load runs use `BOTS=0`. They never count toward `MAX_PLAYERS`. How hard they fight is two numbers side by side in
+  `bots.ts`: `BOT_FIRE_PAUSE` (the ticks a bot waits after a shot, on top of its aim) and
+  `FIGHT_CHANCE_BASE`/`FIGHT_CHANCE_AGGRESSION` (how often one picks a fight); `worker/test/balance.test.ts`
+  measures a change (`BAL_WORLDS=48 BAL_SECONDS=300 npx vitest run test/balance.test.ts` in `worker/`), and
+  `worker/test/company.test.ts` what one person alone meets: how soon a bot is on screen, how many, and the load
+  (`COMPANY_WORLDS=48 COMPANY_BOTS=16,18 COMPANY_TIME=1 npx vitest run test/company.test.ts`).
+- **Locks** are the server's (`worker/src/Combat.ts`): hold a ship or a special rock in your 60° arc within 600
+  for 2 s. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
+  and the server tests ship targets where your screen drew them, from a 16-tick history of positions, up to
+  0.5 s back. Your own ship and the rocks are tested at your predicted tick, as you see them.
+- **Missiles** (#79) are the one weapon that can't be telegraphed, since where one lands depends on how its target
+  flies. A missile is a real object in the server's world, flown in the sim's bit-exact math. Every snapshot carries
+  the missiles in view; a client runs one chasing its own ship forward to its predicted tick, exactly as the server
+  will fly it, so you see it where it really is. A hit on a ship lands as an effect (a Pierce) on the next tick, and
+  the victim hears of it as a MissileGone; its own prediction has usually shown the hit already. What prediction
+  can't see is another ship taking the missile first, so a missile with another ship within 150 of its path is drawn
+  behind like any other and the server's word settles it (`MISSILE_CONTEST_RANGE`). Rarely a ship outside that range
+  crosses in time and takes it: the wrong death shown is undone within the lead (up to 7 ticks at 200 ms), about 2 in
+  20,000 missiles fired. A rock a missile hits breaks 15 ticks later, announced at once like a bolt's, so every
+  prediction meets the same rocks.
+- **Why prediction stays exact.** Everything that changes your ship comes either from your own inputs, through the
+  shared sim, or as news the server sends before the tick it lands on: a bolt's Shot, a RockBroken, an Effect (points,
+  an upgrade, a claim on a drop). So the client applies it on the same tick the server does and its prediction never
+  has to be corrected. The only exceptions are a missile's hit (late, as above) and news that comes later than the
+  client's lead (more than 15 ticks ahead), which the client replays from the tick it landed on.
 - **The Durable Object sleeps when empty.** The tick loop runs only while someone is connected.
 
 ## Protocol
 
 Binary WebSocket frames on same-origin `/ws`, defined (with byte layouts) in
-[`shared/src/wire/codec.ts`](shared/src/wire/codec.ts). The client sends `Hello{name}` and
-`Input{seq, tick, bits}`; the server sends `Welcome{you, tick, epochMs, seed}` and
-`Snapshot{tick, ackSeq, inputLead, you, others}`. Decoders reject anything malformed, and the
-server caps message size and rate per socket. In development Vite proxies `/ws` to `wrangler dev`.
+[`shared/src/wire/codec.ts`](shared/src/wire/codec.ts).
+
+| From | Message | What it says |
+|---|---|---|
+| client | `Hello{name}` | Join. |
+| client | `Input{seq, tick, bits, viewLag}` | That tick's keys (thrust, turn, laser, missile), and how many ticks behind it draws other ships. |
+| server | `Welcome{protocol, you, tick, epochMs, seed}` | Your id, the world's clock and seed. |
+| server | `Snapshot` | 15 a second: your ship, the ships and missiles in view (each ship with whether it is locking you), your lock, when your laser and missile are ready, the top 3 and your place. |
+| server | `Enter{id, name}`, `Leave{id}` | A ship comes into or goes out of view (the name once, before any snapshot that has it). |
+| server | `Top{entries}` | The top 3's names, whenever who is in it changes. |
+| server | `Shot{shooter, aim, result, struck, fireTick, landTick}` | A laser bolt, decided when fired: wide, a ship, or the rock that took it. |
+| server | `RockBroken{index, tick}[]` | Which rocks break on which tick. |
+| server | `Effect{tick, kind, value}` | Something landing on your own ship: points, an upgrade, a hit. |
+| server | `Drops`, `DropTaken{id, ship, tick}` | Drops, announced before they open, and who took one. |
+| server | `MissileGone{id, shooter, tick, x, y, why, struck}` | How a missile ended: it expired, hit a ship or a rock, or left the walls. |
+| server | `Died{id, tick, x, y, killer, cause}` | A ship died, and what of: a rock, a bolt or a missile. |
+
+Decoders reject anything malformed, and the server caps message size and rate
+per socket. `PROTOCOL_VERSION` goes up with every change to the wire: a tab left open across a
+deploy meets a new one in the Welcome and reloads (once the page has been open a minute). In development Vite proxies `/ws` to `wrangler dev`.
 
 ## Status
 
@@ -145,11 +245,15 @@ The 2026 revival so far:
 - [x] Cloudflare Worker + Durable Object server, deterministic shared sim, binary protocol,
       client-side prediction with tick-stamped inputs
 - [x] Seeded asteroid field, computed on every side and never sent
-- [ ] Smooth other ships (interpolation) and send only nearby ones
-- [ ] Collisions, death, score and leader
+- [x] Smooth other ships (interpolation) and send only nearby ones
+- [x] Collisions, death, respawn, score and the top 3
 - [x] Drop React; upgrade PixiJS 4 to 8
-- [ ] Gameplay: name entry, death and respawn, shooting, splitting asteroids, leaderboard, sound
-- [ ] Deploy
+- [x] Deploy: live on Cloudflare Workers (#34)
+- [x] Bots, so someone alone still meets someone (#75)
+- [x] Combat, FTL-style (#72): lock-on, the laser, telegraphed shots, glowing rocks and their drops,
+      upgrades, missiles, the HUD and the how-to card
+- [ ] Name entry (for now `?name=` or a random `TestDev_N`)
+- [ ] Sound
 
 ### History
 
@@ -160,5 +264,5 @@ nearby-only snapshots, name lookups, clock sync) but uses better algorithms.
 
 ### Fonts
 
-The HUD font is VT323 (SIL OFL 1.1), self-hosted from
-`client/public/assets/fonts/vt323/` with its `OFL.txt`.
+The HUD font is Share Tech Mono (SIL OFL 1.1), self-hosted from
+`client/public/assets/fonts/share-tech-mono/` with its `OFL.txt`.

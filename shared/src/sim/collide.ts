@@ -10,7 +10,8 @@
 import { GAME_SIZE, TICK_RATE } from '../constants';
 import { asteroidsNear, type NearIndex } from './asteroids';
 import { mix32, mulberry32 } from './rng';
-import { INPUT_THRUST, stepShip, type InputBits, type ShipState } from './ship';
+import { INPUT_THRUST, resetLoadout, stepShip, type InputBits, type ShipState } from './ship';
+import { BUBBLE_RECHARGE_TICKS, NO_EFFECTS, absorbedBolt, applyGains, bubbleUp, killingHit, type Effect } from './effects';
 
 /** The ship's collision circle (2019: `Player.SIZE` 20). */
 export const SHIP_RADIUS = 20;
@@ -30,8 +31,11 @@ export const SPAWN_CLEAR = 200;
 const SPAWN_MARGIN = 500;
 const SPAWN_TRIES = 32;
 
-/** What a step did to the ship's life. */
-export const LifeEvent = { None: 0, Died: 1, Respawned: 2 } as const;
+/**
+ * What a step did to the ship's life. Died is a rock; Killed is a hit (an Effect), the server's own
+ * word, which no hold or grace ever stops.
+ */
+export const LifeEvent = { None: 0, Died: 1, Respawned: 2, Killed: 3 } as const;
 export type LifeEvent = (typeof LifeEvent)[keyof typeof LifeEvent];
 
 let found = false;
@@ -77,6 +81,7 @@ export function spawnShip(s: ShipState, index: NearIndex, id: number, tick: numb
     s.grace = false;
     s.shielded = true;
     s.shieldLinger = 0;
+    resetLoadout(s);
 }
 
 /** Kill `s` on `tick`: it stays where it died, still, until `tick + RESPAWN_TICKS`. */
@@ -90,6 +95,7 @@ export function killShip(s: ShipState, tick: number): void {
     s.grace = false;
     s.shielded = false;
     s.shieldLinger = 0;
+    resetLoadout(s);
 }
 
 /**
@@ -102,11 +108,20 @@ export function killShip(s: ShipState, tick: number): void {
  * over to grace, so a rock that drifted onto the ship while it was shielded doesn't kill it
  * the tick the shield drops. Surviving a tick scores, unless the ship is shielded: a ship
  * can't collect points by sitting still.
+ *
+ * `effects` are what lands on the ship this tick (see effects.ts). A live ship takes them after it
+ * has flown and met the rocks: upgrades, then points, then hits. A hit kills (Killed), whatever
+ * grace says, unless the ship is spawn-protected or the hit is the one bolt its bubble takes (see
+ * effects.ts). A dead ship ignores them, but on its respawn tick
+ * it spawns and then takes its upgrades and points.
  */
-export function stepPlayer(s: ShipState, bits: InputBits, tick: number, index: NearIndex, id: number): LifeEvent {
+export function stepPlayer(
+    s: ShipState, bits: InputBits, tick: number, index: NearIndex, id: number, effects: readonly Effect[] = NO_EFFECTS,
+): LifeEvent {
     if (!s.alive) {
         if (tick < s.respawnTick) return LifeEvent.None;
         spawnShip(s, index, id, tick);
+        applyGains(s, effects);
         return LifeEvent.Respawned;
     }
     if (s.shielded) {
@@ -129,5 +144,17 @@ export function stepPlayer(s: ShipState, bits: InputBits, tick: number, index: N
         s.grace = false;
     }
     if (!s.shielded && (tick - s.respawnTick) % SCORE_EVERY_TICKS === 0) s.score++;
+    if (effects.length === 0) return LifeEvent.None;
+    applyGains(s, effects);
+    // A spawn-protected ship takes no hit, and its bubble none either. Otherwise a bubble that is up
+    // takes one Bolt (never a Pierce) and is down until BUBBLE_RECHARGE_TICKS from this tick; the
+    // other hits land as they would.
+    if (s.shielded) return LifeEvent.None;
+    const up = bubbleUp(s, tick);
+    if (killingHit(effects, up)) {
+        killShip(s, tick);
+        return LifeEvent.Killed;
+    }
+    if (up && absorbedBolt(effects)) s.bubbleReadyTick = tick + BUBBLE_RECHARGE_TICKS;
     return LifeEvent.None;
 }

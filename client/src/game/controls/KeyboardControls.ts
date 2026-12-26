@@ -1,9 +1,11 @@
-import Controls from './Controls';
+import Controls, { type ControlKey } from './Controls';
 
-const KEYS: Record<string, 'thrust' | 'left' | 'right'> = {
+const KEYS: Record<string, ControlKey> = {
     ArrowUp: 'thrust', KeyW: 'thrust',
     ArrowLeft: 'left', KeyA: 'left',
     ArrowRight: 'right', KeyD: 'right',
+    KeyQ: 'fire',
+    KeyE: 'missile',
 };
 
 class KeyboardControls extends Controls {
@@ -22,6 +24,8 @@ class KeyboardControls extends Controls {
             this.set('thrust', false);
             this.set('left', false);
             this.set('right', false);
+            this.set('fire', false);
+            this.set('missile', false);
         });
     }
 }

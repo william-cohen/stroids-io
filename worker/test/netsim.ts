@@ -7,7 +7,8 @@
 import { vi } from 'vitest';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType,
-    decodeDied, decodeEnter, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeTop, decodeLeave, decodeMissileGone, decodeRockBroken, decodeShot, decodeSnapshot, decodeWelcome,
+    encodeHello, encodeInput, messageType,
 } from '@stroids/shared';
 import { World, type WorldStats } from '../src/World';
 import { Session } from '../../client/src/net/Session';
@@ -34,8 +35,10 @@ function rng(seed: number): () => number {
 
 /**
  * One direction of a link: delay lag/2 ± jitter/2, never reordering, and held back during any stall.
- * A message sent `aside` (Died, Leader: the rare ones) draws its jitter from `asideRandom`, so
- * adding such messages doesn't shift the draws for snapshots: a seed stays the same network.
+ * A message sent `aside` (Died, Shot, RockBroken, Effect, Drops, DropTaken, MissileGone: the rare ones) draws its jitter from `asideRandom`, so
+ * adding such messages doesn't shift the draws for snapshots: a seed stays the same network. One sent `still`
+ * (Top: how often it goes depends on who is ranked, which no network setting should change) draws nothing and
+ * has no jitter of its own, only the link's lag and the order of the messages around it.
  */
 function link(opts: NetOptions, random: () => number, stalls?: Stalls, asideRandom = random) {
     let last = 0;
@@ -50,15 +53,18 @@ function link(opts: NetOptions, random: () => number, stalls?: Stalls, asideRand
         else stallEnd = stallStart + range(stalls!.forMs);
     };
     if (stalls) schedule(t0);
-    return (deliver: () => void, aside = false) => {
+    return (deliver: () => void, aside: boolean | 'still' = false) => {
         const now = Date.now();
         while (now >= stallEnd) schedule(stallEnd);
-        const r = aside ? asideRandom() : random();
+        const r = aside === 'still' ? 0.5 : aside ? asideRandom() : random();
         last = Math.max(last, now + Math.max(0, opts.lagMs / 2 + (r - 0.5) * opts.jitterMs));
         if (now >= stallStart) last = Math.max(last, stallEnd);
         setTimeout(deliver, last - now);
     };
 }
+
+/** The rare messages, whose jitter comes from their own random stream (see `link`). */
+const ASIDE = new Set<number>([MsgType.Died, MsgType.Shot, MsgType.RockBroken, MsgType.Effect, MsgType.Drops, MsgType.DropTaken, MsgType.MissileGone]);
 
 export interface SimClient {
     session: Session;
@@ -95,7 +101,7 @@ function worldSeed(): number {
  * `seed` is the asteroid field's seed (the World picks a random one when it has none stored, which
  * made a test that holds for most fields fail for a few: pass the seed that failed to replay it).
  */
-export async function startSim(simOpts: { asteroids?: number; seed?: number } = {}) {
+export async function startSim(simOpts: { asteroids?: number; seed?: number; bots?: number } = {}) {
     const worldSeedNow = simOpts.seed ?? worldSeed();
     if (process.env.WORLD_SEED === 'random') console.log('world seed', worldSeedNow);
     // The World spawns ships at a random heading: seed it, so a run is the same every time.
@@ -112,7 +118,7 @@ export async function startSim(simOpts: { asteroids?: number; seed?: number } = 
         getWebSockets: () => sockets,
         acceptWebSocket: (ws: unknown) => sockets.push(ws),
     } as unknown as DurableObjectState;
-    const world = new World(ctx, {} as never, Date.now, simOpts.asteroids);
+    const world = new World(ctx, { BOTS: simOpts.bots ?? 0 } as never, Date.now, simOpts.asteroids);
     await vi.advanceTimersByTimeAsync(0);
 
     // A stall: until `stalledUntil` the World runs nothing. Its tick timer and every message
@@ -153,19 +159,25 @@ export async function startSim(simOpts: { asteroids?: number; seed?: number } = 
                     if (type === MsgType.Enter) c.session.onEnter(decodeEnter(copy)!);
                     if (type === MsgType.Leave) c.session.onLeave(decodeLeave(copy)!);
                     if (type === MsgType.Died) c.session.onDied(decodeDied(copy)!);
-                    if (type === MsgType.Leader) c.session.onLeader(decodeLeader(copy)!);
+                    if (type === MsgType.Top) c.session.onTop(decodeTop(copy)!);
+                    if (type === MsgType.Shot) c.session.onShot(decodeShot(copy)!);
+                    if (type === MsgType.RockBroken) c.session.onRockBroken(decodeRockBroken(copy)!);
+                    if (type === MsgType.Effect) c.session.onEffect(decodeEffect(copy)!);
+                    if (type === MsgType.MissileGone) c.session.onMissileGone(decodeMissileGone(copy)!);
+                    if (type === MsgType.Drops) c.session.onDrops(decodeDrops(copy)!);
+                    if (type === MsgType.DropTaken) c.session.onDropTaken(decodeDropTaken(copy)!);
                     if (type === MsgType.Snapshot) {
                         c.session.onSnapshot(decodeSnapshot(copy)!, Date.now());
                         c.errors.push(c.session.predictor.lastError);
                     }
-                }, messageType(copy) === MsgType.Died || messageType(copy) === MsgType.Leader);
+                }, messageType(copy) === MsgType.Top ? 'still' : ASIDE.has(messageType(copy)!));
             },
             close() {},
             readyState: 1,
         } as unknown as WebSocket;
         sockets.push(ws);
-        c.session = new Session((seq, tick, bits) => {
-            const msg = encodeInput(seq, tick, bits);
+        c.session = new Session((seq, tick, bits, viewLag) => {
+            const msg = encodeInput(seq, tick, bits, viewLag);
             up(() => toWorld(() => world.webSocketMessage(ws, msg)));
         }, simOpts.asteroids);
         c.ws = ws;

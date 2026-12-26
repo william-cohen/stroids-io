@@ -1,20 +1,28 @@
-/* The HUD font: VT323, SIL OFL 1.1 (the license is next to the file). Latin subset. */
+/* The HUD font: Share Tech Mono 400, SIL OFL 1.1 (the license is next to the file). Latin subset,
+   from @fontsource/share-tech-mono@5.3.1. */
 @font-face {
-  font-family: "VT323";
-  src: url("/assets/fonts/vt323/vt323.woff2") format("woff2");
+  font-family: "Share Tech Mono";
+  src: url("/assets/fonts/share-tech-mono/share-tech-mono.woff2") format("woff2");
   font-display: block;
 }
 
-body {
+html, body {
   margin: 0;
   padding: 0;
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  height: 100%;
+  overflow: hidden;
+  background-color: #000;
+}
+
+/* The game fills the window edge to edge (its size follows window.innerWidth/Height). */
+canvas {
+  position: fixed;
+  inset: 0;
+  display: block;
+}
+
+body {
   text-align: center;
-  background-color: #343d46;
   color: white;
   font-size: calc(10px + 2vmin);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',

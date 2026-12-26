@@ -1,10 +1,11 @@
 // Load test: N bots, each a real client Session (clock, prediction, interpolation) on a real WebSocket,
 // ramping up in steps against one World. Prints a table every --window seconds and a summary per step.
 //
-//   X_LOCAL_EXPLORER=false X_LOCAL_OBSERVABILITY=false npm run dev --workspace worker -- --var MAX_PLAYERS:1000 --port 8841
+//   X_LOCAL_EXPLORER=false X_LOCAL_OBSERVABILITY=false npm run dev --workspace worker -- --var MAX_PLAYERS:1000 --var BOTS:0 --port 8841
 //   npm run load --workspace worker -- --url ws://localhost:8841/ws --steps 50,100,200,400 --layout spread
 //
-// Start wrangler with those two X_LOCAL variables set. Wrangler 4.177 run by an AI agent turns on a local
+// `--var BOTS:0` keeps the World's own bots (worker/src/bots.ts) out of a measurement of how many people it holds; the
+// run warns if /stats shows any. Start wrangler with those two X_LOCAL variables set. Wrangler 4.177 run by an AI agent turns on a local
 // "explorer" that records a trace for every WebSocket message; past about 15 MB/s of snapshots it backs up
 // ("error exporting spans to the OTLP collector") and wedges the World. That is the tool, not the game.
 //
@@ -48,7 +49,7 @@ import { cpus, loadavg } from 'node:os';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import {
     INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, MsgType, TICK_MS, TICK_RATE, angleDelta,
-    decodeDied, decodeEnter, decodeLeader, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeEnter, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
     SNAPSHOT_EVERY, VIEW_RADIUS, VIEW_LEAVE_MARGIN, GAME_SIZE, snapshotBytes,
     type InputBits, type Welcome,
 } from '@stroids/shared';
@@ -178,9 +179,9 @@ class Bot {
     /** A fresh session (a reconnect starts over, as the real client does) and a fresh socket. */
     connect(): void {
         if (this.stopped) return;
-        this.session = new Session((seq, tick, bits) => {
+        this.session = new Session((seq, tick, bits, viewLag) => {
             // 30hz mode sends its own input every tick (below); the session's on-change sends are dropped.
-            if (inputMode === 'on-change') this.send(encodeInput(seq, tick, bits));
+            if (inputMode === 'on-change') this.send(encodeInput(seq, tick, bits, viewLag));
         });
         this.seq = 0;
         this.lastSentTick = -1;
@@ -306,9 +307,9 @@ class Bot {
         } else if (type === MsgType.Died) {
             const m = decodeDied(data);
             if (m) s.onDied(m);
-        } else if (type === MsgType.Leader) {
-            const m = decodeLeader(data);
-            if (m) s.onLeader(m);
+        } else if (type === MsgType.Top) {
+            const m = decodeTop(data);
+            if (m) s.onTop(m);
         }
     }
 
@@ -407,6 +408,7 @@ const onInterval = (ms: number) => windowIntervals.push(ms);
 const loopLag = monitorEventLoopDelay({ resolution: 10 });
 loopLag.enable();
 
+let warnedBots = false;
 let lastStats: { counters: Record<string, number> } | undefined;
 async function fetchServer(ticks: number): Promise<ServerRow | undefined> {
     if (!statsUrl) return undefined;
@@ -414,10 +416,14 @@ async function fetchServer(ticks: number): Promise<ServerRow | undefined> {
         const res = await fetch(`${statsUrl}?ticks=${ticks}`, { signal: AbortSignal.timeout(4000) });
         if (!res.ok) return undefined;
         const j = (await res.json()) as {
-            players: number; sockets: number;
+            players: number; sockets: number; bots?: number;
             timing: { tickMs: { p50: number; mean: number; p99: number; max: number }; snapshotMs: { p50: number; p99: number }; lateMs: { p99: number }; bytesPerTick: { mean: number } };
         };
         lastStats = undefined;
+        if (j.bots && !warnedBots) {
+            warnedBots = true;
+            console.log(`WARNING: the World has ${j.bots} bots of its own; start it with --var BOTS:0 for a load measurement.`);
+        }
         const t = j.timing;
         const row: ServerRow = {
             tickP50: t.tickMs.p50, tickMean: t.tickMs.mean, tickP99: t.tickMs.p99, tickMax: t.tickMs.max,

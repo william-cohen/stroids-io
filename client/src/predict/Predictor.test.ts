@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
+import { NO_LOCK, EffectKind, SHIP_RADIUS, asteroidsNear, breakRock,
     ASTEROID_SEED, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, NO_INPUT_LEAD, TICK_MS, asteroidAt, copyShip, createShip, makeField,
     makeNearIndex, sameShip, shipHitsAsteroid, stepShip,
     type InputBits, type Point, type Snapshot,
@@ -25,7 +25,104 @@ function parkedInPath(from: number) {
 }
 
 const snap = (tick: number, you = createShip(0, 0)): Snapshot => ({
-    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, leaderId: 0, leaderScore: 0, you, others: [],
+    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you, others: [], missileReady: 0, missiles: [],
+});
+
+/** A predictor for a ship parked in a rock's path from tick 100; `deathAt` is the tick the rock arrives. */
+function parked(f = makeField(ASTEROID_SEED)) {
+    const ship = parkedInPath(100);
+    // Where the rock arrives, found by flying a copy.
+    const probe = new Predictor(() => {});
+    probe.setLife(makeNearIndex(f), 1);
+    probe.reset(snap(100, copyShip(ship, createShip(0, 0))));
+    probe.advanceTo(160, 0);
+    const deathAt = probe.predictedDeaths[0];
+    let rock = -1;
+    asteroidsNear(makeNearIndex(f), deathAt, ship.x, ship.y, SHIP_RADIUS, (i) => { rock = i; });
+    const pr = new Predictor(() => {});
+    pr.setLife(makeNearIndex(f), 1);
+    pr.reset(snap(100, ship));
+    return { pr, ship, deathAt, rock, field: f };
+}
+
+const bolt = { kind: EffectKind.Bolt, value: 9 };
+
+describe('Predictor: effects (#76)', () => {
+    it('a bolt heard of before its tick kills on exactly that tick, the first time it is stepped', () => {
+        const pr = new Predictor(() => {});
+        pr.setLife(makeNearIndex(makeField(1, 0)), 1);
+        const ship = createShip(5000, 5000);
+        ship.respawnTick = 100;
+        pr.reset(snap(100, ship));
+        pr.advanceTo(105, 0);
+        pr.addEffect(120, bolt);
+        pr.advanceTo(140, 0);
+        expect(pr.predictedDeaths).toEqual([120]);
+        expect(pr.state).toMatchObject({ alive: false, respawnTick: 120 + 90 });
+        expect(pr.lateReplays).toBe(0);
+    });
+
+    it('while deaths are held a bolt still kills: it is the server\'s own word, never held', () => {
+        const { pr, deathAt } = parked();
+        pr.deathsHeld = true;
+        pr.addEffect(deathAt - 5, bolt);
+        pr.advanceTo(160, 0);
+        expect(pr.predictedDeaths).toEqual([deathAt - 5]);
+        expect(pr.heldDeaths).toEqual([]);
+        // And on the very tick a rock would have killed it, held: the bolt kills, by its rule, through the second step.
+        const b = parked();
+        b.pr.deathsHeld = true;
+        b.pr.addEffect(b.deathAt, bolt);
+        b.pr.advanceTo(160, 0);
+        expect(b.pr.predictedDeaths).toEqual([b.deathAt]);
+        expect(b.pr.state.alive).toBe(false);
+    });
+
+    it('a bolt heard of after its tick was stepped replays from it at once: the death is late, not missed', () => {
+        const pr = new Predictor(() => {});
+        pr.setLife(makeNearIndex(makeField(1, 0)), 1);
+        const ship = createShip(5000, 5000);
+        ship.respawnTick = 100;
+        pr.reset(snap(100, ship));
+        pr.advanceTo(125, 0);
+        expect(pr.state.alive).toBe(true);
+        pr.addEffect(120, bolt);
+        expect(pr.state).toMatchObject({ alive: false, respawnTick: 120 + 90 });
+        expect(pr.predictedDeaths).toEqual([]);
+        expect(pr.lateDeaths).toEqual([120]);
+        expect(pr.lateReplays).toBe(1);
+    });
+
+    it('a rock heard of as broken before it arrives never kills; heard of late, the death it caused is undone at once', () => {
+        const a = parked();
+        breakRock(a.field, a.rock, a.deathAt - 3);
+        a.pr.heard(a.deathAt - 3);
+        a.pr.advanceTo(160, 0);
+        expect(a.pr.predictedDeaths).toEqual([]);
+        expect(a.pr.state.alive).toBe(true);
+
+        const b = parked();
+        b.pr.advanceTo(160, 0);
+        expect(b.pr.predictedDeaths).toEqual([b.deathAt]);
+        // The server broke the rock on the tick it touched us, and we hear of it late.
+        breakRock(b.field, b.rock, b.deathAt);
+        b.pr.heard(b.deathAt);
+        expect(b.pr.state.alive).toBe(true);
+        const pose = { x: 0, y: 0, angle: 0, thrusting: false, alive: false, shielded: false };
+        expect(b.pr.pose(0, 0, 16, pose).alive).toBe(true);
+    });
+
+    it('effects heard of are kept through a restart from the server', () => {
+        const pr = new Predictor(() => {});
+        pr.setLife(makeNearIndex(makeField(1, 0)), 1);
+        const ship = createShip(5000, 5000);
+        ship.respawnTick = 100;
+        pr.reset(snap(100, ship));
+        pr.addEffect(130, bolt);
+        pr.reset(snap(110, ship)); // a resync
+        pr.advanceTo(140, 0);
+        expect(pr.predictedDeaths).toEqual([130]);
+    });
 });
 
 describe('Predictor: life', () => {

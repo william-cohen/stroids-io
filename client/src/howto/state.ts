@@ -7,9 +7,14 @@ export interface KeyValueStore {
 }
 
 export const SEEN_KEY = 'stroids.howto.seen';
+/**
+ * Which card was dismissed. Bumped when the card teaches something new, so a player who sent the
+ * old one away sees the new one once: 2 is combat (#80).
+ */
+export const CARD = '2';
 
 /**
- * Whether the card is up. It starts up for a first-time visitor only: the first thrust or the ×
+ * Whether the card is up. It starts up for a visitor who has not dismissed this card (`CARD`): the first thrust or the ×
  * dismisses it and remembers that, and `?` shows it again without forgetting.
  */
 export class HowtoState {
@@ -32,7 +37,7 @@ export class HowtoState {
 
     dismiss(): void {
         try {
-            this.store?.setItem(SEEN_KEY, '1');
+            this.store?.setItem(SEEN_KEY, CARD);
         } catch {
             // Storage is full or blocked: it shows again next visit, which is fine.
         }
@@ -53,7 +58,7 @@ export class HowtoState {
 
     private seen(): boolean {
         try {
-            return this.store?.getItem(SEEN_KEY) === '1';
+            return this.store?.getItem(SEEN_KEY) === CARD;
         } catch {
             return false;
         }
