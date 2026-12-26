@@ -144,9 +144,10 @@ export const FORAGER_SHARE = 0.3;
  * 63 s with both; lives where it held no upgrade fell from 42% to 36%, and kills fell from 10 to
  * 7.6 a minute. With 18 bots (#101) and the bubble back after 5 s the same player lived a median 55 s
  * (62 s against 16 bots), and these numbers were left alone. With no cooldowns (#111: a shot uses the
- * lock up) and bots holding a lock on a ship for the missile when they have one, the same player lived
- * a median 53 s on both the tuning seeds and the held-out ones, with 5% more shots a minute and about
- * the same kills. BOT_FIRE_PAUSE was tried at 10 and 20: neither moved that past the noise (about 4 s).
+ * lock up) and bots holding a lock on a ship for the missile when they have one, the same player, with
+ * #112's shields, lived a median 54 s over six seeds (49 to 60; 63 s before #111), with 8% more shots
+ * a minute and about the same kills. BOT_FIRE_PAUSE was tried from 10 to 30: a seed's median moves
+ * about 6 s either way on its own, more than any of those did, and 20 or more only cut kills a minute.
  */
 /**
  * Ticks (0.5 s) a bot waits after its lock closes before the laser, on top of its own reaction
