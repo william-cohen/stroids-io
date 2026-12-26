@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ANGLE_UNITS, ASTEROID_SEED, INPUT_FIRE_LASER, SHIP_RADIUS, angleDelta, asteroidAt, createShip, makeField, makeNearIndex, stepShip, wrapAngle,
+    ANGLE_UNITS, ASTEROID_SEED, INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, SHIP_RADIUS, angleDelta, asteroidAt, createShip, makeField, makeNearIndex, stepShip, wrapAngle,
     type InputBits, type Point,
 } from '@stroids/shared';
 import { ACE, BOT_FIRE_PAUSE, BOT_TARGET, Bots, type BotHost, type BotShip } from '../src/bots';
@@ -8,7 +8,7 @@ import { ACE, BOT_FIRE_PAUSE, BOT_TARGET, Bots, type BotHost, type BotShip } fro
 interface H extends BotShip { name: string; drive: (t: number) => InputBits }
 
 /** A host with no World: ships fly under `stepShip` only, so a brain can be watched on its own. */
-function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; lockedShip?: (b: H) => BotShip | undefined; canFire?: (b: H, t: number) => boolean; people?: BotShip[] } = {}) {
+function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; lockedShip?: (b: H) => BotShip | undefined; canFire?: (b: H, t: number) => boolean; canFireMissile?: (b: H, t: number) => boolean; people?: BotShip[] } = {}) {
     const index = makeNearIndex(makeField(ASTEROID_SEED, opts.rocks ?? 0));
     const ships: H[] = [];
     const people = opts.people ?? [{ id: 1, ship: createShip(5000, 5000) }];
@@ -29,6 +29,7 @@ function host(opts: { rocks?: number; lockedBy?: (b: H) => BotShip | undefined; 
         lockedBy: opts.lockedBy,
         lockedShip: opts.lockedShip,
         canFire: opts.canFire,
+        canFireMissile: opts.canFireMissile,
     };
     return {
         h, ships, people, index,
@@ -171,6 +172,63 @@ describe('a bot brain on its own', () => {
             if (ace2.drive(t) & INPUT_FIRE_LASER) t2 = t;
         }
         expect(t2).toBeLessThanOrEqual(100 + ACE.fireWait + 1);
+    });
+
+    describe('an ace and its missile', () => {
+        /**
+         * The lock closes on tick 100 for the laser and 130 for the missile. The ace holds a missile and has a
+         * ship locked: `bubble` says whether that ship's bubble is up, `blocked` whether rock 3 is on the line.
+         * Returns the first tick it pressed each of the two.
+         */
+        function play(opts: { bubble: boolean; blocked: boolean }) {
+            const field = makeField(ASTEROID_SEED, 500);
+            const target: BotShip = { id: 7, ship: createShip(0, 0) };
+            target.ship.bubble = opts.bubble;
+            target.ship.bubbleReadyTick = 0;
+            const w = host({
+                rocks: opts.blocked ? 500 : 0, people: [target], lockedShip: () => target,
+                canFire: (_b, t) => t >= 100, canFireMissile: (_b, t) => t >= 130,
+            });
+            const bots = new Bots<H>(w.h, 5, BOT_TARGET);
+            bots.sync(1);
+            const ace = w.ships.find((b) => bots.isAce(b))!;
+            ace.ship.missile = true;
+            const at = { x: 0, y: 0 };
+            const first: { laser?: number; missile?: number } = {};
+            for (let t = 100; t < 100 + 3 * ACE.clearWait; t++) {
+                if (opts.blocked) {
+                    asteroidAt(field, 3, t, at);
+                    Object.assign(ace.ship, { x: at.x - 300, y: at.y });
+                    Object.assign(target.ship, { x: at.x + 300, y: at.y });
+                } else {
+                    Object.assign(ace.ship, { x: 20, y: 20 });
+                    Object.assign(target.ship, { x: 20, y: 320 });
+                }
+                const bits = ace.drive(t);
+                if (bits & INPUT_FIRE_LASER) first.laser ??= t;
+                if (bits & INPUT_FIRE_MISSILE) first.missile ??= t;
+                if (first.laser !== undefined || first.missile !== undefined) break;
+            }
+            return first;
+        }
+
+        it('holds the lock for the missile when the target\'s bubble is up and the line is clear', () => {
+            const first = play({ bubble: true, blocked: false });
+            expect(first.laser).toBeUndefined();
+            expect(first.missile).toBeGreaterThanOrEqual(130); // the 3 s lock, not the 2 s one
+        });
+
+        it('fires the laser at 2 s, and no missile, when the target\'s bubble is down', () => {
+            const first = play({ bubble: false, blocked: false });
+            expect(first.missile).toBeUndefined();
+            expect(first.laser).toBeLessThanOrEqual(100 + ACE.fireWait + 1);
+        });
+
+        it('doesn\'t launch the missile with a rock in the line, and fires the laser once the wait is up', () => {
+            const first = play({ bubble: true, blocked: true });
+            expect(first.missile).toBeUndefined();
+            expect(first.laser).toBe(100 + ACE.clearWait);
+        });
     });
 
     it('gets out of the arc of a ship that has it locked, and stays out (it was in front, 400 away)', () => {

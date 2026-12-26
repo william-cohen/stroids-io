@@ -8,7 +8,7 @@
  * Used by balance.test.ts: `BAL_WORLDS=12 BAL_SECONDS=300 npx vitest run test/balance.test.ts`; unset, a smoke run.
  */
 import { vi } from 'vitest';
-import { DeathCause, LOCK_TICKS, LockKind, TICK_RATE, encodeHello, heldUpgrades, type LockView, type ShipState } from '@stroids/shared';
+import { DeathCause, LOCK_TICKS, LockKind, MissileEnd, TICK_RATE, encodeHello, heldUpgrades, type LockView, type ShipState } from '@stroids/shared';
 import { World } from '../src/World';
 
 export function rng(seed: number): () => number {
@@ -32,7 +32,7 @@ interface Inside {
         lockOf(p: Ship): LockView;
         shoot(shooter: Ship, bolt: { aim: LockView }, ...rest: unknown[]): void;
     };
-    missiles?: { stats: { fired: number; ships: number; rocks: number; expired: number; walls: number } };
+    missiles?: { stats: { fired: number; ships: number; rocks: number; expired: number; walls: number }; launch: (...a: unknown[]) => unknown; end: (f: { shooter: Ship }, t: number, why: number, ...rest: unknown[]) => void };
     brains: { temperOf(h: Ship): Temper | undefined; isAce(h: Ship): boolean; hunting(): Array<{ ace: Ship; target: Ship }>; stats: Record<string, number> };
     lives: { died: Died[]; endTick: (...a: unknown[]) => void };
     stopLoop(): void;
@@ -61,6 +61,8 @@ export interface Result {
     threat: { locks: number; fullLocks: number; boltsAt: number };
     /** Kills by what the killer was (over every death, a person's too), and the aces' deaths and who dealt them. */
     killsBy: Record<Kind, number>;
+    /** The aces' own missiles (#107): launched, and how each ended (a ship, a rock, anything else). */
+    aceMissiles: { fired: number; ships: number; rocks: number };
     aceDeaths: { total: number; byPlayer: number; byAce: number };
     /** Ticks an ace was fighting the idle person, and the ticks two were. */
     hunted: { ticks: number; doubled: number };
@@ -105,6 +107,22 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
         const deaths = new Map<Ship, Died>();
         let playerKills = 0;
         const killsBy: Record<Kind, number> = { player: 0, ace: 0, bot: 0 };
+        const aceMissiles = { fired: 0, ships: 0, rocks: 0 };
+        if (w.missiles) {
+            const launch = w.missiles.launch.bind(w.missiles);
+            const endM = w.missiles.end.bind(w.missiles);
+            w.missiles.launch = (shooter: unknown, ...a: unknown[]) => {
+                if (started && w.brains.isAce(shooter as Ship)) aceMissiles.fired++;
+                return launch(shooter, ...a);
+            };
+            w.missiles.end = (f, t, why, ...a) => {
+                if (started && w.brains.isAce(f.shooter)) {
+                    if (why === MissileEnd.Ship) aceMissiles.ships++;
+                    else if (why === MissileEnd.Rock) aceMissiles.rocks++;
+                }
+                return endM(f, t, why, ...a);
+            };
+        }
         const aceDeaths = { total: 0, byPlayer: 0, byAce: 0 };
         const kindOf = (b: Ship): Kind => (b === player ? 'player' : w.brains.isAce(b) ? 'ace' : 'bot');
         const end = w.lives.endTick.bind(w.lives);
@@ -146,6 +164,7 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
         playerKills = 0;
         hunted.ticks = hunted.doubled = 0;
         killsBy.player = killsBy.ace = killsBy.bot = 0;
+        aceMissiles.fired = aceMissiles.ships = aceMissiles.rocks = 0;
         aceDeaths.total = aceDeaths.byPlayer = aceDeaths.byAce = 0;
         started = true;
         deaths.clear();
@@ -202,7 +221,7 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
             missiles: { fired: m1.fired - m0.fired, ships: m1.ships - m0.ships, rocks: m1.rocks - m0.rocks, expired: m1.expired - m0.expired, walls: m1.walls - m0.walls },
             held,
             threat: { locks: locking.size, fullLocks: locked.size, boltsAt },
-            killsBy, aceDeaths, hunted,
+            killsBy, aceMissiles, aceDeaths, hunted,
         };
     } finally {
         vi.clearAllTimers();
@@ -281,6 +300,7 @@ export function summarize(rs: Result[]): Record<string, unknown> {
                 playerKillsPerMinAlive: playerMin ? +(kills.player / playerMin).toFixed(2) : null,
                 playerKilledBy: `${share('ace')}% ace / ${share('bot')}% ordinary bot / ${share(undefined)}% rock or other`,
                 playerKilledByAce: dead.filter((l) => l.killer === 'ace').length, playerDeaths: dead.length,
+                aceMissiles: (() => { const m = rs.reduce((a, r) => ({ f: a.f + r.aceMissiles.fired, s: a.s + r.aceMissiles.ships, r: a.r + r.aceMissiles.rocks }), { f: 0, s: 0, r: 0 }); return { fired: m.f, hitShip: m.s, burstOnRock: m.r, hitRate: m.f ? Math.round((100 * m.s) / m.f) + '%' : '-' }; })(),
                 aceDeaths: ad.t, aceKilledByPlayer: ad.p, aceKilledByAce: ad.a,
                 aceHuntsIdlePersonSeconds: Math.round(h.t / 30), twoAcesOnOneShipSeconds: Math.round(h.d / 30),
             };

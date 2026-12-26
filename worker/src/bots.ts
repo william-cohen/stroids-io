@@ -1,6 +1,6 @@
 import {
     ANGLE_UNITS, GAME_SIZE, INPUT_FIRE_LASER, INPUT_FIRE_MISSILE, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, SHIP_RADIUS, SPAWN_CLEAR, TICK_RATE, TURN_PER_TICK, THRUST, DRAG,
-    VIEW_RADIUS, angleDelta, asteroidAt, asteroidsNear, insideWalls, isSpecial, mix32, mulberry32, rockTaken, rocksInTheWay, wrapAngle,
+    VIEW_RADIUS, angleDelta, asteroidAt, asteroidsNear, bubbleUp, insideWalls, isSpecial, mix32, mulberry32, rockTaken, rocksInTheWay, wrapAngle,
     type InputBits, type NearIndex, type ShipState,
 } from '@stroids/shared';
 
@@ -180,7 +180,7 @@ export const ACE = {
     lapse: 0, cruise: 1, overshoot: 0,
     /** Ticks it takes to press after the lock closes: no BOT_FIRE_PAUSE, only a thumb's reaction. */
     fireWait: 2,
-    /** Ticks it will hold fire on a lock that has rocks in the line of fire, looking for a clear one. */
+    /** Ticks it will hold fire (laser or missile) on a lock that has rocks in the line of fire, looking for a clear one; then the laser goes anyway. */
     clearWait: 60,
     /** Ticks it takes to see a missile chasing it, after the launch (an ordinary bot's is 9 to 39). */
     missileNotice: 4,
@@ -504,6 +504,8 @@ export class Bots<H extends BotShip> {
      * share more for a calm bot (about 0.2 to 1.2 s), and for the laser BOT_FIRE_PAUSE more; it
      * holds the key until the shot goes. With the launcher, on a ship, it holds the lock for the
      * missile instead, since whichever fires uses the lock up (else the laser would always go first).
+     * An ace (#107) does that only against a bubble that is up when the lock closes (it stops a bolt, not
+     * a missile), and never launches into a rock on the line, which bursts the missile.
      */
     private fire(rec: Rec<H>, t: number): InputBits {
         // The missile (#79) the same way, on a wait of its own, so the two don't always go together.
@@ -511,7 +513,8 @@ export class Bots<H extends BotShip> {
         if (!this.host.canFireMissile?.(rec.h, t)) rec.missileAt = Infinity;
         else {
             if (rec.missileAt === Infinity) rec.missileAt = t + this.fireWait(rec);
-            if (t >= rec.missileAt) bits |= INPUT_FIRE_MISSILE;
+            // An ace launches only when it chose the missile (a bubble up when the lock closed) and no rock is in the way: the missile bursts on a rock.
+            if (t >= rec.missileAt && (!rec.ace || (rec.saving && !this.lineBlocked(rec, t)))) bits |= INPUT_FIRE_MISSILE;
         }
         if (!this.host.canFire?.(rec.h, t, rec.temper.forager)) {
             rec.fireAt = Infinity;
@@ -520,18 +523,23 @@ export class Bots<H extends BotShip> {
         }
         if (rec.fireAt === Infinity) {
             if (rec.ace) {
-                // An ace takes the laser the moment the lock closes (2 s), unless a rock is in the line: then, with a missile, it
-                // holds on for the 3 s one, which no rock stops, else for a clear line (up to ACE.clearWait).
+                // The laser the moment the lock closes (2 s), unless the target's bubble is up, which stops a bolt but not a missile: then,
+                // with a missile, it holds for the 3 s one. Either waits up to ACE.clearWait for a line with no rock in it, and then
+                // fires the laser anyway.
+                const to = this.host.lockedShip?.(rec.h);
                 rec.fireAt = t + ACE.fireWait;
                 rec.clearBy = t + ACE.clearWait;
+                rec.saving = rec.h.ship.missile && !!to && bubbleUp(to.ship, t) && !!this.host.canFire?.(rec.h, t, false);
             } else {
                 rec.fireAt = t + BOT_FIRE_PAUSE + this.fireWait(rec);
                 rec.saving = rec.h.ship.missile && !!this.host.canFire?.(rec.h, t, false);
             }
         }
-        if (t < rec.fireAt || rec.saving) return bits;
-        // An ace holds fire while a rock is in the line of fire (a bolt gets past each with 0.65), for a little, hoping the line clears.
-        if (rec.ace && t < rec.clearBy && this.lineBlocked(rec, t)) return bits;
+        if (t < rec.fireAt) return bits;
+        if (rec.ace) {
+            // Past the wait (a rock still in the way, or the missile still not away) it fires the laser anyway.
+            if (t < rec.clearBy && (rec.saving || this.lineBlocked(rec, t))) return bits;
+        } else if (rec.saving) return bits;
         return bits | INPUT_FIRE_LASER;
     }
 
