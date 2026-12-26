@@ -59,6 +59,7 @@ export class HudFeed {
         this.kills.length = 0;
         this.held = undefined;
         this.spent = undefined;
+        this.doubt = undefined;
         this.judged.lockAt = this.judged.candidateAt = this.noseAt = NaN;
     }
 
@@ -184,10 +185,15 @@ export class HudFeed {
             this.noseAt = NaN; // dead: the nose kept is from before
             this.held = undefined; // and a lock that ends with us is no LOST
             this.spent = undefined;
+            this.doubt = undefined;
             return s;
         }
         if (this.index?.field !== field) this.index = makeNearIndex(field);
 
+        // The tick each key went down, as the server will have it (see `spend`).
+        this.fireDown = this.firing ? Math.min(this.fireDown, Math.floor(tick) + 1) : Infinity;
+        this.launchDown = this.launching ? Math.min(this.launchDown, Math.floor(tick) + 1) : Infinity;
+        if (this.spent && (this.firing || this.launching)) this.spent.until = Math.max(this.spent.until, Math.floor(tick) + 1);
         let mine = this.lockNow(snap);
         let lock = shownLock(mine, tick);
         if (this.lost(lock, snap, field)) addNote(s, 'LOST', PALETTE.mid, nowMs);
@@ -199,9 +205,13 @@ export class HudFeed {
                 // A key held on a lock that has charged its weapon fires now (the missile first, as the
                 // server has it), and that uses the lock up: it shows starting again at once.
                 const ago = tick - mine.since;
-                const fired = !inCone ? 0 : this.launching && missile && ago >= MISSILE_LOCK_TICKS ? MISSILE_LOCK_TICKS : this.firing && ago >= LOCK_TICKS ? LOCK_TICKS : 0;
+                const keyed = this.launching && missile && ago >= MISSILE_LOCK_TICKS ? MISSILE_LOCK_TICKS : this.firing && ago >= LOCK_TICKS ? LOCK_TICKS : 0;
+                const fired = inCone ? keyed : 0;
+                // Held out of the cone as we judge it, the server may judge it in and fire: we don't
+                // know till a snapshot past now says, so till then nothing shows READY (`doubted`).
+                if (keyed && !inCone) this.doubt = { kind: lock.kind, id: lock.id, tick: Math.floor(tick) + 1 };
                 if (fired) {
-                    this.spend(mine, fired, tick);
+                    this.spend(mine, fired, snap.tick, tick);
                     mine = this.lockNow(snap);
                     lock = shownLock(mine, tick)!;
                 }
@@ -213,8 +223,9 @@ export class HudFeed {
                     missile: missile ? Math.max(0, Math.min(1, (held - LOCK_TICKS) / (MISSILE_LOCK_TICKS - LOCK_TICKS))) : undefined,
                     inCone, hit: Math.round(hitChance(n) * 100),
                 };
-                charge(s.laser, held, LOCK_TICKS, inCone);
-                if (missile) charge(s.missile, held, MISSILE_LOCK_TICKS, inCone);
+                const sure = inCone && !this.doubted(snap, lock);
+                charge(s.laser, held, LOCK_TICKS, sure);
+                if (missile) charge(s.missile, held, MISSILE_LOCK_TICKS, sure);
             }
         }
         for (const t of shownThreats(session.threats, tick)) {
@@ -238,14 +249,15 @@ export class HudFeed {
      * shows as firing starts the lock again here at once, on the tick the server will fire it:
      * the lock's charge, or the tick the key went down if that is later.
      */
-    private spent: { kind: LockKind; id: number; tick: number } | undefined;
+    private spent: { kind: LockKind; id: number; tick: number; until: number } | undefined;
 
     /** The lock as the server has it now, as far as we know: the snapshot's, or ours since started again. */
     private lockNow(snap: Snapshot): LockView {
         const sp = this.spent;
         if (!sp) return snap.lock;
-        // The server has stepped that tick, or the lock it was on is gone: its word is in, either way.
-        if (sp.tick <= snap.tick || sp.kind !== snap.lock.kind || sp.id !== snap.lock.id) {
+        // The server has stepped the last tick the key was down, or the lock it was on is gone: its word is in,
+        // either way. While the key is down the server may still fire (its cone a tick from ours), so we wait.
+        if (sp.until <= snap.tick || sp.kind !== snap.lock.kind || sp.id !== snap.lock.id) {
             this.spent = undefined;
             return snap.lock;
         }
@@ -256,9 +268,31 @@ export class HudFeed {
         return this.guess;
     }
     private readonly guess: LockView = { kind: LockKind.None, id: 0, since: 0 };
+    /** A key held on our charged lock while we judged it out of the cone, and the last tick it was (see `doubted`). */
+    private doubt: { kind: LockKind; id: number; tick: number } | undefined;
 
-    private spend(lock: LockView, need: number, tick: number): void {
-        this.spent = { kind: lock.kind, id: lock.id, tick: Math.max(lock.since + need, Math.floor(tick)) };
+    /** Whether the server may have fired on `lock` without our knowing: a doubt no snapshot has passed yet. */
+    private doubted(snap: Snapshot, lock: { kind: LockKind; id: number }): boolean {
+        const d = this.doubt;
+        if (!d) return false;
+        if (d.tick <= snap.tick || d.kind !== lock.kind || d.id !== lock.id) {
+            this.doubt = undefined;
+            return false;
+        }
+        return true;
+    }
+    private fireDown = Infinity;
+    private launchDown = Infinity;
+
+    /**
+     * The shot's tick: once the lock has charged, the key is down (it went down on a frame between
+     * ticks: the server has it from the next tick stepped) and the server has stepped past the
+     * latest snapshot, which didn't have it (`known`). `tick` is now.
+     */
+    private spend(lock: LockView, need: number, known: number, tick: number): void {
+        const down = need === MISSILE_LOCK_TICKS ? this.launchDown : this.fireDown;
+        const at = Math.min(Math.floor(tick) + 1, Math.max(lock.since + need, down, known + 1));
+        this.spent = { kind: lock.kind, id: lock.id, tick: at, until: Math.floor(tick) + 1 };
     }
 
     /** Our complete lock as last shown, to tell when it drops. */

@@ -143,7 +143,10 @@ export const FORAGER_SHARE = 0.3;
  * turned on its own. Against 16 bots, a careful player-like bot lived a median 44 s before and about
  * 63 s with both; lives where it held no upgrade fell from 42% to 36%, and kills fell from 10 to
  * 7.6 a minute. With 18 bots (#101) and the bubble back after 5 s the same player lived a median 55 s
- * (62 s against 16 bots), and these numbers were left alone.
+ * (62 s against 16 bots), and these numbers were left alone. With no cooldowns (#111: a shot uses the
+ * lock up) and bots holding a lock on a ship for the missile when they have one, the same player lived
+ * a median 53 s on both the tuning seeds and the held-out ones, with 5% more shots a minute and about
+ * the same kills. BOT_FIRE_PAUSE was tried at 10 and 20: neither moved that past the noise (about 4 s).
  */
 /**
  * Ticks (0.5 s) a bot waits after its lock closes before the laser, on top of its own reaction
@@ -223,6 +226,8 @@ interface Rec<H extends BotShip> {
     fireAt: number;
     /** The same for its missile, if it has the launcher. */
     missileAt: number;
+    /** It holds this lock for the missile, not the laser (#111: one shot per lock): it has the launcher, and the lock is on a ship. */
+    saving: boolean;
     /** The last missile seen chasing it, and the tick it notices that one. */
     missileSeen: { id: number; at: number } | undefined;
     /** The last think, for the scripts that ask why a bot died. */
@@ -312,7 +317,7 @@ export class Bots<H extends BotShip> {
             h, name, rand, temper, mode: 'wander', target: undefined, until: 0, calmUntil: this.host.tick + 60 + Math.floor(rand() * 150),
             wx: at.x, wy: at.y, waypointUntil: 0, aim: h.ship.angle, thrust: false, cone: 600,
             nextThink: this.host.tick + Math.floor(rand() * temper.react), coastUntil: 0, side: rand() < 0.5 ? 1 : -1,
-            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity, missileAt: Infinity, missileSeen: undefined, rock: -1, rockUntil: 0,
+            turning: 0, hold: 0, dead: false, distractedUntil: 0, fireAt: Infinity, missileAt: Infinity, saving: false, missileSeen: undefined, rock: -1, rockUntil: 0,
             last: { t: 0, worst: 0, soonest: Infinity, lapsed: false, mode: 'wander' },
         };
         h.ship.angle = wrapAngle(Math.floor(rand() * ANGLE_UNITS));
@@ -435,10 +440,11 @@ export class Bots<H extends BotShip> {
     }
 
     /**
-     * Fire once it has a ship locked and its laser ready, but not at once: a person sees the lock
-     * close, then presses. The wait is rolled each time from its temper, its reaction time and a
+     * Fire once it has a ship locked (#111: the lock is the charge), but not at once: a person sees the
+     * lock close, then presses. The wait is rolled each time from its temper, its reaction time and a
      * share more for a calm bot (about 0.2 to 1.2 s), and for the laser BOT_FIRE_PAUSE more; it
-     * holds the key until the bolt goes.
+     * holds the key until the shot goes. With the launcher, on a ship, it holds the lock for the
+     * missile instead, since whichever fires uses the lock up (else the laser would always go first).
      */
     private fire(rec: Rec<H>, t: number): InputBits {
         // The missile (#79) the same way, on a wait of its own, so the two don't always go together.
@@ -450,10 +456,14 @@ export class Bots<H extends BotShip> {
         }
         if (!this.host.canFire?.(rec.h, t, rec.temper.forager)) {
             rec.fireAt = Infinity;
+            rec.saving = false;
             return bits;
         }
-        if (rec.fireAt === Infinity) rec.fireAt = t + BOT_FIRE_PAUSE + this.fireWait(rec);
-        return t >= rec.fireAt ? bits | INPUT_FIRE_LASER : bits;
+        if (rec.fireAt === Infinity) {
+            rec.fireAt = t + BOT_FIRE_PAUSE + this.fireWait(rec);
+            rec.saving = rec.h.ship.missile && !!this.host.canFire?.(rec.h, t, false);
+        }
+        return t >= rec.fireAt && !rec.saving ? bits | INPUT_FIRE_LASER : bits;
     }
 
     private fireWait(rec: Rec<H>): number {

@@ -18,7 +18,7 @@ import {
 import { Predictor } from './Predictor';
 
 const snap = (tick: number, you: ShipState): Snapshot => ({
-    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, top: [], yourRank: 0, lock: NO_LOCK, laserReady: 0, you: copyShip(you, createShip(0, 0)), others: [], missileReady: 0, missiles: [],
+    tick, ackSeq: 0, inputLead: NO_INPUT_LEAD, top: [], yourRank: 0, lock: NO_LOCK, you: copyShip(you, createShip(0, 0)), others: [], missiles: [],
 });
 
 /** A still ship (spawned at 100, unshielded) with a rock arriving on it some ticks later, and that rock. */
