@@ -1,7 +1,7 @@
 import { Container } from 'pixi.js';
 import type { HudDeath, HudNote, HudShip, HudState, HudTopRow } from './HudState';
 import { Label, Line, Shape, TAU, arc, clamp, easeOut, fmt, measureText, namePieces, ring, sat } from './draw';
-import { M, circleInRect, cornerRect, isPhone, safe, top3Rect } from './layout';
+import { KEY_DROP, M, circleInRect, cornerRect, isPhone, renameKey, safe, top3Rect } from './layout';
 import { PALETTE as P } from './palette';
 
 /**
@@ -23,18 +23,19 @@ export class Top3 {
 
     /** `fade` dims the desktop rows (something you are fighting is behind them). */
     draw(top: readonly HudTopRow[], w: number, fade = 1): void {
-        this.parent.alpha = isPhone(w) ? 1 : fade;
+        this.parent.alpha = fade;
         if (isPhone(w)) {
             for (const r of this.rows) this.hideRow(r);
             const first = top[0];
             if (!first) return this.lead.hide();
-            const r = Math.max(14, safe.right), t = Math.max(14, safe.top);
+            const r = Math.max(14, safe.right), t = Math.max(14, safe.top), key = renameKey(w);
+            // The rename key has the corner: the leader is left of it.
             this.lead.set(first.you ? [['YOU LEAD', P.mine]] : [['1  ', P.dim], ...namePieces(first.name, P.dim), ['  ' + fmt(first.score), P.dim]],
-                { size: 13, ax: 1, ls: 0.5, maxW: w - r - 14 - 150 }, w - r, t + 2);
+                { size: 13, ax: 1, ls: 0.5, maxW: w - r - 14 - 150 - (w - r - key.x) }, key.x - 10, t + 2);
             return;
         }
         this.lead.hide();
-        const x = w - Math.max(M, safe.right), y0 = Math.max(M, safe.top) - 4;
+        const x = w - Math.max(M, safe.right), y0 = Math.max(M, safe.top) - 4 + KEY_DROP;
         while (this.rows.length < top.length) {
             // The rank is right-aligned on a one-digit rank's end, so 12 keeps the gap 1 has to the name.
             this.rows.push({ rank: new Label(this.parent, 1, 0), name: new Line(this.parent), score: new Label(this.parent, 1, 0) });

@@ -23,12 +23,12 @@ export class HudFeed {
     private index: NearIndex | undefined;
     private readonly way: number[] = [];
     private readonly p: Point = { x: 0, y: 0 };
-    /** The last bolt known to strike us: who fired it and the tick it lands. */
-    private lastHit: { shooter: string; landTick: number } | undefined;
+    /** The last bolt known to strike us: who fired it (the id, so a rename shows) and the tick it lands. */
+    private lastHit: { shooter: number; landTick: number } | undefined;
     /** The ticks of kills the server is paying us for, whose word is not yet said (`onEffect`), earliest first. */
     private readonly kills: number[] = [];
     /** What killed us, once the server's Died says (it overrides the guess from `lastHit`). */
-    private died: { tick: number; death: HudDeath } | undefined;
+    private died: { tick: number; cause: HudDeath['cause']; killer: number } | undefined;
     private nose = { x: 0, y: 0, angle: 0 };
     private candidate = false;
     /** Names of ships seen this session, so a killer who has since left still has one. */
@@ -65,7 +65,7 @@ export class HudFeed {
     onShot(shot: Shot, session: Session): void {
         const you = session.welcome?.you;
         if (shot.result === ShotResult.Ship && shot.struck === you) {
-            this.lastHit = { shooter: this.nameOf(shot.shooter, session), landTick: shot.landTick };
+            this.lastHit = { shooter: shot.shooter, landTick: shot.landTick };
         }
     }
 
@@ -122,9 +122,8 @@ export class HudFeed {
     onDied(d: Died, session: Session): void {
         if (d.id !== session.welcome?.you) return;
         const cause = d.cause === DeathCause.Bolt ? 'bolt' : d.cause === DeathCause.Missile ? 'missile' : 'rock';
-        // A killer who left, or whom we never saw, has no name: the death screen then says only what hit us.
-        const killer = d.killer ? this.nameOf(d.killer, session) || this.lastHit?.shooter || '' : '';
-        this.died = { tick: d.tick, death: { cause, killer } };
+        // The killer's name is looked up each frame the death screen is up (`deathAt`), so a rename shows.
+        this.died = { tick: d.tick, cause, killer: d.killer ?? 0 };
     }
 
     /**
@@ -341,8 +340,13 @@ export class HudFeed {
      * predicted missile death once read YOU HIT A ROCK until the server's Died came (#80).
      */
     private deathAt(tick: number, session: Session): HudDeath {
-        if (this.died && Math.abs(this.died.tick - tick) <= 2) return this.died.death;
-        if (this.lastHit && Math.abs(this.lastHit.landTick - tick) <= 1) return { cause: 'bolt', killer: this.lastHit.shooter };
+        if (this.died && Math.abs(this.died.tick - tick) <= 2) {
+            // A killer who left, or whom we never saw, has no name: the death screen then says only what hit us.
+            const { cause, killer } = this.died;
+            const by = killer ? this.nameOf(killer, session) || (this.lastHit ? this.nameOf(this.lastHit.shooter, session) : '') : '';
+            return { cause, killer: by };
+        }
+        if (this.lastHit && Math.abs(this.lastHit.landTick - tick) <= 1) return { cause: 'bolt', killer: this.nameOf(this.lastHit.shooter, session) };
         const shooter = session.predictor.pierceAt(tick - 1);
         if (shooter) return { cause: 'missile', killer: this.nameOf(shooter, session) };
         return { cause: 'rock', killer: '' };

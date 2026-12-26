@@ -1,7 +1,7 @@
 import {
     EffectKind, LOCK_TICKS, MISSILE_COOLDOWN_TICKS, MISSILE_SPEED, MissileEnd, NO_INPUT_LEAD, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TICK_MS, TICK_RATE, TOP_ROWS, Threat,
     angleDelta, asteroidAt, breakRock, cosA, makeField, makeNearIndex, moveMissile, sinA, steerMissile, sweepRocks,
-    type AsteroidField, type NearIndex, type RockContact, type Died, type Drop, type DropTaken, type EffectAt, type Enter, type InputBits, type Leave, type MissileGone, type MissileState,
+    type AsteroidField, type NearIndex, type RockContact, type Died, type Drop, type DropTaken, type EffectAt, type Enter, type InputBits, type Leave, type Renamed, type MissileGone, type MissileState,
     type RockBreak, type ShipState, type Shot, type Snapshot, type Top, type Welcome,
 } from '@stroids/shared';
 import { Interpolator } from '../interp/Interpolator';
@@ -177,6 +177,13 @@ export class Session {
 
     onEnter(e: Enter): void {
         if (this.welcome) this.interp.enter(e.id, e.name);
+    }
+
+    /** A ship we know has a new name (#109): its tag, and its row if it is in the top 3. */
+    onRenamed(r: Renamed): void {
+        if (!this.welcome) return;
+        this.interp.rename(r.id, r.name);
+        if (this.topNames.has(r.id)) this.topNames.set(r.id, r.name);
     }
 
     onLeave(l: Leave): void {

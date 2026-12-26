@@ -5,7 +5,7 @@ import 'pixi.js/events';
 import { isMobile } from 'is-mobile';
 import {
     ANGLE_UNITS, GAME_SIZE, INPUT_LEFT, INPUT_RIGHT, MsgType, asteroidsNear, makeNearIndex,
-    decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeMissileGone, decodeRockBroken, decodeShot, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, messageType,
+    decodeDied, decodeDropTaken, decodeDrops, decodeEffect, decodeEnter, decodeMissileGone, decodeRenamed, decodeRockBroken, decodeShot, decodeTop, decodeLeave, decodeSnapshot, decodeWelcome, encodeHello, encodeInput, encodeRename, messageType,
     type Snapshot,
 } from '@stroids/shared';
 
@@ -24,10 +24,14 @@ import { BoltView, type Scene } from './combat/BoltView';
 import { MissileView } from './combat/MissileView';
 import { Hud } from './hud/Hud';
 import { addNote } from './hud/HudState';
+import { topRect, type Rect } from './hud/layout';
+import { PALETTE } from './hud/palette';
 import { HudFeed } from './HudFeed';
 import { readSafeArea } from './safeArea';
 import { checkProtocol } from '../net/protocol';
 import { makeHowto, type Howto } from '../howto/Howto';
+import { makeRename } from '../name/Name';
+import { NameStore } from '../name/store';
 import { Backoff } from '../net/Backoff';
 import { Connection, lagFromQuery } from '../net/Connection';
 import { Session } from '../net/Session';
@@ -43,8 +47,11 @@ const LAG = lagFromQuery(location.search);
 /** No snapshot for this long and the socket is presumed dead: reconnect. */
 const SILENCE_MS = 3000;
 
-/** Start the game: make the renderer, load the sprites, connect. */
-export default async function startGame(username: string): Promise<void> {
+/**
+ * Start the game: make the renderer, load the sprites, connect. `name` may still be being chosen (the first visit's
+ * screen, #109): the renderer loads meanwhile, and the game joins when the name is in.
+ */
+export default async function startGame(name: string | Promise<string>): Promise<void> {
     const app = new Application();
     await app.init({
         width: CANVAS_WIDTH,
@@ -59,7 +66,7 @@ export default async function startGame(username: string): Promise<void> {
         skipExtensionImports: true,
     });
     const sheet: Spritesheet = await Assets.load('assets/spritesheet.json');
-    new Game(app, sheet, username);
+    new Game(app, sheet, await name);
 }
 
 class Game {
@@ -85,6 +92,14 @@ class Game {
         // Every failed reconnect waits longer (1 s up to 30 s); a Welcome starts it over.
         const backoff = new Backoff();
         let session: Session;
+        /** What we are called now: a rename changes it, and a reconnect says Hello under it. */
+        let name = username;
+        const names = new NameStore();
+        /** The name this socket said Hello as (undefined until it has), so a later rename knows to send a Rename. */
+        let helloName: string | undefined;
+        /** The name field is open: a phone's keyboard may be changing the window, so the canvas keeps its size until it shuts. */
+        let typing = false;
+        let resizeWhileTyping = false;
         /** One sprite per interpolated track (a re-entered ship has two while the old one plays out). */
         const enemies = new Map<Track, Enemy>();
         const present = new Set<Track>();
@@ -112,6 +127,7 @@ class Game {
         let missileView: MissileView;
         let lastSnapshotAt = 0;
         let howto: Howto | undefined;
+        let renameCard: ReturnType<typeof makeRename> | undefined;
 
         // Numbers for the overlay and for scripts (window.__stroids).
         const stats: DebugStats = {
@@ -137,7 +153,8 @@ class Game {
             lastSnapshotAt = performance.now(); // the watchdog also covers a Welcome that never comes
             clearEnemies();
             session = new Session((seq, tick, bits, viewLag) => c.send(encodeInput(seq, tick, bits, viewLag)));
-            session.ownName = username;
+            session.ownName = name;
+            helloName = undefined;
             wasAlive = undefined;
             ownDeath = undefined;
             feed.clear();
@@ -150,7 +167,8 @@ class Game {
             let helloAt = 0;
             c.onOpen = () => {
                 helloAt = performance.now();
-                c.send(encodeHello(username));
+                helloName = name;
+                c.send(encodeHello(name));
             };
             c.onMessage = (data) => {
                 const type = messageType(data);
@@ -174,6 +192,9 @@ class Game {
                 } else if (type === MsgType.Enter) {
                     const enter = decodeEnter(data);
                     if (enter) session.onEnter(enter);
+                } else if (type === MsgType.Renamed) {
+                    const renamed = decodeRenamed(data);
+                    if (renamed) session.onRenamed(renamed);
                 } else if (type === MsgType.Leave) {
                     const leave = decodeLeave(data);
                     if (leave) session.onLeave(leave);
@@ -210,6 +231,24 @@ class Game {
                 }
             };
             c.onClose = () => reconnect();
+        }
+
+        /**
+         * A new name (#109). The ship, score and upgrades stay: if this socket has said Hello, a Rename tells the server;
+         * if not, the Hello about to go carries it, and a reconnect says Hello under it, not the first name.
+         */
+        function rename(next: string): void {
+            if (next === name) return;
+            name = next;
+            names.save(next);
+            feed.state.me.name = next;
+            // Nothing else on screen says who you are: the feedback slot says it once.
+            addNote(feed.state, `NAME  ${next}`, PALETTE.light, performance.now());
+            if (session) session.ownName = next;
+            if (conn && helloName !== undefined) {
+                conn.send(encodeRename(next));
+                helloName = next;
+            }
         }
 
         function reconnect(): void {
@@ -304,8 +343,17 @@ class Game {
                 state.nowMs = now;
                 state.me.alive = false;
             }
+            state.cardOverTop = cardOver(topRect(state.width));
             hud.draw(state);
             mobile?.setVisible(state.me.alive);
+        }
+
+        /** Whether a page card (how to play, rename) is over `r`, a rectangle of the canvas, so the top 3 can step aside. */
+        function cardOver(r: Rect): boolean {
+            for (const b of [howto?.box(), renameCard?.box()]) {
+                if (b && b.left < r[2] && b.right > r[0] && b.top < r[3] && b.bottom > r[1]) return true;
+            }
+            return false;
         }
 
         function frame(): void {
@@ -403,6 +451,10 @@ class Game {
 
         /** The window changed size: the canvas, both cameras, the touch buttons and the HUD follow. */
         function resize(): void {
+            if (typing) {
+                resizeWhileTyping = true;
+                return;
+            }
             readSafeArea();
             const { width, height } = canvasSize();
             app.renderer.resize(width, height);
@@ -437,6 +489,21 @@ class Game {
             hud = new Hud(camera, camera.getChildIndex(rockLayer), gui);
             window.addEventListener('resize', resize);
             howto = makeHowto({ canvas: app.canvas, mobile: IS_MOBILE });
+            renameCard = makeRename({
+                canvas: app.canvas,
+                current: () => name,
+                onRename: rename,
+                onTyping: (open) => {
+                    // No key or button reaches the ship while the field is open, and what was held is let go.
+                    controls.hold(open);
+                    howto?.hush(open); // one card at a time
+                    typing = open && IS_MOBILE;
+                    if (!typing && resizeWhileTyping) {
+                        resizeWhileTyping = false;
+                        resize();
+                    }
+                },
+            });
 
             Star.setMaxBounds(GAME_SIZE, GAME_SIZE);
             stars = [];

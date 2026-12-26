@@ -50,6 +50,16 @@ class MobileControls extends Controls {
         }
     }
 
+    /** Every button up, drawn so (the name field has opened over a held thumb). */
+    override releaseAll(): void {
+        super.releaseAll();
+        for (const [b, pad] of this.pads) {
+            if (!pad.down) continue;
+            pad.down = false;
+            this.paint(b);
+        }
+    }
+
     /** Hidden while dead: there is nothing to press. */
     setVisible(v: boolean): void {
         this.root.visible = v;

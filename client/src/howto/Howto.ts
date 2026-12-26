@@ -1,7 +1,8 @@
 import { BUBBLE_RECHARGE_TICKS, LASER_COOLDOWN_TICKS, LOCK_TICKS, TICK_RATE, type InputBits } from '@stroids/shared';
 import { FONT } from '../game/font';
-import { isPhone, safe } from '../game/hud/layout';
+import { KEY_DROP, isPhone, renameKey, safe } from '../game/hud/layout';
 import { HowtoState } from './state';
+import { safeStorage } from '../name/store';
 import './howto.css';
 
 /**
@@ -17,6 +18,10 @@ const THRUST_SIGN = `<svg ${SIGN}><path d="M-7-2 0-9 7-2 M-7 4 0-3 7 4 M-7 10 0 
 export interface Howto {
     /** Call every frame with what the player holds. */
     frame(bits: InputBits): void;
+    /** Out of the way while another card (rename, #109) is up; back, if it was up, when that one goes. */
+    hush(on: boolean): void;
+    /** Where the card is on the page while it shows. */
+    box(): DOMRect | undefined;
 }
 
 export interface HowtoContext {
@@ -27,8 +32,9 @@ export interface HowtoContext {
 export function makeHowto(ctx: HowtoContext): Howto {
     const card = new ShipCard(ctx);
     let button: HTMLButtonElement | undefined;
-    const state = new HowtoState(storage(), (up) => {
-        card.show(up);
+    let hushed = false;
+    const state = new HowtoState(safeStorage(), (up) => {
+        card.show(up && !hushed);
         button?.classList.toggle('up', up);
     });
     card.onClose = () => state.dismiss();
@@ -39,20 +45,18 @@ export function makeHowto(ctx: HowtoContext): Howto {
         // `?` is Shift+/ . The card never takes focus, so the game keeps every other key.
         if (e.key === '?' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) toggle();
     });
-    return { frame: (bits) => state.observe(bits) };
-}
-
-/** `localStorage` throws on access in some private modes. */
-function storage(): Storage | undefined {
-    try {
-        return window.localStorage;
-    } catch {
-        return undefined;
-    }
+    return {
+        frame: (bits) => state.observe(bits),
+        hush: (on) => {
+            hushed = on;
+            card.show(state.up && !hushed);
+        },
+        box: () => card.box(),
+    };
 }
 
 /** Keep a fixed element placed relative to the canvas's box. */
-function place(el: HTMLElement, canvas: HTMLCanvasElement, at: (r: DOMRect) => { left: number; top: number; width?: number }): void {
+export function place(el: HTMLElement, canvas: HTMLCanvasElement, at: (r: DOMRect) => { left: number; top: number; width?: number }): void {
     const apply = () => {
         const p = at(canvas.getBoundingClientRect());
         el.style.left = `${p.left}px`;
@@ -72,8 +76,9 @@ function reopenButton(ctx: HowtoContext, toggle: () => void): HTMLButtonElement 
     b.setAttribute('aria-label', 'How to play');
     b.style.fontFamily = `"${FONT}", monospace`;
     // A phone on its side has its buttons along the foot: the "?" goes up the right edge, under the top 3.
-    place(b, ctx.canvas, (r) => (isPhone(r.width) ? { left: r.right - Math.max(14, safe.right) - 26, top: r.top + 38 }
-        : ctx.mobile ? { left: r.right - Math.max(24, safe.right) - 26, top: r.top + Math.max(24, safe.top) + 76 } : { left: r.right - 50, top: r.bottom - 50 }));
+    // The rename key (#109) has the corner: the "?" sits under it.
+    place(b, ctx.canvas, (r) => (isPhone(r.width) ? { left: r.right - Math.max(14, safe.right) - 26, top: r.top + renameKey(r.width).y + KEY_DROP }
+        : ctx.mobile ? { left: r.right - Math.max(24, safe.right) - 26, top: r.top + Math.max(24, safe.top) + 76 + KEY_DROP } : { left: r.right - 50, top: r.bottom - 50 }));
     b.addEventListener('click', (e) => {
         e.stopPropagation();
         toggle();
@@ -143,5 +148,9 @@ class ShipCard {
 
     show(up: boolean): void {
         this.el.classList.toggle('gone', !up);
+    }
+
+    box(): DOMRect | undefined {
+        return this.el.classList.contains('gone') ? undefined : this.el.getBoundingClientRect();
     }
 }

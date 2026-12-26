@@ -43,6 +43,12 @@ recharges, and a chevron lit for each thruster level out of three.
 
 The how-to card says the short version the first time you play (and once more for anyone who closed the old card).
 
+**Your name.** The first time, a screen asks what to call you (a suggestion is already in the field, so Enter works) before you join the
+world. It is kept in this browser, so later visits go straight in, as the how-to card does; with storage blocked the screen shows each
+time. The pencil key in the top right corner changes it without leaving: your ship, score and upgrades stay, and everyone sees the new
+name on your tag and in the top 3. At most 16 characters; a leading `[bot]` or `[ace]` is taken off, as bots wear them.
+`?name=…` skips the screen and is not kept (the test scripts use it).
+
 ## Layout
 
 npm workspaces monorepo:
@@ -63,7 +69,7 @@ npm run dev        # worker on :8787 (wrangler dev) + client on :5173 (Vite)
 ```
 
 Open http://localhost:5173 (see [How to play](#how-to-play)). On mobile there are on-screen buttons.
-There is no sign-in yet: each tab plays as `?name=…` or a random `TestDev_N`.
+There is no sign-in: a tab plays as the name its browser kept (asked for on the first visit), or as `?name=…` (not kept).
 No Cloudflare account is needed: `wrangler dev` runs the Worker locally in workerd.
 `WORKER_PORT=… CLIENT_PORT=… npm run dev` picks other ports; Ctrl-C stops both servers
 and everything they started.
@@ -190,6 +196,9 @@ workerd (a golden-hash test checks this).
   measures a change (`BAL_WORLDS=48 BAL_SECONDS=300 npx vitest run test/balance.test.ts` in `worker/`), and
   `worker/test/company.test.ts` what one person alone meets: how soon a bot is on screen, how many, and the load
   (`COMPANY_WORLDS=48 COMPANY_BOTS=16,18 COMPANY_TIME=1 npx vitest run test/company.test.ts`).
+- **Names** (#109) touch nothing the sim predicts. A name goes out once, in `Enter` (and in `Top` for the top 3); a rename is a
+  `Rename` to the server, which tells whoever has the ship in view (`Renamed`), and everyone if it is in the top 3 (`Top` again). The ship
+  is the same one, so no prediction is corrected. A reconnect says `Hello` under the new name, not the first.
 - **Locks** are the server's (`worker/src/Combat.ts`): hold a ship or a special rock in your 60° arc within 600
   for 2 s. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
   and the server tests ship targets where your screen drew them, from a 16-tick history of positions, up to
@@ -219,10 +228,12 @@ Binary WebSocket frames on same-origin `/ws`, defined (with byte layouts) in
 | From | Message | What it says |
 |---|---|---|
 | client | `Hello{name}` | Join. |
+| client | `Rename{name}` | A new name for the ship you have (#109). Costs 20 of the socket's 120-message flood budget. |
 | client | `Input{seq, tick, bits, viewLag}` | That tick's keys (thrust, turn, laser, missile), and how many ticks behind it draws other ships. |
 | server | `Welcome{protocol, you, tick, epochMs, seed}` | Your id, the world's clock and seed. |
 | server | `Snapshot` | 15 a second: your ship, the ships and missiles in view (each ship with whether it is locking you), your lock, when your laser and missile are ready, the top 3 and your place. |
 | server | `Enter{id, name}`, `Leave{id}` | A ship comes into or goes out of view (the name once, before any snapshot that has it). |
+| server | `Renamed{id, name}` | A ship already in view has a new name. Sent to those who have it in view; if it is in the top 3, `Top` goes to everyone again. |
 | server | `Top{entries}` | The top 3's names, whenever who is in it changes. |
 | server | `Shot{shooter, aim, result, struck, fireTick, landTick}` | A laser bolt, decided when fired: wide, a ship, or the rock that took it. |
 | server | `RockBroken{index, tick}[]` | Which rocks break on which tick. |
@@ -252,7 +263,7 @@ The 2026 revival so far:
 - [x] Bots, so someone alone still meets someone (#75)
 - [x] Combat, FTL-style (#72): lock-on, the laser, telegraphed shots, glowing rocks and their drops,
       upgrades, missiles, the HUD and the how-to card
-- [ ] Name entry (for now `?name=` or a random `TestDev_N`)
+- [x] Name entry: a screen on the first visit, and a rename key (#109)
 - [ ] Sound
 
 ### History

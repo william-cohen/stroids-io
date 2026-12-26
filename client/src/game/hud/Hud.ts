@@ -96,7 +96,7 @@ export class Hud {
             });
         };
         this.cornerFade += ((behind(cornerRect(h)) ? 0.3 : 1) - this.cornerFade) * 0.25;
-        this.topFade += ((behind(top3Rect(w)) ? 0.3 : 1) - this.topFade) * 0.25;
+        this.topFade += ((s.cardOverTop ? 0 : behind(top3Rect(w)) ? 0.3 : 1) - this.topFade) * 0.25;
         this.corner.draw(s, this.cornerFade);
         this.top3.draw(s.top, w, this.topFade);
         this.death.draw(s);
