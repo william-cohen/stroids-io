@@ -106,19 +106,19 @@ class ShipCard {
     constructor({ canvas, mobile }: HowtoContext) {
         const line = (keys: string, what: string) => `<div class="line"><span class="keys">${keys}</span>${what}</div>`;
         // The times from the rules themselves, so the card follows them.
-        const s = (ticks: number) => `${+(ticks / TICK_RATE).toFixed(1)} s`;
+        const s = (ticks: number) => `${+(ticks / TICK_RATE).toFixed(1)}&nbsp;s`;
         const controls = mobile
             ? line(kbd('^'), 'hold to thrust') + line(kbd('&lt;') + kbd('&gt;'), 'hold to turn')
-                + line(kbd('LASER'), `fire, once locked ${s(LOCK_TICKS)}`) + line(kbd('MISSILE'), `if you have one, once locked ${s(MISSILE_LOCK_TICKS)}: it homes`)
+                + line(kbd('LASER'), `fires, locked ${s(LOCK_TICKS)}`) + line(kbd('MISSILE'), `homes, locked ${s(MISSILE_LOCK_TICKS)}`)
             : line(kbd('W') + arrow('up'), 'thrust') + line(kbd('A') + kbd('D'), 'turn')
-                + line(kbd('Q'), `fire the laser, once locked ${s(LOCK_TICKS)}`) + line(kbd('E'), `a missile, if you have one, once locked ${s(MISSILE_LOCK_TICKS)}: it homes`);
+                + line(kbd('Q'), `laser, locked ${s(LOCK_TICKS)}`) + line(kbd('E'), `homing missile, locked ${s(MISSILE_LOCK_TICKS)}`);
         this.el.className = 'howto-b';
         this.el.setAttribute('role', 'note');
         this.el.style.fontFamily = `"${FONT}", monospace`;
         this.el.innerHTML = `
             <div class="title">HOW TO PLAY</div>
             ${controls}
-            <div class="rule">Point your nose at a ship and hold it in the dotted cone: the lock charges your weapons, and each shot starts it again. ${mobile ? 'READY on the button means' : 'READY, and <span class="mine">Q</span> over the target, mean'} a shot will go.</div>
+            <div class="rule">Hold a ship in your dotted cone: the lock charges your weapons, and each shot starts it again. ${mobile ? 'READY on the button means' : 'READY, and <span class="mine">Q</span> over the target, mean'} a shot will go.</div>
             <div class="rule">One hit kills, rocks too. Dying loses your upgrades. <span class="danger">Red</span> is aimed at you.</div>
             <div class="rule">Shoot a <span class="mine">glowing rock with a ring</span> and fly into its drop: more bolts, a <span class="shield">shield</span> (it stops a bolt or a small rock, then is back ${s(BUBBLE_RECHARGE_TICKS)} later), speed, missiles. Your ${SHIELD_SIGN} shield and ${THRUST_SIGN} speed show by your score.</div>
             <div class="go">thrust and you're off <span class="arrow">&gt;</span></div>
