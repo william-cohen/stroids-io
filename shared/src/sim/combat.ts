@@ -12,8 +12,13 @@ import { asteroidsNear, rockTaken, type NearIndex } from './asteroids';
 import { TELEGRAPH_TICKS } from './effects';
 import { ANGLE_UNITS, cosA, sinA } from './trig';
 
-/** Holding a target this long (2 s) locks it. */
+/**
+ * Holding a target this long (2 s) locks it, and the lock is the laser's charge (#111): there is no
+ * cooldown. Firing either weapon uses the lock up, and it starts again from nothing on the same target.
+ */
 export const LOCK_TICKS = 60;
+/** Holding a ship this long (3 s) charges the missile too (#111). A rock never does. */
+export const MISSILE_LOCK_TICKS = 90;
 /** Farthest a target can be locked from, centre to centre. */
 export const LOCK_RANGE = 600;
 /** Half the lock's arc: 30° either side of the nose (60° in all), in binary angle units. */
@@ -106,8 +111,6 @@ export function noseCos(ship: Nosed, x: number, y: number): number {
 
 /** A bolt lands this long after it is fired (0.5 s): its flight, and the news's head start. */
 export const LASER_FLIGHT_TICKS = TELEGRAPH_TICKS;
-/** From one shot to the next (7 s), counted from the first bolt. Ready at spawn. */
-export const LASER_COOLDOWN_TICKS = 210;
 /** A ship with more than one laser fires its bolts this far apart (each rolled on its own). */
 export const LASER_VOLLEY_TICKS = 5;
 /** A rock whose circle comes this close to the line of fire is in the way. */

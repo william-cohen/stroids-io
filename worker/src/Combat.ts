@@ -1,5 +1,5 @@
 import {
-    INPUT_FIRE_LASER, LASER_ACCURACY, LASER_COOLDOWN_TICKS, LASER_PASS, LASER_VOLLEY_TICKS,
+    INPUT_FIRE_LASER, LASER_ACCURACY, LASER_PASS, LASER_VOLLEY_TICKS,
     EffectKind, KILL_POINTS, LOCK_GRACE_TICKS, LOCK_RANGE, LOCK_TICKS, LockKind, NO_EFFECTS, NO_LOCK, SNAPSHOT_EVERY, ShotResult,
     TELEGRAPH_TICKS, Threat,
     asteroidAt, asteroidsNear, breakRock, rockTaken, rocksInTheWay, brokenRocks, encodeEffect, encodeRockBroken, encodeShot, inArc, inLockRange, insideWalls, isSpecial, noseCos,
@@ -16,14 +16,13 @@ export interface Fighter {
     readonly viewLag?: number;
     /** The players this one has in view (sent Enter, not yet Leave): who hears of its shots. */
     readonly visible: ReadonlySet<unknown>;
-    /** The keys it flies under this tick: INPUT_FIRE_LASER held fires when the lock and laser are ready. */
+    /** The keys it flies under this tick: INPUT_FIRE_LASER held fires once the lock is complete. */
     readonly lastBits: number;
 }
 
-/** One ship's laser: when it is ready, for which life, and the volley it is firing. */
+/** One ship's laser: the volley it is firing, and for which life. */
 interface Laser<P> {
-    readyAt: number;
-    /** The ship's respawnTick when this was last looked at: a new life has its laser ready. */
+    /** The ship's respawnTick when this was last looked at: a new life stops a volley. */
     life: number;
     /** A volley (more than one laser): the lock it is on, the target ship, bolts left and the next one's tick. */
     volley: { aim: LockView; target: P | undefined; left: number; next: number } | undefined;
@@ -91,8 +90,9 @@ export interface CombatStats {
  * every reader asks about by tick. Everything here works on Fighters, people or bots alike.
  *
  * The lock is the server's alone; the client only draws what the snapshot says. It is updated
- * once per snapshot tick (`update`, after the World has built its ShipGrid), so `since` is a
- * snapshot tick. It never moves while the lock lasts, so the victim's countdown stays exact.
+ * once per snapshot tick (`update`, after the World has built its ShipGrid), so it begins on a
+ * snapshot tick. The lock is the weapons' charge (#111): `since` moves only when a shot uses the
+ * lock up (`spend`), to that shot's tick, and the lock starts again from nothing on the same target.
  *
  * The rules (#74): a live ship that isn't spawn-protected locks the one target nearest its
  * nose within LOCK_RANGE and LOCK_ARC; ships before special rocks, always (a ship coming into
@@ -246,10 +246,19 @@ export class Combat<P extends Fighter> {
         return !!this.locks.get(p)?.seen;
     }
 
-    /** Whether `p` holds a complete lock at tick `t`. */
-    locked(p: P, t: number): boolean {
+    /** Whether `p` has held its lock `ticks` by tick `t`: LOCK_TICKS (complete, the laser's charge) unless said. */
+    locked(p: P, t: number, ticks = LOCK_TICKS): boolean {
         const lock = this.locks.get(p);
-        return !!lock && lock.kind !== LockKind.None && t - lock.since >= LOCK_TICKS;
+        return !!lock && lock.kind !== LockKind.None && t - lock.since >= ticks;
+    }
+
+    /**
+     * A shot on tick `t` used `p`'s lock up (#111): it starts again from nothing, on the same target,
+     * and with the same grace. Its victim sees LOCKING again.
+     */
+    spend(p: P, t: number): void {
+        const lock = this.locks.get(p);
+        if (lock && lock.kind !== LockKind.None) lock.since = t;
     }
 
     /** What `other` is doing to `victim` at tick `t`: locking it, locked on it, or neither. */
@@ -294,31 +303,25 @@ export class Combat<P extends Fighter> {
 
     // --- the laser ---
 
-    /** `p`'s laser, reset to ready if it is on a new life since last looked at. */
+    /** `p`'s laser; a volley stops if it is on a new life since last looked at. */
     private laser(p: P): Laser<P> {
         let l = this.lasers.get(p);
-        if (!l) this.lasers.set(p, (l = { readyAt: 0, life: p.ship.respawnTick, volley: undefined }));
+        if (!l) this.lasers.set(p, (l = { life: p.ship.respawnTick, volley: undefined }));
         if (l.life !== p.ship.respawnTick) {
-            // Died (respawnTick moves to the respawn) or came back: the laser is ready, and a volley stops.
+            // Died (respawnTick moves to the respawn) or came back: a volley stops.
             l.life = p.ship.respawnTick;
-            l.readyAt = 0;
             l.volley = undefined;
         }
         return l;
     }
 
-    /** The tick `p`'s laser is ready (at or before now: ready), for its snapshot. */
-    laserReady(p: P): number {
-        return this.laser(p).readyAt;
-    }
-
     /**
      * After every ship has stepped tick `t`: fire. A live, unprotected ship holding INPUT_FIRE_LASER
-     * with a complete lock and its laser ready fires its first bolt now and the rest of its volley
-     * LASER_VOLLEY_TICKS apart (one per `lasers`), each rolled on its own as it goes. The laser is
-     * ready again LASER_COOLDOWN_TICKS after the first. A bolt goes only at a target in the arc
-     * and range at the last update: while grace holds a lock on one out of it, Q held and the
-     * volley wait. A volley stops if the shooter dies, its lock is lost, or its target dies,
+     * with a complete lock fires its first bolt now, which uses the lock up (`spend`, #111: the lock
+     * is the charge), and the rest of its volley LASER_VOLLEY_TICKS apart (one per `lasers`), each
+     * rolled on its own as it goes, on the lock as it starts again. A bolt goes only at a target in
+     * the arc and range at the last update: while grace holds a lock on one out of it, Q held and
+     * the volley wait. A volley stops if the shooter dies, its lock is lost, or its target dies,
      * leaves or is protected.
      */
     fire(players: Everyone<P>, t: number, send: Send<P>): void {
@@ -345,14 +348,15 @@ export class Combat<P extends Fighter> {
                 else l.volley = undefined;
                 continue;
             }
-            if (!(p.lastBits & INPUT_FIRE_LASER) || t < l.readyAt || !this.locked(p, t)) continue;
+            if (!(p.lastBits & INPUT_FIRE_LASER) || !this.locked(p, t)) continue;
             const lock = this.locks.get(p)!;
             if (!lock.seen) continue; // grace holds the lock, not the aim: Q held fires once it is back in the cone
-            const aim: LockView = { kind: lock.kind, id: lock.id, since: lock.since };
             const target = lock.target as P | undefined;
+            // The volley follows the lock as it starts again from this shot (`spend`): losing that stops it.
+            const aim: LockView = { kind: lock.kind, id: lock.id, since: t };
             const bolt = this.decide(p, aim, target, t);
             if (!bolt) continue; // the target can't be shot right now; Q held fires once it can
-            l.readyAt = t + LASER_COOLDOWN_TICKS;
+            this.spend(p, t);
             this.shoot(p, bolt, t, players, send);
             if (s.lasers > 1) l.volley = { aim, target, left: s.lasers - 1, next: t + LASER_VOLLEY_TICKS };
         }

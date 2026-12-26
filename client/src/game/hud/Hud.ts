@@ -80,10 +80,10 @@ export class Hud {
         for (const t of s.threats) this.attackers.add(t.id);
         const lock = me.alive ? s.lock : undefined;
         const at = lock ? toScreen(lock.x, lock.y) : undefined;
-        const armed = s.laser.owned && s.laser.left <= 0 && !!lock?.inCone;
+        const armed = s.laser.ready, missileArmed = s.missile.owned && s.missile.ready;
         const shared = !!lock && lock.kind === 'ship' && this.attackers.has(lock.id);
         this.threats.draw(s.threats, s.missileInbound, mine, toScreen, s.nowMs, w, h, this.slot);
-        this.reticle.draw(lock, at, armed, shared, s.nowMs, w, h, shared ? this.threats.pointers.get(lock!.id) : undefined, this.slot);
+        this.reticle.draw(lock, at, armed, missileArmed, shared, s.nowMs, w, h, shared ? this.threats.pointers.get(lock!.id) : undefined, this.slot);
         this.tags.draw(s.ships, me, this.attackers, toScreen, w, h, this.threats.pointers);
         this.notes.draw(s.notes, mine, s.nowMs);
         // Your target, or a ship locking you, behind the corner block or the top 3: that text steps back to 30%.

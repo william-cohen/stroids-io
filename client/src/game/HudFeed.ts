@@ -1,14 +1,14 @@
 import {
     INPUT_FIRE_LASER, INPUT_FIRE_MISSILE,
-    DeathCause, EffectKind, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_RANGE, LockKind, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TELEGRAPH_TICKS, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
+    DeathCause, EffectKind, KILL_POINTS, LOCK_RANGE, LOCK_TICKS, LockKind, MISSILE_LOCK_TICKS, RESPAWN_TICKS, SNAPSHOT_EVERY, ShotResult, TELEGRAPH_TICKS, TICK_RATE, angleToRadians, asteroidAt, asteroidsNear,
     hitChance, inArc, inLockRange, insideWalls, isSpecial, makeNearIndex, rockTaken, rocksInTheWay,
-    type AsteroidField, type Died, type EffectAt, type NearIndex, type Point, type Shot, type Snapshot,
+    type AsteroidField, type Died, type EffectAt, type LockView, type NearIndex, type Point, type Shot, type Snapshot,
 } from '@stroids/shared';
 import type { Session } from '../net/Session';
 import type { Pose } from '../predict/Predictor';
 import { bubblePhase } from './combat/Bubble';
 import { shownLock, shownThreats } from './combat/lockState';
-import { addNote, emptyHud, type HudDeath, type HudState } from './hud/HudState';
+import { addNote, emptyHud, type HudDeath, type HudState, type HudWeapon } from './hud/HudState';
 import { PALETTE } from './hud/palette';
 
 /** The camera, as much as the HUD needs: the world point at the screen's centre and the zoom. */
@@ -58,6 +58,8 @@ export class HudFeed {
         this.died = undefined;
         this.kills.length = 0;
         this.held = undefined;
+        this.spent = undefined;
+        this.doubt = undefined;
         this.judged.lockAt = this.judged.candidateAt = this.noseAt = NaN;
     }
 
@@ -71,21 +73,17 @@ export class HudFeed {
 
     /**
      * What the player holds this frame (keys or touch buttons). A trigger that fires nothing says
-     * why, once per press: a weapon still charging says CHARGING and its seconds left (the owner,
-     * #100), first; then Q with nothing locked in the cone (the server waits for a lock) says
-     * NO LOCK; E without the launcher says NO MISSILE, and with it ready but no ship locked
-     * (a missile needs one; a rock won't do) NO LOCK.
+     * why, once per press: with a lock it can use that hasn't charged it yet, LOCKING and the
+     * seconds of lock left for that weapon (#111; it was CHARGING, #100); with none (nothing locked,
+     * or the target out of the cone, which the server waits for) NO LOCK. E without the launcher
+     * says NO MISSILE, and on a rock NO LOCK: a missile needs a ship.
      */
     pressed(bits: number, nowMs: number): void {
         const q = (bits & INPUT_FIRE_LASER) !== 0, e = (bits & INPUT_FIRE_MISSILE) !== 0, s = this.state;
-        if (q && !this.firing && s.me.alive && s.laser.owned) {
-            if (s.laser.left > 0) charging(s, s.laser.left, nowMs);
-            else if (!(s.lock?.locked && s.lock.inCone)) addNote(s, 'NO LOCK', PALETTE.mid, nowMs);
-        }
+        if (q && !this.firing && s.me.alive && s.laser.owned) why(s, s.laser, nowMs);
         if (e && !this.launching && s.me.alive) {
             if (!s.missile.owned) addNote(s, 'NO MISSILE', PALETTE.mid, nowMs);
-            else if (s.missile.left > 0) charging(s, s.missile.left, nowMs);
-            else if (!(s.lock?.locked && s.lock.kind === 'ship')) addNote(s, 'NO LOCK', PALETTE.mid, nowMs);
+            else why(s, s.missile, nowMs);
         }
         this.firing = q;
         this.launching = e;
@@ -154,16 +152,13 @@ export class HudFeed {
         me.respawnLeft = pose.alive ? 0 : Math.max(0, (state.respawnTick - tick) / TICK_RATE);
         me.death = pose.alive ? undefined : this.deathAt(state.respawnTick - RESPAWN_TICKS, session);
 
-        // The loadout: what our ship has, as predicted.
+        // The loadout: what our ship has, as predicted. The weapons' charge is the lock's, below.
         s.laser.owned = true;
         s.laser.shots = state.lasers;
-        s.laser.cooldown = LASER_COOLDOWN_TICKS / TICK_RATE;
-        s.laser.left = snap ? (snap.laserReady - tick) / TICK_RATE : 0;
         s.missile.owned = state.missile;
-        // The missile's numbers from the session (#79): seconds left, the whole cooldown, and whether one chases us.
-        const m = session.missileHud(tick, pose);
-        s.missile.left = m.left;
-        s.missile.cooldown = m.cooldown;
+        charge(s.laser, undefined, 0, false);
+        charge(s.missile, undefined, 0, false);
+        const m = session.missileHud(pose);
         s.missileInbound = pose.alive && m.inbound !== undefined;
         s.thrusters = state.thrusters;
         s.bubble = state.bubble;
@@ -189,21 +184,48 @@ export class HudFeed {
         if (!snap || !field || you === undefined || !pose.alive) {
             this.noseAt = NaN; // dead: the nose kept is from before
             this.held = undefined; // and a lock that ends with us is no LOST
+            this.spent = undefined;
+            this.doubt = undefined;
             return s;
         }
         if (this.index?.field !== field) this.index = makeNearIndex(field);
 
-        const lock = shownLock(snap.lock, tick);
+        // The tick each key went down, as the server will have it (see `spend`).
+        this.fireDown = this.firing ? Math.min(this.fireDown, Math.floor(tick) + 1) : Infinity;
+        this.launchDown = this.launching ? Math.min(this.launchDown, Math.floor(tick) + 1) : Infinity;
+        if (this.spent && (this.firing || this.launching)) this.spent.until = Math.max(this.spent.until, Math.floor(tick) + 1);
+        let mine = this.lockNow(snap);
+        let lock = shownLock(mine, tick);
         if (this.lost(lock, snap, field)) addNote(s, 'LOST', PALETTE.mid, nowMs);
         if (lock) {
             const at = this.targetAt(lock.kind, lock.id, session, field, tick);
             if (at) {
                 const n = rocksInTheWay(this.index, tick, pose.x, pose.y, at.x, at.y, this.way, lock.kind === LockKind.Rock ? lock.id : -1);
+                const ship = lock.kind === LockKind.Ship, missile = ship && state.missile, inCone = this.lockSeen(lock.kind, lock.id, at, session, field, tick);
+                // A key held on a lock that has charged its weapon fires now (the missile first, as the
+                // server has it), and that uses the lock up: it shows starting again at once.
+                const ago = tick - mine.since;
+                const keyed = this.launching && missile && ago >= MISSILE_LOCK_TICKS ? MISSILE_LOCK_TICKS : this.firing && ago >= LOCK_TICKS ? LOCK_TICKS : 0;
+                const fired = inCone ? keyed : 0;
+                // Held out of the cone as we judge it, the server may judge it in and fire: we don't
+                // know till a snapshot past now says, so till then nothing shows READY (`doubted`).
+                if (keyed && !inCone) this.doubt = { kind: lock.kind, id: lock.id, tick: Math.floor(tick) + 1 };
+                if (fired) {
+                    this.spend(mine, fired, snap.tick, tick);
+                    mine = this.lockNow(snap);
+                    lock = shownLock(mine, tick)!;
+                }
+                const held = tick - mine.since;
                 s.lock = {
-                    kind: lock.kind === LockKind.Ship ? 'ship' : 'rock', id: lock.id, x: at.x, y: at.y,
-                    name: lock.kind === LockKind.Ship ? session.interp.get(lock.id)?.name ?? '' : '',
-                    progress: lock.progress, locked: lock.locked, inCone: this.lockSeen(lock.kind, lock.id, at, session, field, tick), hit: Math.round(hitChance(n) * 100),
+                    kind: ship ? 'ship' : 'rock', id: lock.id, x: at.x, y: at.y,
+                    name: ship ? session.interp.get(lock.id)?.name ?? '' : '',
+                    progress: lock.progress, locked: lock.locked,
+                    missile: missile ? Math.max(0, Math.min(1, (held - LOCK_TICKS) / (MISSILE_LOCK_TICKS - LOCK_TICKS))) : undefined,
+                    inCone, hit: Math.round(hitChance(n) * 100),
                 };
+                const sure = inCone && !this.doubted(snap, lock);
+                charge(s.laser, held, LOCK_TICKS, sure);
+                if (missile) charge(s.missile, held, MISSILE_LOCK_TICKS, sure);
             }
         }
         for (const t of shownThreats(session.threats, tick)) {
@@ -218,6 +240,59 @@ export class HudFeed {
         }
         s.candidate = this.judged.candidate;
         return s;
+    }
+
+    /**
+     * Our own shot, as we guess the server took it, until a snapshot past its tick says (#111). A
+     * shot uses the lock up, but the snapshot that says so comes a round trip later: till then the
+     * HUD would show the lock still charged, READY for a press that won't fire. So a press the HUD
+     * shows as firing starts the lock again here at once, on the tick the server will fire it:
+     * the lock's charge, or the tick the key went down if that is later.
+     */
+    private spent: { kind: LockKind; id: number; tick: number; until: number } | undefined;
+
+    /** The lock as the server has it now, as far as we know: the snapshot's, or ours since started again. */
+    private lockNow(snap: Snapshot): LockView {
+        const sp = this.spent;
+        if (!sp) return snap.lock;
+        // The server has stepped the last tick the key was down, or the lock it was on is gone: its word is in,
+        // either way. While the key is down the server may still fire (its cone a tick from ours), so we wait.
+        if (sp.until <= snap.tick || sp.kind !== snap.lock.kind || sp.id !== snap.lock.id) {
+            this.spent = undefined;
+            return snap.lock;
+        }
+        if (sp.tick <= snap.lock.since) return snap.lock;
+        this.guess.kind = sp.kind;
+        this.guess.id = sp.id;
+        this.guess.since = sp.tick;
+        return this.guess;
+    }
+    private readonly guess: LockView = { kind: LockKind.None, id: 0, since: 0 };
+    /** A key held on our charged lock while we judged it out of the cone, and the last tick it was (see `doubted`). */
+    private doubt: { kind: LockKind; id: number; tick: number } | undefined;
+
+    /** Whether the server may have fired on `lock` without our knowing: a doubt no snapshot has passed yet. */
+    private doubted(snap: Snapshot, lock: { kind: LockKind; id: number }): boolean {
+        const d = this.doubt;
+        if (!d) return false;
+        if (d.tick <= snap.tick || d.kind !== lock.kind || d.id !== lock.id) {
+            this.doubt = undefined;
+            return false;
+        }
+        return true;
+    }
+    private fireDown = Infinity;
+    private launchDown = Infinity;
+
+    /**
+     * The shot's tick: once the lock has charged, the key is down (it went down on a frame between
+     * ticks: the server has it from the next tick stepped) and the server has stepped past the
+     * latest snapshot, which didn't have it (`known`). `tick` is now.
+     */
+    private spend(lock: LockView, need: number, known: number, tick: number): void {
+        const down = need === MISSILE_LOCK_TICKS ? this.launchDown : this.fireDown;
+        const at = Math.min(Math.floor(tick) + 1, Math.max(lock.since + need, down, known + 1));
+        this.spent = { kind: lock.kind, id: lock.id, tick: at, until: Math.floor(tick) + 1 };
     }
 
     /** Our complete lock as last shown, to tell when it drops. */
@@ -355,8 +430,28 @@ export class HudFeed {
     }
 }
 
-/** `CHARGING 3.2` in the feedback slot, the seconds rounded up: a new one takes the place of the last, so mashing doesn't stack them. */
-function charging(s: HudState, left: number, nowMs: number): void {
-    for (let i = s.notes.length - 1; i >= 0; i--) if (s.notes[i].text.startsWith('CHARGING')) s.notes.splice(i, 1);
-    addNote(s, `CHARGING ${(Math.ceil(left * 10 - 1e-6) / 10).toFixed(1)}`, PALETTE.mid, nowMs);
+/** A weapon's charge from a lock held `held` ticks (undefined: no lock it can use) of the `need` it takes. */
+function charge(w: HudWeapon, held: number | undefined, need: number, inCone: boolean): void {
+    if (held === undefined) {
+        w.charge = 0;
+        w.left = Infinity;
+        w.ready = false;
+        return;
+    }
+    w.charge = Math.max(0, Math.min(1, held / need));
+    w.left = Math.max(0, (need - held) / TICK_RATE);
+    w.ready = w.left <= 0 && inCone;
+}
+
+/** Why a press of weapon `w` fires nothing, if it doesn't: `LOCKING 1.2` (the seconds of lock left, rounded up) or NO LOCK. */
+function why(s: HudState, w: HudWeapon, nowMs: number): void {
+    if (w.ready) return;
+    if (w.left > 0 && w.left !== Infinity) return locking(s, w.left, nowMs);
+    addNote(s, 'NO LOCK', PALETTE.mid, nowMs);
+}
+
+/** `LOCKING 1.2` in the feedback slot, the seconds rounded up: a new one takes the place of the last, so mashing doesn't stack them. */
+function locking(s: HudState, left: number, nowMs: number): void {
+    for (let i = s.notes.length - 1; i >= 0; i--) if (s.notes[i].text.startsWith('LOCKING')) s.notes.splice(i, 1);
+    addNote(s, `LOCKING ${(Math.ceil(left * 10 - 1e-6) / 10).toFixed(1)}`, PALETTE.mid, nowMs);
 }

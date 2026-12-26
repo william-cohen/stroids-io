@@ -16,15 +16,18 @@ your score at 0 and none of your upgrades. A new ship is shielded from rocks unt
 after it. You score 10 points a second alive, 250 for a kill and 100 for a Points drop.
 
 **Locking and firing.** Combat is semi-realtime, as in *FTL*: you aim with your nose, not your thumb.
-- Keep a ship (or a glowing rock with a ring round it) in the dotted cone ahead of you, within 600, for 2 s,
-  and it locks: a dashed ring closes on it, then goes solid with the chance to hit over it (80%). `Q  80%` in
-  green means Q fires now, and the corner says `Q LASER READY`. Q without a lock says NO LOCK; Q while the laser
-  charges says CHARGING and the seconds left.
+The lock is the charge: there are no cooldowns.
+- Keep a ship (or a glowing rock with a ring round it) in the dotted cone ahead of you, within 600. A dashed
+  ring closes on it over 2 s, then goes solid with the chance to hit over it (80%): `Q  80%` in green means Q
+  fires now, and the corner says `Q LASER READY`. Hold a ship 1 s more and a finer arc fills over the ring: E
+  fires the missile, if you have one. Each shot starts the lock again from nothing, on the same target; losing
+  the target loses the charge. Q too soon says `LOCKING 1.2` (the seconds left); with nothing locked, NO LOCK.
+  Holding the key fires as soon as the lock allows; Q and E together on a full lock fire the missile.
 - Each rock near the bolt's path (a rock past the target counts too) may take it instead: the chance falls to
   0.65 times as much for each. A bolt lands 0.5 s after it is fired, and says how it went: MISS,
   BLOCKED (a rock took it), SHIELDED (their bubble took it). KILL +250 is said once per kill the server pays for, as
   the ship blows up, whichever weapon did it: the later bolts of a volley fly on through a ship already dead and say
-  nothing. The laser is ready again 7 s after it fires.
+  nothing.
 - Someone locking on to you shows in red: LOCKING, then LOCKED, at the top, a ring round you and round them (their
   name tag says who), the screen's edge glowing, and a pointer if they are off screen. Turn out of their cone
   and fly, or put a rock between you, before they fire.
@@ -36,7 +39,7 @@ recharges, and a chevron lit for each thruster level out of three.
 - Thrusters: 12% more thrust a level, up to 3.
 - A shield bubble: it takes a bolt, or stops a small rock (the smallest size; the rock shatters), then is down for 5 s.
   Two rocks at once, or a bigger one, still kill. A glowing rock it stops leaves no drop: shoot those.
-- A missile launcher: E fires a missile at the ship you have locked (13 s between missiles). It homes, but slowly,
+- A missile launcher: E fires a missile at the ship you have held locked 3 s. It homes, but slowly,
   and a ship at full speed can outrun it; a rock stops it, and it goes through a bubble. MISSILE, framed and
   flashing, means one is after you. E with no launcher says NO MISSILE; E without a ship locked says NO LOCK (a
   missile needs a ship, not a rock).
@@ -199,7 +202,7 @@ workerd (a golden-hash test checks this).
   changes. They exist only while a person is connected (the first Hello adds them, the last leave removes them, so an
   empty world still sleeps), 18 of them, one fewer for each person past the fourth. `BOTS=n` overrides the 18; tests and
   load runs use `BOTS=0`. They never count toward `MAX_PLAYERS`. How hard they fight is two numbers side by side in
-  `bots.ts`: `BOT_FIRE_PAUSE` (the ticks a bot waits after a shot, on top of its aim) and
+  `bots.ts`: `BOT_FIRE_PAUSE` (the ticks a bot waits once its lock closes, on top of its reaction time) and
   `FIGHT_CHANCE_BASE`/`FIGHT_CHANCE_AGGRESSION` (how often one picks a fight); `worker/test/balance.test.ts`
   measures a change (`BAL_WORLDS=48 BAL_SECONDS=300 npx vitest run test/balance.test.ts` in `worker/`), and
   `worker/test/company.test.ts` what one person alone meets: how soon a bot is on screen, how many, and the load
@@ -208,7 +211,11 @@ workerd (a golden-hash test checks this).
   `Rename` to the server, which tells whoever has the ship in view (`Renamed`), and everyone if it is in the top 3 (`Top` again). The ship
   is the same one, so no prediction is corrected. A reconnect says `Hello` under the new name, not the first.
 - **Locks** are the server's (`worker/src/Combat.ts`): hold a ship or a special rock in your 60° arc within 600
-  for 2 s. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
+  for 2 s for the laser, a ship 3 s for the missile. A shot sets the lock's start to its own tick (#111), and the
+  snapshot carries the start, so a client draws the charge from it. Your HUD restarts the ring on the press it
+  expects to fire, a round trip before the snapshot says so; it drops that guess when the snapshot shows the
+  lock went on, and until a snapshot from after the press arrives it doesn't say READY for a target its own
+  screen has out of the cone. Your screen draws other ships a few ticks in the past, so each input reports how many (`viewLag`)
   and the server tests ship targets where your screen drew them, from a 16-tick history of positions, up to
   0.5 s back. Your own ship and the rocks are tested at your predicted tick, as you see them.
 - **Missiles** (#79) are the one weapon that can't be telegraphed, since where one lands depends on how its target
@@ -239,7 +246,7 @@ Binary WebSocket frames on same-origin `/ws`, defined (with byte layouts) in
 | client | `Rename{name}` | A new name for the ship you have (#109). Costs 20 of the socket's 120-message flood budget. |
 | client | `Input{seq, tick, bits, viewLag}` | That tick's keys (thrust, turn, laser, missile), and how many ticks behind it draws other ships. |
 | server | `Welcome{protocol, you, tick, epochMs, seed}` | Your id, the world's clock and seed. |
-| server | `Snapshot` | 15 a second: your ship, the ships and missiles in view (each ship with whether it is locking you), your lock, when your laser and missile are ready, the top 3 and your place. |
+| server | `Snapshot` | 15 a second: your ship, the ships and missiles in view (each ship with whether it is locking you), your lock and when it began, the top 3 and your place. |
 | server | `Enter{id, name}`, `Leave{id}` | A ship comes into or goes out of view (the name once, before any snapshot that has it). |
 | server | `Renamed{id, name}` | A ship already in view has a new name. Sent to those who have it in view; if it is in the top 3, `Top` goes to everyone again. |
 | server | `Top{entries}` | The top 3's names, whenever who is in it changes. |

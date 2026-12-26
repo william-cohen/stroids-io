@@ -577,7 +577,7 @@ class Game {
                 missiles: () => ({
                     ...missileView.shown,
                     now: session.missiles.map((m) => ({ ...m })),
-                    hud: session.missileHud(session.clock.currentTick(), pose),
+                    hud: session.missileHud(pose),
                     predicted: session.predictor.missiles.length,
                     contested: [...session.predictor.contested],
                 }),

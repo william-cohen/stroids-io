@@ -6,12 +6,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-    BUBBLE_RECHARGE_TICKS, DeathCause, EffectKind, GAME_SIZE, KILL_POINTS, LockKind, RESPAWN_TICKS, SHIP_RADIUS, ShotResult, TELEGRAPH_TICKS, Upgrade,
+    BUBBLE_RECHARGE_TICKS, DeathCause, INPUT_FIRE_LASER, LOCK_GRACE_TICKS, LOCK_TICKS, EffectKind, GAME_SIZE, KILL_POINTS, LockKind, RESPAWN_TICKS, SHIP_RADIUS, ShotResult, TELEGRAPH_TICKS, Upgrade,
     MissileEnd, asteroidAt, asteroidsNear, isSpecial, makeNearIndex, type AsteroidField, type Died, type NearIndex, type Point, type ShipState,
 } from '@stroids/shared';
 import type { Combat } from '../src/Combat';
 import type { Missiles } from '../src/Missiles';
 import { startSim, type SimClient } from './netsim';
+import { HudFeed } from '../../client/src/game/HudFeed';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -284,5 +285,61 @@ describe('a bubble stops a small rock: the server side, each case forced', () =>
         expect(A.rammed).toBe(-1);
         expect(a.session.predictor.state.rammed).toBe(-1);
         expect(heard(a).drops).toBe(1); // the kill's drop (a shield), not the rock's
+    });
+});
+
+describe('a lock on the rock our bubble stopped (#111 with #112)', () => {
+    it("can't be spent or restarted on it, never shows READY, and moves on once the rock breaks", async () => {
+        const { sim, w, a, b, of, field, park, now } = await setup();
+        // A glowing rock that comes at A, parked on its path, from within 500 for 75 ticks before the touch.
+        const near = (g: { rock: number; x: number; y: number; touch: number }) => {
+            asteroidAt(field, g.rock, g.touch - 75, p);
+            return Math.hypot(p.x - g.x, p.y - g.y) < 500;
+        };
+        const g = glowingTouch(field, now(), 100, near);
+        park(a, g.x, g.y);
+        park(b, g.x + 2500, g.y);
+        asteroidAt(field, g.rock, g.touch - 75, p);
+        of(a).ship.angle = Math.round((Math.atan2(p.y - g.y, p.x - g.x) / (2 * Math.PI)) * 4096) & 4095;
+        // A's own HUD, as Game.ts runs it every frame.
+        const feed = new HudFeed(1280, 720, false, 'a');
+        const frames: Array<{ tick: number; ready: boolean; rock: boolean }> = [];
+        const session = a.session as unknown as { frame: (...x: unknown[]) => boolean };
+        const frame = session.frame.bind(session);
+        session.frame = (...x: unknown[]) => {
+            const ok = frame(...x);
+            const s = a.session;
+            if (!ok || !s.latest || !s.field) return ok;
+            const tick = s.clock.currentTick();
+            feed.update(s, a.pose, { center: { x: 0, y: 0 }, scale: { x: 1 } }, tick, x[0] as number, s.clock.rttMs);
+            const lock = s.latest.lock;
+            frames.push({ tick, ready: feed.state.laser.ready, rock: lock.kind === LockKind.Rock && lock.id === g.rock });
+            return ok;
+        };
+        // The lock is full before the touch; Q goes down just after it.
+        await sim.run(((g.touch + 1 - now()) * 1000) / 30);
+        const held = { ...w.combat.lockOf(of(a)) };
+        expect(held).toMatchObject({ kind: LockKind.Rock, id: g.rock });
+        expect(g.touch - held.since).toBeGreaterThanOrEqual(LOCK_TICKS);
+        expect(ramOf(of(a).ship)).toEqual({ tick: g.touch, rock: g.rock });
+        expect(frames.some((f) => f.rock && f.ready && f.tick < g.touch)).toBe(true); // READY on it till the touch
+        a.bits = INPUT_FIRE_LASER;
+        const sinces = new Set<number>();
+        let gone = -1;
+        for (let i = 0; i < 40; i++) {
+            await sim.run(1000 / 30);
+            const l = w.combat.lockOf(of(a));
+            if (l.kind === LockKind.Rock && l.id === g.rock) sinces.add(l.since);
+            else if (gone < 0) gone = now();
+        }
+        // Q on it fired nothing and moved nothing; it let go once the rock left the arc (it passes over A) or
+        // broke, and the grace ran out.
+        expect(w.combat.stats.shots).toBe(0);
+        expect([...sinces]).toEqual([held.since]);
+        expect(gone).toBeGreaterThan(g.touch);
+        expect(gone).toBeLessThanOrEqual(g.touch + TELEGRAPH_TICKS + LOCK_GRACE_TICKS + 2);
+        expect(w.combat.lockOf(of(a)).kind === LockKind.Rock && w.combat.lockOf(of(a)).id === g.rock).toBe(false);
+        // The HUD said READY on it at no frame from the touch on (it hides that rock, #112).
+        expect(frames.filter((f) => f.tick >= g.touch + 1 && f.ready)).toEqual([]);
     });
 });

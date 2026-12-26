@@ -10,10 +10,12 @@ import { PALETTE as P } from './palette';
 const FLASH_S = 0.25;
 
 /**
- * One weapon you own (#98, Quiet). Desktop: one line, `Q  LASER x2  READY` once ready, else the
- * name dim, a thin line filling and the seconds left; the key boxed and pulsing while a press would
- * fire. Touch: the same words in its button (whose black and press are MobileControls'), the line
- * along the button's foot. A weapon you don't own has no line on a desktop, and an empty button.
+ * One weapon you own (#98, Quiet), charged by the lock (#111): it follows the one lock, with no timer
+ * of its own. Desktop: one line, `Q  LASER x2  READY` (the key boxed and pulsing) while a press would
+ * fire, else the name dim and a thin line: empty with no lock it can use, filling with the seconds
+ * of lock left while one is held. Touch: the same words in its button (whose black and press are
+ * MobileControls'), the line along the button's foot. A weapon you don't own has no line on a
+ * desktop, and an empty button.
  */
 class Weapon {
     private readonly g: Shape;
@@ -34,7 +36,7 @@ class Weapon {
 
     /** Seconds since it last came ready (large when it never has). */
     private since(sp: HudWeapon, nowMs: number): number {
-        const ready = sp.owned && sp.left <= 0;
+        const ready = sp.owned && sp.ready;
         if (ready && !this.wasReady) this.readyAtMs = nowMs;
         this.wasReady = ready || !sp.owned;
         return (nowMs - this.readyAtMs) / 1000;
@@ -45,30 +47,30 @@ class Weapon {
     }
 
     /** Desktop: the line at (x, y), its middle. */
-    drawRow(sp: HudWeapon, armed: boolean, x: number, y: number, nowMs: number): void {
+    drawRow(sp: HudWeapon, x: number, y: number, nowMs: number): void {
         const since = this.since(sp, nowMs);
         if (!sp.owned) return this.hide();
-        const A = P.mine, ready = sp.left <= 0, flash = ready && since < FLASH_S, q = Math.round((ready ? 1 : sat(1 - sp.left / sp.cooldown)) * 60) / 60;
+        const A = P.mine, ready = sp.ready, flash = ready && since < FLASH_S, q = Math.round(sat(sp.charge) * 60) / 60;
         this.key.set(this.letter, { size: 16, fill: ready ? (flash ? P.white : A) : P.dim, ls: 1 }, x, y, ready ? 1 : 0.75);
         this.name.set(this.text(sp), { size: 15, fill: ready ? P.light : P.dim, ls: 1.5 }, x + 22, y, ready ? 1 : 0.7);
         const bx = x + 140;
         this.status.t.anchor.set(0, 0.5);
         if (ready) this.status.set('READY', { size: 14, fill: flash ? P.white : A, ls: 1.5 }, bx, y);
-        else this.status.set(sp.left.toFixed(1), { size: 13, fill: P.dim, ls: 0.5 }, bx + 66, y, 0.8);
+        else this.status.set(seconds(sp), { size: 13, fill: P.dim, ls: 0.5 }, bx + 66, y, 0.8);
         if (ready) this.g.hide();
         else this.g.draw(`r${x}|${y}|${q}`, (g) => {
             ln(g, bx, y, bx + 58, y, 1.5, P.faint, 1);
             ln(g, bx, y, bx + 58 * q, y, 3, P.mid, 1);
         });
-        if (armed && ready) this.armedBox.draw(`a${x}|${y}`, (g) => boxS(g, x - 5, y - 10, 21, 20, 1.5, A, 1)).alpha = 0.55 + 0.45 * pulse(nowMs / 1000, 1.5);
+        if (ready) this.armedBox.draw(`a${x}|${y}`, (g) => boxS(g, x - 5, y - 10, 21, 20, 1.5, A, 1)).alpha = 0.55 + 0.45 * pulse(nowMs / 1000, 1.5);
         else this.armedBox.hide();
     }
 
     /** Touch: inside button `b`. */
-    drawButton(sp: HudWeapon, armed: boolean, b: ButtonRect, nowMs: number): void {
+    drawButton(sp: HudWeapon, b: ButtonRect, nowMs: number): void {
         const since = this.since(sp, nowMs);
-        const A = P.mine, owned = sp.owned, ready = owned && sp.left <= 0, flash = ready && since < FLASH_S;
-        const q = Math.round((ready ? 1 : owned ? sat(1 - sp.left / sp.cooldown) : 0) * 60) / 60;
+        const A = P.mine, owned = sp.owned, ready = owned && sp.ready, flash = ready && since < FLASH_S;
+        const q = Math.round((owned ? sat(sp.charge) : 0) * 60) / 60;
         this.key.hide();
         this.g.draw(`b${b.x}|${b.y}|${b.w}|${owned}|${ready}|${q}|${flash}`, (g) => {
             if (flash) box(g, b.x, b.y, b.w, b.h, A, 0.3);
@@ -78,11 +80,11 @@ class Weapon {
                 box(g, b.x + 8, b.y + b.h - 9, (b.w - 16) * q, 2, P.mid, 1);
             }
         });
-        if (armed && ready) this.armedBox.draw(`p${b.x}|${b.y}|${b.w}`, (g) => boxS(g, b.x - 3, b.y - 3, b.w + 6, b.h + 6, 1.5, A, 1)).alpha = 0.4 + 0.6 * pulse(nowMs / 1000, 1.5);
+        if (ready) this.armedBox.draw(`p${b.x}|${b.y}|${b.w}`, (g) => boxS(g, b.x - 3, b.y - 3, b.w + 6, b.h + 6, 1.5, A, 1)).alpha = 0.4 + 0.6 * pulse(nowMs / 1000, 1.5);
         else this.armedBox.hide();
         this.name.set(this.text(sp), { size: 14, fill: ready ? P.light : P.dim, ls: 1 }, b.x + 12, b.y + b.h / 2 - 2, owned ? (ready ? 1 : 0.7) : 0.35);
         this.status.t.anchor.set(1, 0.5);
-        this.status.set(!owned ? '' : ready ? 'READY' : sp.left.toFixed(1), { size: 13, fill: ready ? A : P.dim }, b.x + b.w - 10, b.y + b.h / 2 - 2);
+        this.status.set(!owned ? '' : ready ? 'READY' : seconds(sp), { size: 13, fill: ready ? A : P.dim }, b.x + b.w - 10, b.y + b.h / 2 - 2);
     }
 
     hide(): void {
@@ -92,6 +94,11 @@ class Weapon {
         this.name.hide();
         this.status.hide();
     }
+}
+
+/** The seconds of lock a weapon still needs, while one is held; nothing with none, or once charged (out of the cone). */
+function seconds(sp: HudWeapon): string {
+    return sp.left > 0 && sp.left !== Infinity ? sp.left.toFixed(1) : '';
 }
 
 /** The signs' glyphs: the drops' own, at this scale (half-size about 8 px). */
@@ -182,10 +189,6 @@ export class Corner {
     /** `fade` dims the desktop block (something you are fighting is behind it). */
     draw(s: HudState, fade = 1): void {
         const { width: w, height: h, me } = s, touch = s.touch;
-        // Armed: a press would fire now. As the server rules (#84, #92): a complete lock on a target seen in
-        // the cone at the last snapshot tick; the missile only at a ship.
-        const armed = !!s.lock?.locked && s.lock.inCone;
-        const missileArmed = armed && s.lock!.kind === 'ship';
         const x = Math.max(touch ? 14 : M, safe.left);
         let y: number;
         if (touch) {
@@ -193,8 +196,8 @@ export class Corner {
             this.root.alpha = 1;
             if (me.alive) {
                 const B = phoneButtons(w, h);
-                this.laser.drawButton(s.laser, armed, B.laser, s.nowMs);
-                this.missile.drawButton(s.missile, missileArmed, B.missile, s.nowMs);
+                this.laser.drawButton(s.laser, B.laser, s.nowMs);
+                this.missile.drawButton(s.missile, B.missile, s.nowMs);
             } else {
                 this.laser.hide();
                 this.missile.hide();
@@ -203,8 +206,8 @@ export class Corner {
             this.root.alpha = (me.alive ? 1 : 0.5) * fade;
             const two = s.missile.owned, bottom = h - Math.max(M, safe.bottom) - 10;
             y = bottom - (two ? 24 : 0) - 30;
-            this.laser.drawRow(s.laser, armed, x, bottom - (two ? 24 : 0), s.nowMs);
-            this.missile.drawRow(s.missile, missileArmed, x, bottom, s.nowMs);
+            this.laser.drawRow(s.laser, x, bottom - (two ? 24 : 0), s.nowMs);
+            this.missile.drawRow(s.missile, x, bottom, s.nowMs);
         }
         this.score.set(fmt(me.score), { size: 22, fill: P.light }, x, y, me.alive ? 0.92 : 0.5);
         // The signs: after the score, in the corner's block; not over READY, which would read as the shield's (#100's cold critic).
