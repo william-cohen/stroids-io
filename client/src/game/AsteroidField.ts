@@ -97,6 +97,7 @@ class AsteroidField {
     private shown: Uint8Array;
     private seen: Uint8Array;
     private tick = 0;
+    private hidden = -1;
 
     /** `field` is the Session's, built from the server's Welcome. */
     constructor(private readonly container: Container, private readonly sheet: Spritesheet, readonly field: Field) {
@@ -115,9 +116,13 @@ class AsteroidField {
         this.container.removeChild(this.glowLayer);
     }
 
-    /** Show the rocks on screen in `camera` as they are at `tick`. */
-    update(tick: number, camera: Camera, alphaAt?: RockAlpha, nowMs = performance.now()): void {
+    /**
+     * Show the rocks on screen in `camera` as they are at `tick`, but `hidden`: the rock our own bubble
+     * stopped (#112), shattered on our screen at once though the field has it whole until its break.
+     */
+    update(tick: number, camera: Camera, alphaAt?: RockAlpha, nowMs = performance.now(), hidden = -1): void {
         this.tick = tick;
+        this.hidden = hidden;
         this.alphaAt = alphaAt;
         // The glow breathes ±12% once a second.
         this.breathe = 0.88 + 0.12 * Math.sin((nowMs / 1000) * TAU);
@@ -139,6 +144,7 @@ class AsteroidField {
 
     /** Created once, so querying the field allocates nothing. */
     private readonly place = (i: number, x: number, y: number): void => {
+        if (i === this.hidden) return;
         let sprite = this.sprites[i];
         if (!sprite) {
             // Size class and so art come from the index, as in the 2019 server.
