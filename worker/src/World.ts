@@ -10,7 +10,7 @@ import {
     VIEW_LEAVE_MARGIN,
     VIEW_RADIUS,
     EffectKind,
-    LockKind,
+    LockKind, MISSILE_LIFE_TICKS, MISSILE_LOCK_TICKS,
     LifeEvent,
     Upgrade,
     applyGains,
@@ -319,9 +319,9 @@ export class World {
         this.maxPlayers = Math.max(1, Math.min(MAX_PLAYERS_LIMIT, Number.isFinite(cap) ? cap : MAX_PLAYERS));
         const botCap = Math.floor(Number(env.BOTS ?? BOT_TARGET));
         this.botTarget = Math.max(0, Math.min(MAX_BOTS, Number.isFinite(botCap) ? botCap : BOT_TARGET));
-        // A ship has at most one missile out (the cooldown outlasts its flight), or two if it dies and finds a launcher again.
+        // A ship has at most a flight's worth of missiles out, one per missile lock (#111), and one more if it dies and finds a launcher again.
         const ships = this.maxPlayers + this.botTarget;
-        this.snapshotBuf = new ArrayBuffer(snapshotBytes(ships, 2 * ships));
+        this.snapshotBuf = new ArrayBuffer(snapshotBytes(ships, (Math.ceil(MISSILE_LIFE_TICKS / MISSILE_LOCK_TICKS) + 1) * ships));
         this.maxPerIp = this.production ? Number(env.MAX_CONNECTIONS_PER_IP ?? DEFAULT_MAX_CONNECTIONS_PER_IP) : 0;
         void ctx.blockConcurrencyWhile(async () => {
             let epochMs = await ctx.storage.get<number>('epochMs');
@@ -640,13 +640,13 @@ export class World {
             has: (ship) => this.everyone.has(ship as Player),
             lockedBy: (bot) => this.combat.lockerOf(bot),
             canFire: (bot, t, rocks) => {
-                if (!this.combat.locked(bot, t) || t < this.combat.laserReady(bot)) return false;
+                if (!this.combat.locked(bot, t)) return false;
                 const kind = this.combat.lockOf(bot).kind;
                 return kind === LockKind.Ship || (!!rocks && kind === LockKind.Rock);
             },
             drops: () => this.drops.list,
-            canFireMissile: (bot, t) => bot.ship.missile && this.combat.locked(bot, t) && this.combat.lockOf(bot).kind === LockKind.Ship
-                && this.combat.seen(bot) && t >= this.missiles.missileReady(bot),
+            canFireMissile: (bot, t) => bot.ship.missile && this.combat.locked(bot, t, MISSILE_LOCK_TICKS) && this.combat.lockOf(bot).kind === LockKind.Ship
+                && this.combat.seen(bot),
             missileChasing: (bot) => this.missiles.chasing(bot),
         };
     }
@@ -795,10 +795,11 @@ export class World {
         }
         this.drops.step(t, this.everyone, this.trySendTo);
         // Fire after everyone has flown this tick: a bolt is decided from where things are now.
+        // The missile first: Q and E on a lock that has charged both fire the missile (#111).
+        this.missiles.fire(this.everyone, t);
         combat.fire(this.everyone, t, this.trySendTo);
         // Missiles out already fly this tick (a hit lands on the next); new ones fly from the next.
         this.missiles.step(this.everyone, t, this.trySendTo);
-        this.missiles.fire(this.everyone, t);
         this.lives.endTick(this.everyone, t, this.trySendTo);
         this.combat.record(this.everyone, t);
         if (t % SNAPSHOT_EVERY === 0) {
@@ -871,8 +872,7 @@ export class World {
                 {
                     tick: t, ackSeq: p.ackSeq, inputLead: p.minLead,
                     top: this.lives.topRows, yourRank: this.lives.rankOf(p),
-                    lock: this.combat.lockOf(p), laserReady: this.combat.laserReady(p),
-                    missileReady: this.missiles.missileReady(p), you: p.ship,
+                    lock: this.combat.lockOf(p), you: p.ship,
                 },
                 others,
                 this.snapshotBuf,

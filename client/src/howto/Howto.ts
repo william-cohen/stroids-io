@@ -1,4 +1,4 @@
-import { BUBBLE_RECHARGE_TICKS, LASER_COOLDOWN_TICKS, LOCK_TICKS, TICK_RATE, type InputBits } from '@stroids/shared';
+import { BUBBLE_RECHARGE_TICKS, LOCK_TICKS, MISSILE_LOCK_TICKS, TICK_RATE, type InputBits } from '@stroids/shared';
 import { FONT } from '../game/font';
 import { KEY_DROP, isPhone, renameKey, safe } from '../game/hud/layout';
 import { HowtoState } from './state';
@@ -109,16 +109,16 @@ class ShipCard {
         const s = (ticks: number) => `${+(ticks / TICK_RATE).toFixed(1)} s`;
         const controls = mobile
             ? line(kbd('^'), 'hold to thrust') + line(kbd('&lt;') + kbd('&gt;'), 'hold to turn')
-                + line(kbd('LASER'), `fire, once locked; ready again in ${s(LASER_COOLDOWN_TICKS)}`) + line(kbd('MISSILE'), 'if you have one: it homes')
+                + line(kbd('LASER'), `fire, once locked ${s(LOCK_TICKS)}`) + line(kbd('MISSILE'), `if you have one, once locked ${s(MISSILE_LOCK_TICKS)}: it homes`)
             : line(kbd('W') + arrow('up'), 'thrust') + line(kbd('A') + kbd('D'), 'turn')
-                + line(kbd('Q'), `fire the laser, once locked; ready again in ${s(LASER_COOLDOWN_TICKS)}`) + line(kbd('E'), 'a missile, if you have one: it homes');
+                + line(kbd('Q'), `fire the laser, once locked ${s(LOCK_TICKS)}`) + line(kbd('E'), `a missile, if you have one, once locked ${s(MISSILE_LOCK_TICKS)}: it homes`);
         this.el.className = 'howto-b';
         this.el.setAttribute('role', 'note');
         this.el.style.fontFamily = `"${FONT}", monospace`;
         this.el.innerHTML = `
             <div class="title">HOW TO PLAY</div>
             ${controls}
-            <div class="rule">Point your nose at a ship: in the dotted cone for ${s(LOCK_TICKS)}, it locks on. ${mobile ? 'READY on the button means' : 'READY, and <span class="mine">Q</span> over the target, mean'} a shot will go.</div>
+            <div class="rule">Point your nose at a ship and hold it in the dotted cone: the lock charges your weapons, and each shot starts it again. ${mobile ? 'READY on the button means' : 'READY, and <span class="mine">Q</span> over the target, mean'} a shot will go.</div>
             <div class="rule">One hit kills, rocks too. Dying loses your upgrades. <span class="danger">Red</span> is aimed at you.</div>
             <div class="rule">Shoot a <span class="mine">glowing rock with a ring</span> and fly into its drop: more bolts, a <span class="shield">shield</span> (back ${s(BUBBLE_RECHARGE_TICKS)} after a hit), speed, missiles. Your ${SHIELD_SIGN} shield and ${THRUST_SIGN} speed show by your score.</div>
             <div class="go">thrust and you're off <span class="arrow">&gt;</span></div>

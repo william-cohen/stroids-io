@@ -7,7 +7,7 @@
  * seconds unless the name says otherwise. A field that a combat PR has not filled yet keeps the
  * value `emptyHud()` gives it, which the HUD draws as the spec's "empty" state.
  */
-import { BUBBLE_RECHARGE_TICKS, LASER_COOLDOWN_TICKS, MISSILE_COOLDOWN_TICKS, RESPAWN_TICKS, TICK_RATE } from '@stroids/shared';
+import { BUBBLE_RECHARGE_TICKS, LOCK_TICKS, MISSILE_LOCK_TICKS, RESPAWN_TICKS, TICK_RATE } from '@stroids/shared';
 
 export interface HudState {
     /** The canvas in CSS px. Below PHONE_WIDTH the phone layout is used. */
@@ -24,7 +24,7 @@ export interface HudState {
 
     me: HudMe;
     laser: HudWeapon;
-    /** `left` from the snapshot's missileReady (Session.missileHud, #79); `owned` is ShipState.missile. */
+    /** `owned` is ShipState.missile; it charges only on a lock on a ship. */
     missile: HudWeapon;
     /** Thrust upgrades, 0 to MAX_THRUSTERS (ShipState.thrusters, #77). */
     thrusters: number;
@@ -77,13 +77,22 @@ export interface HudDeath {
     killer: string;
 }
 
+/**
+ * A weapon, as the lock charges it (#111: there are no cooldowns). With no lock it can use, it is
+ * empty (`charge` 0, `left` Infinity); it fills while the lock is held, and is `ready` when a press
+ * would fire: the lock held `need` seconds and the target in the cone.
+ */
 export interface HudWeapon {
     /** You have it. The laser always; the missile once picked up. */
     owned: boolean;
-    /** Seconds until it can fire; 0 or less: ready. */
+    /** Seconds of lock it needs: LOCK_TICKS for the laser, MISSILE_LOCK_TICKS for the missile. */
+    need: number;
+    /** 0 to 1: how much of `need` the lock has held. */
+    charge: number;
+    /** Seconds of lock still to hold; 0 once charged, Infinity with no lock it can use. */
     left: number;
-    /** The whole cooldown in seconds: one bar segment per second. */
-    cooldown: number;
+    /** A press would fire now. */
+    ready: boolean;
     /** Shots per trigger: the laser's bolts (ShipState.lasers). 1 for the missile. */
     shots: number;
 }
@@ -97,9 +106,11 @@ export interface HudLock {
     y: number;
     /** The target's name; a rock's is ''. */
     name: string;
-    /** 0 to 1 over the 2 s. */
+    /** 0 to 1 over the 2 s: the laser's charge. */
     progress: number;
     locked: boolean;
+    /** 0 to 1 over the third second, with a launcher on a ship (the missile's charge); undefined otherwise. */
+    missile?: number;
     /**
      * The target is in the cone, as the server tests it for a bolt fired now (#88: our ship as it is,
      * a ship target where this screen draws it, on the snapshot tick). A lock outlives a short trip
@@ -167,8 +178,8 @@ export function emptyHud(width: number, height: number, touch: boolean, name: st
     return {
         width, height, touch, nowMs: 0, cardOverTop: false, view: { x: 0, y: 0, scale: 1 },
         me: { name, score: 0, alive: false, x: 0, y: 0, angle: 0, respawnLeft: 0, respawnTotal: RESPAWN_TICKS / TICK_RATE, death: undefined },
-        laser: { owned: true, left: 0, cooldown: LASER_COOLDOWN_TICKS / TICK_RATE, shots: 1 },
-        missile: { owned: false, left: 0, cooldown: MISSILE_COOLDOWN_TICKS / TICK_RATE, shots: 1 },
+        laser: { owned: true, need: LOCK_TICKS / TICK_RATE, charge: 0, left: Infinity, ready: false, shots: 1 },
+        missile: { owned: false, need: MISSILE_LOCK_TICKS / TICK_RATE, charge: 0, left: Infinity, ready: false, shots: 1 },
         thrusters: 0, bubble: false, bubbleLeft: 0, bubbleRecharge: BUBBLE_RECHARGE_TICKS / TICK_RATE,
         lock: undefined, candidate: false, threats: [], missileInbound: false,
         ships: [], top: [], pingMs: 0, notes: [],

@@ -12,9 +12,8 @@
  *   Welcome   [0]=3  [1] u8 protocol  [2] u16 you  [4] u32 tick  [8] f64 epochMs  [16] u32 seed   20 bytes
  *   Snapshot  [0]=4  [1] u32 tick  [5] u32 ackSeq  [9] i8 inputLead
  *                    [10] 3 x (u16 id, u32 score)  [28] u16 yourRank                  the top 3 (20 bytes)
- *                    [30] u8 lockKind  [31] u16 lockId  [33] u32 lockSince  [37] u32 laserReady
- *                    [41] u32 missileReady
- *                    [45] Ship you  [78] u16 count  [80] count x (u16 id, u8 threat, Ship)
+ *                    [30] u8 lockKind  [31] u16 lockId  [33] u32 lockSince
+ *                    [37] Ship you  [70] u16 count  [72] count x (u16 id, u8 threat, Ship)
  *                    then u16 missiles, missiles x Missile (17 bytes: u16 id, u16 shooter, u16 target,
  *                    f32 x, f32 y, u16 angle, u8 age)
  *   Enter     [0]=5  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship came into view
@@ -43,9 +42,10 @@
  * that meets another (or a Welcome it can't decode) is out of date and reloads the page.
  *
  * Snapshot.lock is your lock (sim/combat.ts): lockKind is LockKind (0 none, 1 a ship, 2 a
- * special rock), lockId the ship's id or the rock's index, lockSince the tick it began; it is
- * complete once tick - lockSince >= LOCK_TICKS. Each other ship's threat byte is Threat: 0,
- * 1 it is locking you, 2 it has locked you.
+ * special rock), lockId the ship's id or the rock's index, lockSince the tick it began or your last
+ * shot used it up (#111: the lock is the charge, and there are no cooldowns); the laser can fire once
+ * tick - lockSince >= LOCK_TICKS, the missile once it is MISSILE_LOCK_TICKS on a ship. Each other
+ * ship's threat byte is Threat: 0, 1 it is locking you, 2 it has locked you (and back to 1 after each shot).
  *
  * Snapshot's first three rows are the top 3 by score, best first, each (u16 id, u32 score) with
  * the score at Snapshot.tick; id 0 is an empty row. Only ships with a score above 0 rank, and a
@@ -77,9 +77,6 @@
  * `expiryTick`; kind is DropKind. It is announced before its openTick, so a client has it before its
  * own prediction reaches that tick. DropTaken says who took drop `id` on `tick`: the drop is gone for
  * everyone, and the upgrade it was lands on that ship 15 ticks later (an Effect, to that player).
- *
- * Snapshot.laserReady is the tick your laser can fire again (at or before Snapshot.tick: ready), and
- * missileReady your missile's, if you have the launcher.
  *
  * Snapshot.missiles are the missiles (#79, sim/missile.ts) within VIEW_RADIUS of you, as they are after
  * Snapshot.tick's step. A missile's `target` is the ship it chases (0: none, it flies straight on).
@@ -114,8 +111,9 @@ import { DropKind, type Drop } from '../sim/drops';
  * Welcome and reloads, rather than reconnecting forever with frames it can't read.
  * 1: before #74 (no byte for it). 2: the lock (#74). 3: the laser (#76). 4: the top 3 (#83). 5: drops (#77).
  * 6: view lag on Input (#88). 7: missiles (#79). 8: the bubble is down 5 s, not 3 (#101). 9: Rename and Renamed (#109).
+ * 10: no laserReady or missileReady: the lock is the charge (#111).
  */
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 export const MsgType = {
     Hello: 1,
@@ -161,9 +159,7 @@ const RANK_AT = TOP_AT + TOP_ROWS * TOP_ROW_BYTES;
 const LOCK_AT = RANK_AT + 2;
 export const MISSILE_BYTES = 17;
 export const MISSILE_GONE_BYTES = 20;
-const LASER_READY_AT = LOCK_AT + 7;
-const MISSILE_READY_AT = LASER_READY_AT + 4;
-const YOU_AT = MISSILE_READY_AT + 4;
+const YOU_AT = LOCK_AT + 7;
 const COUNT_AT = YOU_AT + SHIP_BYTES;
 const SNAPSHOT_HEADER = COUNT_AT + 2;
 /** Per other ship: u16 id, u8 threat, Ship. */
@@ -234,10 +230,6 @@ export interface Snapshot {
     yourRank: number;
     /** Your lock. */
     lock: LockView;
-    /** The tick your laser is ready again (at or before `tick`: ready now). */
-    laserReady: number;
-    /** The tick your missile is ready again (at or before `tick`: ready, if you have the launcher). */
-    missileReady: number;
     you: ShipState;
     others: OtherShip[];
     /** The missiles in view, after this tick's step. */
@@ -420,7 +412,7 @@ export function snapshotBytes(otherCount: number, missileCount = 0): number {
 export function encodeSnapshot(
     s: {
         tick: number; ackSeq: number; inputLead: number; top: ReadonlyArray<TopRow>; yourRank: number; lock: LockView;
-        laserReady: number; missileReady?: number; you: ShipState;
+        you: ShipState;
     },
     others: ReadonlyArray<OtherShip>,
     into?: ArrayBuffer,
@@ -443,8 +435,6 @@ export function encodeSnapshot(
     v.setUint8(LOCK_AT, s.lock.kind);
     v.setUint16(LOCK_AT + 1, s.lock.id, true);
     v.setUint32(LOCK_AT + 3, s.lock.since, true);
-    v.setUint32(LASER_READY_AT, s.laserReady, true);
-    v.setUint32(MISSILE_READY_AT, s.missileReady ?? 0, true);
     writeShip(v, YOU_AT, s.you);
     v.setUint16(COUNT_AT, others.length, true);
     let at = SNAPSHOT_HEADER;
@@ -513,7 +503,7 @@ export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot | 
     return {
         tick, ackSeq: v.getUint32(5, true), inputLead: v.getInt8(9),
         top, yourRank: v.getUint16(RANK_AT, true), lock,
-        laserReady: v.getUint32(LASER_READY_AT, true), missileReady: v.getUint32(MISSILE_READY_AT, true), you, others, missiles,
+        you, others, missiles,
     };
 }
 

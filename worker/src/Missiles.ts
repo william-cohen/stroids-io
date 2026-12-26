@@ -1,5 +1,5 @@
 import {
-    EffectKind, INPUT_FIRE_MISSILE, LockKind, MISSILE_COOLDOWN_TICKS, MISSILE_LIFE_TICKS, MissileEnd, TELEGRAPH_TICKS, VIEW_RADIUS,
+    EffectKind, INPUT_FIRE_MISSILE, LockKind, MISSILE_LIFE_TICKS, MISSILE_LOCK_TICKS, MissileEnd, TELEGRAPH_TICKS, VIEW_RADIUS,
     breakRock, rockTaken, encodeMissileGone, encodeRockBroken, launchMissile, moveMissile, outsideWalls, steerMissile, sweepRocks, sweepShip,
     type MissileState, type NearIndex, type RockContact,
 } from '@stroids/shared';
@@ -14,9 +14,6 @@ interface Flying<P> {
     /** The players whose latest snapshot had it: they hear how it ended. */
     seenBy: Set<P>;
 }
-
-/** One ship's launcher: when it is ready, and for which life. */
-interface Launcher { readyAt: number; life: number }
 
 /** Counters for tests and the overlay. */
 export interface MissileStats { fired: number; ships: number; rocks: number; expired: number; walls: number }
@@ -38,46 +35,29 @@ export interface MissileStats { fired: number; ships: number; rocks: number; exp
  */
 export class Missiles<P extends Fighter> {
     private readonly flying: Array<Flying<P>> = [];
-    private readonly launchers = new Map<P, Launcher>();
     private nextId = 1;
     private readonly contact: RockContact = { rock: -1, u: -1 };
     readonly stats: MissileStats = { fired: 0, ships: 0, rocks: 0, expired: 0, walls: 0 };
 
     constructor(private readonly index: NearIndex, private readonly combat: Combat<P>) {}
 
-    /** `p`'s launcher, ready again if it is on a new life since last looked at. */
-    private launcher(p: P): Launcher {
-        let l = this.launchers.get(p);
-        if (!l) this.launchers.set(p, (l = { readyAt: 0, life: p.ship.respawnTick }));
-        if (l.life !== p.ship.respawnTick) {
-            l.life = p.ship.respawnTick;
-            l.readyAt = 0;
-        }
-        return l;
-    }
-
-    /** The tick `p`'s missile is ready (at or before now: ready, if it has the launcher), for its snapshot. */
-    missileReady(p: P): number {
-        return this.launcher(p).readyAt;
-    }
-
     /**
-     * After every ship has stepped tick `t` (and after `step`): a live, unprotected ship with the
-     * launcher, holding INPUT_FIRE_MISSILE with a complete lock on a ship and its launcher ready,
-     * fires. The missile starts just ahead of its nose, pointing the way it does, and is ready again
-     * MISSILE_COOLDOWN_TICKS later. A lock on a rock fires nothing.
+     * After every ship has stepped tick `t`, before the laser fires: a live, unprotected ship with the
+     * launcher, holding INPUT_FIRE_MISSILE with a lock held MISSILE_LOCK_TICKS on a ship, fires, and
+     * that uses the lock up (Combat.spend, #111: the lock is the charge). So Q and E held together on
+     * a lock that has charged both fire the missile, not the laser. The missile starts just ahead of
+     * its nose, pointing the way it does. A lock on a rock fires nothing.
      */
     fire(players: Everyone<P>, t: number): void {
         for (const p of players.values()) {
             const s = p.ship;
             if (!s.alive || s.shielded || !s.missile || !(p.lastBits & INPUT_FIRE_MISSILE)) continue;
-            const l = this.launcher(p);
-            if (t < l.readyAt || !this.combat.locked(p, t) || this.combat.lockOf(p).kind !== LockKind.Ship) continue;
+            if (!this.combat.locked(p, t, MISSILE_LOCK_TICKS) || this.combat.lockOf(p).kind !== LockKind.Ship) continue;
             // As a bolt (#84): grace holds the lock, not the aim. E held fires once the target is back in the cone.
             if (!this.combat.seen(p)) continue;
             const target = this.combat.lockTarget(p);
             if (!target || !target.ship.alive || target.ship.shielded) continue;
-            l.readyAt = t + MISSILE_COOLDOWN_TICKS;
+            this.combat.spend(p, t);
             this.launch(p, target, t);
         }
     }
@@ -235,11 +215,10 @@ export class Missiles<P extends Fighter> {
     }
 
     /**
-     * A player left: its launcher goes, missiles chasing it fly straight on, and its own missiles fly on
+     * A player left: missiles chasing it fly straight on, and its own missiles fly on
      * (their victims may be running from them already), crediting a shooter who is no longer there.
      */
     forget(p: P): void {
-        this.launchers.delete(p);
         for (const f of this.flying) {
             if (f.target === p) {
                 f.target = undefined;
