@@ -20,6 +20,9 @@ interface Inside {
     stopLoop(): void;
 }
 
+/** The real clock, taken before the fake timers replace it: tick times are wall-clock. */
+const clock = process.hrtime.bigint.bind(process.hrtime);
+
 /** What the person does: nothing, or flies on with a long left turn every so often (a person who is playing). */
 export type Mode = 'idle' | 'cruise';
 
@@ -86,9 +89,9 @@ export async function runCompany(o: { seed: number; seconds: number; bots: numbe
                 person.inputs[t & (person.inputs.length - 1)] = { tick: t, seq: ++seq, bits };
             }
             if (o.timeTicks) {
-                const a = process.hrtime.bigint();
+                const a = clock();
                 world.step(t);
-                tickMs.push(Number(process.hrtime.bigint() - a) / 1e6);
+                tickMs.push(Number(clock() - a) / 1e6);
             } else world.step(t);
             let here = 0;
             let near = 0;
