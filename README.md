@@ -212,8 +212,8 @@ workerd (a golden-hash test checks this).
   roll; what they have is a good player's flying: a thought every 3 ticks (a bot's is 6 to 15), steady aim, no lapses over
   rocks, a press 2 ticks after the lock closes (no `BOT_FIRE_PAUSE`), holding fire up to 2 s for a line with no rock in it
   (each rock in the way takes the hit chance down by a third), looking for a fight within a screen's radius, and building up
-  by breaking violet rocks and taking drops. They wait 15 s between fights, and no two are after the same ship at once. Their numbers are the `ACE`
-  object in `bots.ts`; `worker/test/balance.test.ts` reports their kills per minute alive beside an ordinary bot's.
+  by breaking violet rocks and taking drops. They wait 35 s between fights, and no two are after the same ship at once. Their numbers are the `ACE`
+  object in `bots.ts`; `worker/test/balance.test.ts` reports their kills per minute alive beside an ordinary bot's. Measured (6 seeds × 64 worlds × 300 s, the careful player, new lock rules): an ace kills about 1.05 per minute alive against 0.49 for an ordinary bot (2.1 times), and the careful player's median life goes from 51.6 s to 41.6 s (−19%). Their calm between fights is what sets that: 15 s made them 3.3 times as deadly and cost 28 to 33%, 60 s only 1.6 times and 13%.
 - **Names** (#109) touch nothing the sim predicts. A name goes out once, in `Enter` (and in `Top` for the top 3); a rename is a
   `Rename` to the server, which tells whoever has the ship in view (`Renamed`), and everyone if it is in the top 3 (`Top` again). The ship
   is the same one, so no prediction is corrected. A reconnect says `Hello` under the new name, not the first.

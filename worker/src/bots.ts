@@ -169,7 +169,7 @@ export const FIGHT_CHANCE_AGGRESSION = 0.25;
 
 /**
  * Aces (#107): three of the bots (while the world has its full set) are better at killing. They play by
- * everyone's rules (the same keys, the cone, the 2 s lock, the cooldowns and the hit roll); what they have
+ * everyone's rules (the same keys, the cone, the lock that charges the shot, and the hit roll); what they have
  * is the flying of a good player. All their numbers are here, beside the others.
  */
 export const ACE_COUNT = 3;
@@ -184,8 +184,12 @@ export const ACE = {
     clearWait: 60,
     /** Ticks it takes to see a missile chasing it, after the launch (an ordinary bot's is 9 to 39). */
     missileNotice: 4,
-    /** How far it looks for a fight (a screen's radius), and how long one may last and the calm after one, in ticks. */
-    reach: 1000, fightTicks: 25 * TICK_RATE, calmTicks: 15 * TICK_RATE,
+    /**
+     * How far it looks for a fight (a screen's radius), and how long one may last and the calm after one, in ticks.
+     * The calm is the knob for how hard they are on a person: 15 s made an ace 3.3 times as deadly as an ordinary bot but cut
+     * the careful player's median life by 28 to 33%; 35 s keeps that under 20% (see the README).
+     */
+    reach: 1000, fightTicks: 25 * TICK_RATE, calmTicks: 35 * TICK_RATE,
     /** Where it waits for a fight: this near a person (min, max), so a person meets it. */
     stationMin: 450, stationMax: 850,
 } as const;
