@@ -6,6 +6,7 @@ import {
 } from '@stroids/shared';
 import type { Session } from '../net/Session';
 import type { Pose } from '../predict/Predictor';
+import { bubblePhase } from './combat/Bubble';
 import { shownLock, shownThreats } from './combat/lockState';
 import { addNote, emptyHud, type HudDeath, type HudState } from './hud/HudState';
 import { PALETTE } from './hud/palette';
@@ -145,6 +146,9 @@ export class HudFeed {
         s.missileInbound = pose.alive && m.inbound !== undefined;
         s.thrusters = state.thrusters;
         s.bubble = state.bubble;
+        // Down (popping or refilling) as Bubble.ts draws it: the seconds until it's back.
+        const bp = bubblePhase(state, tick).phase;
+        s.bubbleLeft = bp === 'popping' || bp === 'down' ? Math.max(0, (state.bubbleReadyTick - tick) / TICK_RATE) : 0;
 
         s.top = session.topNow().map((r) => ({ rank: r.rank, name: r.name, score: r.score, you: r.you }));
 

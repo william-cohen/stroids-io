@@ -7,7 +7,7 @@
  * seconds unless the name says otherwise. A field that a combat PR has not filled yet keeps the
  * value `emptyHud()` gives it, which the HUD draws as the spec's "empty" state.
  */
-import { LASER_COOLDOWN_TICKS, MISSILE_COOLDOWN_TICKS, RESPAWN_TICKS, TICK_RATE } from '@stroids/shared';
+import { BUBBLE_RECHARGE_TICKS, LASER_COOLDOWN_TICKS, MISSILE_COOLDOWN_TICKS, RESPAWN_TICKS, TICK_RATE } from '@stroids/shared';
 
 export interface HudState {
     /** The canvas in CSS px. Below PHONE_WIDTH the phone layout is used. */
@@ -26,8 +26,11 @@ export interface HudState {
     missile: HudWeapon;
     /** Thrust upgrades, 0 to MAX_THRUSTERS (ShipState.thrusters, #77). */
     thrusters: number;
-    /** Your bubble (#78), for spacing round your ship; the hexagon itself is Bubble.ts's. */
+    /** You own a bubble (#78): the corner's shield sign, and spacing round your ship; the hexagon itself is Bubble.ts's. */
     bubble: boolean;
+    /** Seconds until your bubble is back after a hit, 0 while it's up; of `bubbleRecharge` (BUBBLE_RECHARGE_TICKS). */
+    bubbleLeft: number;
+    bubbleRecharge: number;
 
     /** Your lock, or undefined for none. */
     lock: HudLock | undefined;
@@ -164,7 +167,7 @@ export function emptyHud(width: number, height: number, touch: boolean, name: st
         me: { name, score: 0, alive: false, x: 0, y: 0, angle: 0, respawnLeft: 0, respawnTotal: RESPAWN_TICKS / TICK_RATE, death: undefined },
         laser: { owned: true, left: 0, cooldown: LASER_COOLDOWN_TICKS / TICK_RATE, shots: 1 },
         missile: { owned: false, left: 0, cooldown: MISSILE_COOLDOWN_TICKS / TICK_RATE, shots: 1 },
-        thrusters: 0, bubble: false,
+        thrusters: 0, bubble: false, bubbleLeft: 0, bubbleRecharge: BUBBLE_RECHARGE_TICKS / TICK_RATE,
         lock: undefined, candidate: false, threats: [], missileInbound: false,
         ships: [], top: [], pingMs: 0, notes: [],
     };

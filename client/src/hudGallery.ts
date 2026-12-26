@@ -99,7 +99,32 @@ const PRESETS: Record<string, Scene> = {
             drawHex(g, 0, 0, bubblePhase({ bubble: true, bubbleReadyTick: BUBBLE_RECHARGE_TICKS + 1000 }, 1000 + t), nowMs);
             return [];
         },
-        state: (s) => { s.me.angle = -0.5; s.bubble = true; },
+        state: (s, t) => { s.me.angle = -0.5; s.bubble = true; s.bubbleLeft = Math.max(0, s.bubbleRecharge - t); },
+    },
+    /** The corner's signs (#100), calm: the shield up and two thrusters. */
+    signs: { ships: [lyra], rocks: ROCKS, state: (s) => { s.me.angle = -0.5; s.me.score = 1240; s.bubble = true; s.thrusters = 2; } },
+    /** In a fight, your bubble just taken (`at` ms after the hit): the shield sign dim, its bar filling; Orion locking you, you locking Vega. */
+    shieldfight: {
+        ships: [vega, orion], rocks: ROCKS,
+        fx: (g, nowMs) => {
+            const t = (AT ?? 0) / 1000 * 30;
+            drawHex(g, 0, 0, bubblePhase({ bubble: true, bubbleReadyTick: BUBBLE_RECHARGE_TICKS + 1000 }, 1000 + t), nowMs);
+            return [];
+        },
+        state: (s, t) => {
+            s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.me.score = 860; s.thrusters = 1; s.laser.left = 4.1;
+            s.bubble = true; s.bubbleLeft = Math.max(0, s.bubbleRecharge - t);
+            lock(s, vega, 0.7, 80);
+            s.threats = [{ id: orion.id, name: orion.name, x: orion.x, y: orion.y, progress: 0.6, locked: false, since: 100 }];
+        },
+    },
+    /** Everything owned: three bolts, the missile, the shield, three thrusters; locked and ready. */
+    loaded: {
+        ships: [{ ...vega, bubble: true }, lyra], rocks: ROCKS,
+        state: (s) => {
+            s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.me.score = 3720; s.laser.shots = 3; s.thrusters = 3; s.missile.owned = true; s.bubble = true;
+            lock(s, { ...vega, bubble: true }, 1.5, 52);
+        },
     },
     /** CHARGING: Q pressed with the laser on its cooldown. */
     charging: { ships: [lyra], rocks: ROCKS, state: (s, t) => { s.me.angle = -0.5; s.laser.left = 3.2; if (t >= 0 && !s.notes.length) addNote(s, 'CHARGING 3.2', PALETTE.mid, s.nowMs); } },

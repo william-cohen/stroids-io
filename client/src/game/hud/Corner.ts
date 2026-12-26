@@ -1,4 +1,6 @@
 import { Container } from 'pixi.js';
+import { DropKind, MAX_THRUSTERS } from '@stroids/shared';
+import { drawChevron, drawGlyph } from '../combat/DropIcon';
 import type { HudState, HudWeapon } from './HudState';
 import { Label, Shape, box, boxS, fmt, ln, pulse, sat } from './draw';
 import { M, phoneButtons, safe, type ButtonRect } from './layout';
@@ -92,9 +94,70 @@ class Weapon {
     }
 }
 
+/** The signs' glyphs: the drops' own, at this scale (half-size about 7 px). */
+const SIGN_S = 0.78;
+/** The signs' pitch, and the bar under the shield. */
+const SIGN_W = 26;
+const BAR_W = 16;
+
 /**
- * The corner (#98, Quiet): your score, LAG when the ping is high, thrusters as chevrons after the
- * score once you have any, and a weapon line for each weapon you own. Desktop: bottom left, the lines
+ * What you've picked up that isn't a weapon (#100; the owner: "Can the quiet hud still show shields and
+ * thruster upgrade status? Similar to signs?"), as small signs in #98's option C's style, with the
+ * drops' own glyphs, so what you pick up is what you see. Only what you own is drawn.
+ *   shield     the drop's shield in blue, a short bar under it: lit and the bar full while it's up;
+ *              dim with the bar filling while it recharges; a white flash as it comes back
+ *   thrusters  the drop's three chevrons, one lit in the soft green for each level, from the bottom
+ */
+class Signs {
+    private readonly g: Shape;
+    private backAtMs = -1e9;
+    private wasUp = true;
+
+    constructor(parent: Container) {
+        this.g = new Shape(parent);
+    }
+
+    /** Draw from (x, y), the middle of the score's line; returns the width used. */
+    draw(s: HudState, x: number, y: number): number {
+        const up = s.bubble && s.bubbleLeft <= 0;
+        if (up && !this.wasUp) this.backAtMs = s.nowMs;
+        this.wasUp = up || !s.bubble;
+        const flash = up && s.nowMs - this.backAtMs < FLASH_S * 1000;
+        const th = Math.min(s.thrusters, MAX_THRUSTERS), sh = s.bubble;
+        if (!sh && !th) {
+            this.g.hide();
+            return 0;
+        }
+        const q = up ? 1 : Math.round(sat(1 - s.bubbleLeft / s.bubbleRecharge) * 48) / 48;
+        this.g.draw(`${x}|${y}|${sh}|${up}|${q}|${flash}|${th}`, (g) => {
+            let cx = x + 8;
+            if (sh) {
+                drawGlyph(g, DropKind.Shield, cx, y - 2, SIGN_S, flash ? P.white : P.shield, up ? 1 : 0.35);
+                box(g, cx - BAR_W / 2, y + 10, BAR_W, 2, P.faint, 1);
+                box(g, cx - BAR_W / 2, y + 10, BAR_W * q, 2, P.shield, up ? 0.9 : 0.75);
+                cx += SIGN_W;
+            }
+            if (th) for (let i = 0; i < 3; i++) {
+                const lit = 2 - i < th; // the bottom chevron is level 1
+                drawChevron(g, i, cx, y + 1, SIGN_S, lit ? P.mine : P.dim, lit ? 1 : 0.3);
+            }
+        });
+        return (sh ? SIGN_W : 0) + (th ? SIGN_W : 0);
+    }
+
+    hide(): void {
+        this.g.hide();
+    }
+
+    /** For scripts: what the signs say. */
+    shown(s: HudState): { shield: '' | 'up' | 'charging'; thrusters: number } {
+        return { shield: !s.bubble ? '' : s.bubbleLeft <= 0 ? 'up' : 'charging', thrusters: Math.min(s.thrusters, MAX_THRUSTERS) };
+    }
+}
+
+/**
+ * The corner (#98, Quiet): your score, LAG when the ping is high, the shield and thruster signs on the
+ * score's line once you have either, and a weapon line for each weapon you own. Desktop: bottom left, the lines
  * growing up from the margin. Touch (a phone, upright or on its side): the score top left, the
  * weapons in their buttons. Inside a notch's safe area either way.
  */
@@ -104,7 +167,8 @@ export class Corner {
     private readonly lag: Label;
     private readonly laser: Weapon;
     private readonly missile: Weapon;
-    private readonly thr: Shape;
+    private readonly signs: Signs;
+    private last: HudState | undefined;
 
     constructor(parent: Container) {
         parent.addChild(this.root);
@@ -112,7 +176,7 @@ export class Corner {
         this.lag = new Label(this.root, 0, 0.5);
         this.laser = new Weapon(this.root, 'Q', 'LASER');
         this.missile = new Weapon(this.root, 'E', 'MISSILE');
-        this.thr = new Shape(this.root);
+        this.signs = new Signs(this.root);
     }
 
     /** `fade` dims the desktop block (something you are fighting is behind it). */
@@ -143,16 +207,16 @@ export class Corner {
             this.missile.drawRow(s.missile, missileArmed, x, bottom, s.nowMs);
         }
         this.score.set(fmt(me.score), { size: 22, fill: P.light }, x, y, me.alive ? 0.92 : 0.5);
-        const th = s.thrusters, tx = x + this.score.width + 10;
-        if (th) this.thr.draw(`${th}|${tx}|${y}`, (g) => {
-            for (let i = 0; i < th; i++) g.poly([tx + i * 8, y - 5, tx + i * 8 + 5, y, tx + i * 8, y + 5], false).stroke({ width: 1.5, color: P.mine, alpha: 0.9 });
-        });
-        else this.thr.hide();
-        this.lag.set(s.pingMs >= 120 ? `LAG ${Math.round(s.pingMs)} ms` : '', { size: 12, fill: P.white, ls: 1 }, tx + th * 8 + 16, y);
+        // The signs: on a desktop in the READY column, so they read with the weapon lines; on a phone after the score, clear of the buttons.
+        this.last = s;
+        const after = x + this.score.width + 12, sx = touch ? after : Math.max(x + 140, after);
+        const used = this.signs.draw(s, sx, y);
+        this.lag.set(s.pingMs >= 120 ? `LAG ${Math.round(s.pingMs)} ms` : '', { size: 12, fill: P.white, ls: 1 }, used ? sx + used + 8 : x + this.score.width + 16, y);
     }
 
     /** What it shows, for scripts. */
-    get shown(): { score: string; lag: string } {
-        return { score: this.score.t.text, lag: this.lag.t.visible ? this.lag.t.text : '' };
+    get shown(): { score: string; lag: string; shield: '' | 'up' | 'charging'; thrusters: number } {
+        const signs = this.last ? this.signs.shown(this.last) : { shield: '' as const, thrusters: 0 };
+        return { score: this.score.t.text, lag: this.lag.t.visible ? this.lag.t.text : '', ...signs };
     }
 }

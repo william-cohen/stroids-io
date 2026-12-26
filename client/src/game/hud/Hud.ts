@@ -147,7 +147,7 @@ export class Hud {
     }
 
     /** What the HUD says now, for scripts; `rebuilds` counts paths rebuilt since load (a still frame adds none). */
-    shown(): { warning: string; lock: { status: string; hit: string }; notes: string[]; corner: { score: string; lag: string }; rebuilds: number } {
+    shown(): { warning: string; lock: { status: string; hit: string }; notes: string[]; corner: Corner['shown']; rebuilds: number } {
         return { warning: this.threats.warning, lock: this.reticle.shown, notes: this.notes.shown, corner: this.corner.shown, rebuilds: Shape.rebuilds };
     }
 }
