@@ -1,6 +1,5 @@
 import { Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { FONT } from '../font';
-import { PALETTE } from './palette';
 
 export const TAU = Math.PI * 2;
 export const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v));
@@ -18,9 +17,6 @@ export const ln = (g: Graphics, x1: number, y1: number, x2: number, y2: number, 
 };
 export const ring = (g: Graphics, x: number, y: number, r: number, w: number, c: number, a = 1): void => {
     g.circle(x, y, r).stroke({ width: w, color: c, alpha: a });
-};
-export const disc = (g: Graphics, x: number, y: number, r: number, c: number, a = 1): void => {
-    g.circle(x, y, r).fill({ color: c, alpha: a });
 };
 export const box = (g: Graphics, x: number, y: number, w: number, h: number, c: number, a = 1): void => {
     g.rect(x, y, w, h).fill({ color: c, alpha: a });
@@ -58,45 +54,12 @@ export function dashRing(g: Graphics, x: number, y: number, r: number, n: number
         arc(g, x, y, r, s, s + span, w, c, a);
     }
 }
+
 /** Four solid triangles pointing in at (x, y): the mark of something that can kill you. */
 export function inward(g: Graphics, x: number, y: number, r: number, c: number): void {
     for (let i = 0; i < 4; i++) {
         const a = (i * Math.PI) / 2;
         polyF(g, xf([-2, 0, 9, -6, 9, 6], x + Math.cos(a) * (r + 3), y + Math.sin(a) * (r + 3), 1, a + Math.PI), c, 1);
-    }
-}
-
-/** The item glyphs (core.js), centred on (x, y), half-size 9 × s. */
-export type GlyphKind = 'laser' | 'shield' | 'thrusters' | 'missile' | 'points';
-export function glyph(g: Graphics, kind: GlyphKind, x: number, y: number, s: number, c: number, a = 1): void {
-    const w = 2 * s;
-    switch (kind) {
-        case 'laser':
-            ln(g, x - 9 * s, y, x + 3 * s, y, 2.6 * s, c, a);
-            disc(g, x + 7 * s, y, 3 * s, c, a);
-            ln(g, x - 9 * s, y - 5 * s, x - 3 * s, y - 5 * s, w * 0.8, c, a);
-            ln(g, x - 9 * s, y + 5 * s, x - 3 * s, y + 5 * s, w * 0.8, c, a);
-            break;
-        case 'shield':
-            poly(g, xf([-7, -8, 7, -8, 7, -1, 0, 9, -7, -1], x, y, s), true, w, c, a);
-            ln(g, x, y - 8 * s, x, y + 6 * s, w * 0.6, c, a * 0.7);
-            break;
-        case 'thrusters':
-            for (const dy of [-6, 0, 6]) poly(g, xf([-7, dy + 4, 0, dy - 3, 7, dy + 4], x, y, s), false, w, c, a);
-            break;
-        case 'missile': {
-            const r = -Math.PI / 4;
-            polyF(g, xf([10, 0, 3, -3.2, -5, -3.2, -5, 3.2, 3, 3.2], x, y, s, r), c, a);
-            polyF(g, xf([-4, -3.2, -9, -7, -9, -3.2], x, y, s, r), c, a);
-            polyF(g, xf([-4, 3.2, -9, 7, -9, 3.2], x, y, s, r), c, a);
-            const [x1, y1, x2, y2] = xf([-6, 0, -11, 0], x, y, s, r);
-            ln(g, x1, y1, x2, y2, w * 0.8, c, a * 0.6);
-            break;
-        }
-        case 'points':
-            poly(g, xf([0, -9, 8, -2, 0, 9, -8, -2], x, y, s), true, w, c, a);
-            ln(g, x - 8 * s, y - 2 * s, x + 8 * s, y - 2 * s, w * 0.6, c, a * 0.7);
-            break;
     }
 }
 
@@ -244,12 +207,6 @@ export function measureText(s: string, size: number, ls: number): number {
 export function namePieces(name: string, fill: number): Array<[string, number, number?]> {
     const [bot, rest] = splitBot(name);
     return bot ? [[bot, fill, 0.7], [rest, fill]] : [[rest, fill]];
-}
-
-/** The outlined key box (k × k); filled green when `filled`. Its letter is a Label of the caller's. */
-export function keycap(g: Graphics, x: number, y: number, k: number, col: number, filled: boolean, a = 1): void {
-    if (filled) box(g, x, y, k, k, PALETTE.green, a);
-    boxS(g, x + 0.75, y + 0.75, k - 1.5, k - 1.5, 1.5, filled ? PALETTE.green : col, a);
 }
 
 /**

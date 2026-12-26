@@ -10,7 +10,7 @@ const KEY: Record<Button, ControlKey> = { laser: 'fire', missile: 'missile', lef
 /**
  * The phone's buttons (#73): LASER and MISSILE above `<` `>` and `^`, outline only over a 55%
  * black fill, so their text survives a rock drifting behind. A held button fills. What the weapon
- * buttons say (the cooldown bars, READY) is drawn by the HUD on top of these.
+ * buttons say (the charge line, READY) is drawn by the HUD on top of these (#98).
  */
 class MobileControls extends Controls {
     private readonly root = new Container();
@@ -60,14 +60,14 @@ class MobileControls extends Controls {
         g.clear();
         g.rect(x, y, w, h).fill({ color: 0x000000, alpha: 0.55 });
         const weapon = b === 'laser' || b === 'missile';
-        if (pad.down) g.rect(x, y, w, h).fill({ color: weapon ? PALETTE.green : PALETTE.white, alpha: weapon ? 0.35 : 0.4 });
+        if (pad.down) g.rect(x, y, w, h).fill({ color: weapon ? PALETTE.mine : PALETTE.white, alpha: weapon ? 0.35 : 0.4 });
         if (weapon) return; // the HUD draws its outline and what it says
         g.rect(x + 0.75, y + 0.75, w - 1.5, h - 1.5).stroke({ width: 1.5, color: PALETTE.dim });
         const cx = x + w / 2, cy = y + h / 2;
         const pts = b === 'left' ? [cx + 7, cy - 14, cx - 7, cy, cx + 7, cy + 14]
             : b === 'right' ? [cx - 7, cy - 14, cx + 7, cy, cx - 7, cy + 14]
                 : [cx - 16, cy + 8, cx, cy - 10, cx + 16, cy + 8];
-        g.moveTo(pts[0], pts[1]).lineTo(pts[2], pts[3]).lineTo(pts[4], pts[5]).stroke({ width: 4, color: PALETTE.text });
+        g.moveTo(pts[0], pts[1]).lineTo(pts[2], pts[3]).lineTo(pts[4], pts[5]).stroke({ width: 4, color: PALETTE.light });
     }
 
     insertInto(view: Container): void {

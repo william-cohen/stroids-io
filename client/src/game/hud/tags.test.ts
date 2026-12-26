@@ -20,7 +20,7 @@ it('tags: the container stays bounded over many ships coming and going', () => {
             const id = k + 16 * Math.floor(f / 600), on = (k + Math.floor(f / 30)) % 2 === 0;
             ships.push({ id, name: `[bot] B${id}`, x: on ? k * 30 - 240 : 5000, y: 0, bubble: false });
         }
-        tags.draw(ships, me, undefined, new Set(), toScreen, 1280, 720);
+        tags.draw(ships, me, new Set(), toScreen, 1280, 720);
         most = Math.max(most, parent.children.length);
     }
     // Two texts a tag ("[bot] " and the name), 8 tags on screen.

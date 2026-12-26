@@ -1,8 +1,9 @@
 import type { Graphics } from 'pixi.js';
 import { DropKind } from '@stroids/shared';
+import { PALETTE } from '../hud/palette';
 
 /**
- * How a drop looks: the final design of #73 (BC1), written out from its spec. Everything about the
+ * How a drop looks: #73's design (BC1), in #98's colours (the soft green; the shield blue). Everything about the
  * look of a drop is in this file, so restyling it means changing only the glyphs, `COLORS` and
  * `drawDropIcon`.
  *
@@ -13,8 +14,8 @@ import { DropKind } from '@stroids/shared';
  *   thrusters three chevrons                missile  a rocket on the diagonal
  *   points    a cut gem
  */
-const GREEN = 0x5dff8a;
-const BLUE = 0x5ab4ff;
+const GREEN = PALETTE.mine;
+const BLUE = PALETTE.shield;
 export const COLORS: Record<DropKind, number> = {
     [DropKind.Laser]: GREEN,
     [DropKind.Thrusters]: GREEN,
@@ -64,8 +65,14 @@ function polyF(g: Graphics, p: Pts, c: number, a: number): void {
     g.poly(p, true).fill({ color: c, alpha: a });
 }
 
-/** The five glyphs, centred on (x, y), half-size 9 s. */
-function glyph(g: Graphics, kind: DropKind, x: number, y: number, s: number, c: number, a: number): void {
+/** The thrusters glyph's chevron `i` (0 the top), centred as the whole glyph is on (x, y): the corner lights one per level (#100). */
+export function drawChevron(g: Graphics, i: number, x: number, y: number, s: number, c: number, a: number): void {
+    const dy = (i - 1) * 6;
+    poly(g, xf([-7, dy + 4, 0, dy - 3, 7, dy + 4], x, y, s), false, 2 * s, c, a);
+}
+
+/** The five glyphs, centred on (x, y), half-size 9 s. The corner draws the shield's and the thrusters' too (#100). */
+export function drawGlyph(g: Graphics, kind: DropKind, x: number, y: number, s: number, c: number, a: number): void {
     const w = 2 * s;
     switch (kind) {
         case DropKind.Laser:
@@ -79,7 +86,7 @@ function glyph(g: Graphics, kind: DropKind, x: number, y: number, s: number, c: 
             ln(g, x, y - 8 * s, x, y + 6 * s, w * 0.6, c, a * 0.7);
             break;
         case DropKind.Thrusters:
-            for (const dy of [-6, 0, 6]) poly(g, xf([-7, dy + 4, 0, dy - 3, 7, dy + 4], x, y, s), false, w, c, a);
+            for (let i = 0; i < 3; i++) drawChevron(g, i, x, y, s, c, a);
             break;
         case DropKind.Missile: {
             const r = -Math.PI / 4;
@@ -116,7 +123,7 @@ export function drawDropIcon(g: Graphics, kind: DropKind, x: number, y: number, 
     const c = COLORS[kind];
     g.rect(x - s, y - s, 2 * s, 2 * s).fill({ color: c, alpha: 0.08 * alpha });
     brackets(g, x, y, s, 7 * sc, 2, c, alpha);
-    glyph(g, kind, x, y, 0.9 * sc, c, alpha);
+    drawGlyph(g, kind, x, y, 0.9 * sc, c, alpha);
     if (u < FLASH) {
         const o = s + 20 * (1 - e);
         g.rect(x - o, y - o, 2 * o, 2 * o).stroke({ width: 2, color: c, alpha: alpha * (1 - e) });
