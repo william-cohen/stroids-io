@@ -1,11 +1,11 @@
 /**
- * A bot's bubble (#78) works as a person's does: it blocks one bolt, is down for 3 s, blocks again,
+ * A bot's bubble (#78) works as a person's does: it blocks one bolt, is down for 5 s, blocks again,
  * and is gone with the life. Bots go through the same `Lives.step` as people (and come back through
  * `Lives.respawn`, a second road to life), so this runs a real World with one bot and one person.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    BUBBLE_RECHARGE_TICKS, KILL_POINTS, LockKind, MsgType, RESPAWN_TICKS, ShotResult, TELEGRAPH_TICKS, Upgrade, applyUpgrade, decodeWelcome, encodeHello, messageType,
+    BUBBLE_RECHARGE_TICKS, INPUT_FIRE_LASER, KILL_POINTS, LASER_COOLDOWN_TICKS, LOCK_TICKS, LockKind, MsgType, RESPAWN_TICKS, ShotResult, TELEGRAPH_TICKS, Upgrade, applyUpgrade, decodeWelcome, encodeHello, messageType,
     type ShipState,
 } from '@stroids/shared';
 import type { Bolt, Combat } from '../src/Combat';
@@ -64,7 +64,7 @@ async function setup() {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("a bot's bubble (a real World)", () => {
-    it('blocks one bolt, is down for 3 s, then blocks again, and a second bolt inside the 3 s kills and credits the shooter', async () => {
+    it('blocks one bolt, is down for 5 s, then blocks again, and a second bolt inside the 5 s kills and credits the shooter', async () => {
         const s = await setup();
         applyUpgrade(s.bot.ship, Upgrade.Bubble);
         const score0 = s.person.ship.score;
@@ -89,7 +89,7 @@ describe("a bot's bubble (a real World)", () => {
         expect(s.person.ship.score - score0).toBeGreaterThanOrEqual(KILL_POINTS);
     });
 
-    it('is back up after 3 s, and blocks the next bolt', async () => {
+    it('is back up after 5 s, and blocks the next bolt', async () => {
         const s = await setup();
         applyUpgrade(s.bot.ship, Upgrade.Bubble);
         const l1 = fireAt(s);
@@ -133,3 +133,56 @@ describe("a bot's bubble (a real World)", () => {
 function fireAt(s: Awaited<ReturnType<typeof setup>>): number {
     return s.fire();
 }
+
+/**
+ * #101: the bubble is down 5 s and the laser takes 7 s, so a bubble is back before one attacker's next
+ * shot. The attacker here is a person with Q held and the real lock and laser (no decided bolts handed in):
+ * a bot with a bubble, held still 300 units ahead in an empty sky.
+ */
+describe('one attacker against a bubble (the laser really firing)', () => {
+    async function attacker(lasers: number) {
+        const s = await setup();
+        applyUpgrade(s.bot.ship, Upgrade.Bubble);
+        Object.assign(s.person.ship, { x: 5000, y: 5000, angle: 0, lasers });
+        Object.assign(s.bot.ship, { x: 5300, y: 5000 });
+        s.person.lastBits = INPUT_FIRE_LASER;
+        const stats = s.w.combat.stats;
+        /** Step to the next bolt landing, and say what the bubble looks like then. */
+        const landing = () => {
+            const shots = stats.shots;
+            for (let i = 0; i < 4 * LASER_COOLDOWN_TICKS && stats.shots === shots; i++) s.step();
+            s.step(TELEGRAPH_TICKS);
+            return { alive: s.bot.ship.alive, ready: s.bot.ship.bubbleReadyTick, tick: s.tick() };
+        };
+        return { ...s, stats, landing };
+    }
+
+    it('with one bolt, always hitting, every 7 s: the bubble takes every shot, and the bot never dies', async () => {
+        expect(BUBBLE_RECHARGE_TICKS).toBeLessThan(LASER_COOLDOWN_TICKS);
+        const s = await attacker(1);
+        const popped: number[] = [];
+        for (let i = 0; i < 3; i++) {
+            const l = s.landing();
+            expect(l.alive).toBe(true);
+            popped.push(l.ready);
+            // The recharge began on the tick this bolt landed.
+            expect(l.ready).toBe(l.tick + BUBBLE_RECHARGE_TICKS);
+        }
+        expect(s.stats.hits).toBe(3);
+        expect(s.stats.kills).toBe(0);
+        // Each shot found the bubble back up: the pops are a laser cooldown apart.
+        expect(popped[1] - popped[0]).toBe(LASER_COOLDOWN_TICKS);
+        expect(popped[2] - popped[1]).toBe(LASER_COOLDOWN_TICKS);
+        expect(LOCK_TICKS).toBeLessThan(LASER_COOLDOWN_TICKS);
+    });
+
+    it('with two bolts a volley, the first volley kills: the second bolt lands inside the recharge', async () => {
+        const s = await attacker(2);
+        s.landing();
+        s.step(10);
+        expect(s.stats.shots).toBe(2);
+        expect(s.stats.hits).toBe(2);
+        expect(s.stats.kills).toBe(1);
+        expect(s.bot.ship.alive).toBe(false);
+    });
+});

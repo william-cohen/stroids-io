@@ -10,6 +10,7 @@ import {
     ANGLE_UNITS, INPUT_FIRE_LASER, Upgrade, INPUT_LEFT, INPUT_RIGHT, INPUT_THRUST, angleDelta, type ShipState,
 } from '@stroids/shared';
 import type { Combat } from '../src/Combat';
+import { BOT_TARGET } from '../src/bots';
 import { startSim, type NetOptions, type SimClient } from './netsim';
 
 beforeEach(() => { vi.useFakeTimers({ now: 1_766_448_000_000 }); });
@@ -106,8 +107,8 @@ describe('ships that fight, over a simulated network (real World, real client Se
         expect(r.maxError).toBe(0);
     });
 
-    it.for(NETS)('among 16 bots that fire back, at $lagMs ms lag and $jitterMs ms jitter, every death is predicted on its tick', { timeout: 120_000 }, async (net) => {
-        const r = await fight(net, undefined, 2, 60, 16);
+    it.for(NETS)('among the full set of bots that fire back, at $lagMs ms lag and $jitterMs ms jitter, every death is predicted on its tick', { timeout: 120_000 }, async (net) => {
+        const r = await fight(net, undefined, 2, 60, BOT_TARGET);
         console.log(JSON.stringify(r));
         expect(r.kills).toBeGreaterThan(10);
         expect(r.serverDeaths).toBeGreaterThan(0);

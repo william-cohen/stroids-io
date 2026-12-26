@@ -106,8 +106,8 @@ export function noseCos(ship: Nosed, x: number, y: number): number {
 
 /** A bolt lands this long after it is fired (0.5 s): its flight, and the news's head start. */
 export const LASER_FLIGHT_TICKS = TELEGRAPH_TICKS;
-/** From one shot to the next (3 s), counted from the first bolt. Ready at spawn. */
-export const LASER_COOLDOWN_TICKS = 90;
+/** From one shot to the next (7 s), counted from the first bolt. Ready at spawn. */
+export const LASER_COOLDOWN_TICKS = 210;
 /** A ship with more than one laser fires its bolts this far apart (each rolled on its own). */
 export const LASER_VOLLEY_TICKS = 5;
 /** A rock whose circle comes this close to the line of fire is in the way. */

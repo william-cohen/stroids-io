@@ -8,7 +8,7 @@
  * Used by balance.test.ts: `BAL_WORLDS=12 BAL_SECONDS=300 npx vitest run test/balance.test.ts`; unset, a smoke run.
  */
 import { vi } from 'vitest';
-import { DeathCause, TICK_RATE, encodeHello, heldUpgrades, type ShipState } from '@stroids/shared';
+import { DeathCause, LOCK_TICKS, LockKind, TICK_RATE, encodeHello, heldUpgrades, type LockView, type ShipState } from '@stroids/shared';
 import { World } from '../src/World';
 
 export function rng(seed: number): () => number {
@@ -26,7 +26,11 @@ interface Temper { hunter: boolean; aggression: number; react: number; wobble: n
 interface Died { p: Ship; killer: number; cause: DeathCause }
 interface Inside {
     bots: Set<Ship>;
-    combat: { stats: { shots: number; hits: number; rocks: number; wide: number; kills: number } };
+    combat: {
+        stats: { shots: number; hits: number; rocks: number; wide: number; kills: number };
+        lockOf(p: Ship): LockView;
+        shoot(shooter: Ship, bolt: { aim: LockView }, ...rest: unknown[]): void;
+    };
     missiles?: { stats: { fired: number; ships: number; rocks: number; expired: number; walls: number } };
     brains: { temperOf(h: Ship): Temper | undefined; stats: Record<string, number> };
     lives: { died: Died[]; endTick: (...a: unknown[]) => void };
@@ -51,6 +55,8 @@ export interface Result {
     missiles: { fired: number; ships: number; rocks: number; expired: number; walls: number };
     /** Samples of how many upgrades each live ship held (index: count 0..6). */
     held: number[];
+    /** What the player-like bot was in for: locks begun on it by other ships (any age, and complete ones) and bolts fired at it. */
+    threat: { locks: number; fullLocks: number; boltsAt: number };
 }
 
 /**
@@ -99,10 +105,23 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
             end(...a);
         };
 
+        // Bolts aimed at the player, from any ship but itself.
+        let boltsAt = 0;
+        const shoot = w.combat.shoot.bind(w.combat);
+        w.combat.shoot = (shooter, bolt, ...rest) => {
+            if (player && shooter !== player && bolt.aim.kind === LockKind.Ship && bolt.aim.id === player.id) boltsAt++;
+            shoot(shooter, bolt, ...rest);
+        };
+        const locking = new Set<string>();
+        const locked = new Set<string>();
+
         let tick = 0;
         const step = (n: number) => { for (let i = 0; i < n; i++) world.step(++tick); };
         step(5 * TICK_RATE);
         const c0 = { ...w.combat.stats };
+        boltsAt = 0;
+        locking.clear();
+        locked.clear();
         const m0 = { ...(w.missiles?.stats ?? { fired: 0, ships: 0, rocks: 0, expired: 0, walls: 0 }) };
         playerKills = 0;
         deaths.clear();
@@ -114,6 +133,16 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
         const causeOf = (d: Died | undefined): Cause => (!d || d.cause === DeathCause.Rock ? 'rock' : d.cause === DeathCause.Missile ? 'missile' : 'laser');
         for (let done = 0; done < total; done += 3) {
             step(3);
+            if (player?.ship.alive) {
+                for (const b of w.bots) {
+                    if (b === player) continue;
+                    const lk = w.combat.lockOf(b);
+                    if (lk.kind !== LockKind.Ship || lk.id !== player.id) continue;
+                    const key = `${b.id}:${lk.since}`;
+                    locking.add(key);
+                    if (tick - lk.since >= LOCK_TICKS) locked.add(key);
+                }
+            }
             for (const b of w.bots) {
                 const s = b.ship;
                 let tr = tracks.get(b);
@@ -140,6 +169,7 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
             shots: w.combat.stats.shots - c0.shots, hits: w.combat.stats.hits - c0.hits, blocked: w.combat.stats.rocks - c0.rocks, wide: w.combat.stats.wide - c0.wide, kills: w.combat.stats.kills - c0.kills, playerKills,
             missiles: { fired: m1.fired - m0.fired, ships: m1.ships - m0.ships, rocks: m1.rocks - m0.rocks, expired: m1.expired - m0.expired, walls: m1.walls - m0.walls },
             held,
+            threat: { locks: locking.size, fullLocks: locked.size, boltsAt },
         };
     } finally {
         vi.clearAllTimers();
@@ -200,6 +230,12 @@ export function summarize(rs: Result[]): Record<string, unknown> {
         })(),
         bots_: split(all.filter((l) => l.who === 'bot')),
         player: split(all.filter((l) => l.who === 'player')),
+        // Per minute the player was alive: locks begun on it, complete ones, and bolts fired at it.
+        playerThreat: (() => {
+            const alive = all.filter((l) => l.who === 'player').reduce((a, l) => a + l.seconds, 0) / 60;
+            const t = rs.reduce((a, r) => ({ l: a.l + r.threat.locks, f: a.f + r.threat.fullLocks, b: a.b + r.threat.boltsAt }), { l: 0, f: 0, b: 0 });
+            return { aliveMinutes: +alive.toFixed(1), locksPerMin: +(t.l / alive).toFixed(2), fullLocksPerMin: +(t.f / alive).toFixed(2), boltsAtPerMin: +(t.b / alive).toFixed(2) };
+        })(),
         playerKillsPerMin: +(rs.reduce((a, r) => a + r.playerKills, 0) / minutes).toFixed(2),
         heldShare: held.slice(0, 5).map((v, i) => `${i}: ${Math.round((100 * (i === 4 ? held.slice(4).reduce((a, b) => a + b, 0) : v)) / hs)}%`).join(', '),
         missiles: { ...m, hitRate: m.fired ? Math.round((100 * m.ships) / m.fired) + '%' : '-' },

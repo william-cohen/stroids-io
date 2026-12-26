@@ -55,7 +55,7 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('how many bots', () => {
     it('is none for an empty world, BOT_TARGET up to four people, and one fewer for each person past that', () => {
-        expect([0, 1, 4, 5, 6, 19, 20, 21, 150].map((n) => botsWanted(n))).toEqual([0, 22, 22, 21, 20, 7, 6, 5, 0]);
+        expect([0, 1, 4, 5, 6, 19, 20, 21, 150].map((n) => botsWanted(n))).toEqual([0, 18, 18, 17, 16, 3, 2, 1, 0]);
         expect(botsWanted(1, 0)).toBe(0);
         expect(botsWanted(3, 5)).toBe(5);
         expect(botsWanted(7, 5)).toBe(2);

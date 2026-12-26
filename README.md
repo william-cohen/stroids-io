@@ -27,7 +27,7 @@ after it. You score 10 points a second alive, 250 for a kill and 100 for a Point
 **Upgrades.** A violet rock you shoot, and a ship you kill, leave a drop: fly into it within 20 s to take it.
 - A laser: one more bolt a shot, up to 3.
 - Thrusters: 12% more thrust a level, up to 3.
-- A shield bubble: it takes a bolt, then is down for 3 s.
+- A shield bubble: it takes a bolt, then is down for 5 s.
 - A missile launcher: E fires a missile at the ship you have locked (13 s between missiles). It homes, but slowly,
   and a ship at full speed can outrun it; a rock stops it, and it goes through a bubble. MISSILE INBOUND means one is
   after you. E with no launcher says NO MISSILE; E without a ship locked says NO LOCK (a missile needs a ship, not
@@ -176,7 +176,7 @@ workerd (a golden-hash test checks this).
   the same input bits a keyboard would, and they go through the same `stepPlayer` as anyone's. Clients draw them like
   any other ship, from the snapshot, under a `[bot] Name`; nothing about a bot is predicted, so nothing in the netcode
   changes. They exist only while a person is connected (the first Hello adds them, the last leave removes them, so an
-  empty world still sleeps), 16 of them, one fewer for each person past the fourth. `BOTS=n` overrides the 16; tests and
+  empty world still sleeps), 18 of them, one fewer for each person past the fourth. `BOTS=n` overrides the 18; tests and
   load runs use `BOTS=0`. They never count toward `MAX_PLAYERS`. How hard they fight is two numbers side by side in
   `bots.ts`: `BOT_FIRE_PAUSE` (the ticks a bot waits after a shot, on top of its aim) and
   `FIGHT_CHANCE_BASE`/`FIGHT_CHANCE_AGGRESSION` (how often one picks a fight); `worker/test/balance.test.ts`
