@@ -87,7 +87,7 @@ export class Tags {
             const dy = attackers.has(sh.id) ? 64 : sh.bubble ? 46 : 34, tx = clamp(at.x, 72, w - 72);
             // Under the top 3 or the corner block, a tag would read as one of their rows: it steps back.
             const under = !isPhone(w) && (circleInRect(top3Rect(w), tx, at.y + dy, 8) || circleInRect(cornerRect(h), tx, at.y + dy, 8));
-            t.line.set(namePieces(sh.name, P.dim), { size: 13, ax: 0.5, ls: 0.5, a: under ? a * 0.3 : a }, tx, at.y + dy);
+            t.line.set(namePieces(sh.name, P.dim), { size: 13, ax: 0.5, ls: 0.5, st: 3, a: under ? a * 0.3 : a }, tx, at.y + dy);
         }
         for (const [id, t] of this.tags) {
             if (t.seen) continue;
