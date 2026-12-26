@@ -34,7 +34,8 @@ Your shield and thrusters show by your score as the drops' own signs: the blue s
 recharges, and a chevron lit for each thruster level out of three.
 - A laser: one more bolt a shot, up to 3.
 - Thrusters: 12% more thrust a level, up to 3.
-- A shield bubble: it takes a bolt, then is down for 5 s.
+- A shield bubble: it takes a bolt, or stops a small rock (the smallest size; the rock shatters), then is down for 5 s.
+  Two rocks at once, or a bigger one, still kill. A glowing rock it stops leaves no drop: shoot those.
 - A missile launcher: E fires a missile at the ship you have locked (13 s between missiles). It homes, but slowly,
   and a ship at full speed can outrun it; a rock stops it, and it goes through a bubble. MISSILE, framed and
   flashing, means one is after you. E with no launcher says NO MISSILE; E without a ship locked says NO LOCK (a
@@ -177,6 +178,13 @@ workerd (a golden-hash test checks this).
   `stepPlayer` on their tick, so the client predicts them exactly. A broken rock is gone until
   it next crosses the world's seam, the same on every client, and a joiner is told the broken
   ones before its first snapshot.
+- **A shield stops a small rock** (#112). Until now only a shot broke a rock, decided on the server; a ship flying into one
+  is known first to its own client. So the bubble's part is in `stepPlayer`: a ship whose bubble is up, touching one small rock
+  and nothing else, keeps flying, and its bubble pops on that tick (predicted exactly by its own client, like a bolt). The ship
+  remembers the rock (`rammed`, in its snapshot) and can't touch it again while the bubble is down. The server breaks the rock
+  `TELEGRAPH_TICKS` after the touch and tells everyone at once, as for a bolt, with no drop and no points. Everyone else meets that
+  rock whole until then (it still kills them), and sees it shatter when their predicted tick reaches the break; the rammer sees it
+  shatter at the touch and no more of it.
 - **Drops** (#77). A special rock a laser breaks, or a ship a weapon kills, leaves one drop (a laser, thrusters,
   points, a shield or a missile). The server rolls it when the shot is decided and tells everyone before the drop
   *opens* (a rock's opens when it breaks, a kill's 15 ticks after the kill), so every client has it before its own
