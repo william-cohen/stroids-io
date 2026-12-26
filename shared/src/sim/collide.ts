@@ -8,7 +8,7 @@
  * math is what `asteroidsNear` uses (`+ - * /` on doubles) and `Math.fround`.
  */
 import { GAME_SIZE, TICK_RATE } from '../constants';
-import { asteroidsNear, type NearIndex } from './asteroids';
+import { asteroidsNear, isSmallRock, type NearIndex } from './asteroids';
 import { mix32, mulberry32 } from './rng';
 import { INPUT_THRUST, resetLoadout, stepShip, type InputBits, type ShipState } from './ship';
 import { BUBBLE_RECHARGE_TICKS, NO_EFFECTS, absorbedBolt, applyGains, bubbleUp, killingHit, type Effect } from './effects';
@@ -33,9 +33,10 @@ const SPAWN_TRIES = 32;
 
 /**
  * What a step did to the ship's life. Died is a rock; Killed is a hit (an Effect), the server's own
- * word, which no hold or grace ever stops.
+ * word, which no hold or grace ever stops. Stopped: the ship lives, and its bubble stopped a small
+ * rock (`ship.rammed`), which the server then breaks for everyone (#112).
  */
-export const LifeEvent = { None: 0, Died: 1, Respawned: 2, Killed: 3 } as const;
+export const LifeEvent = { None: 0, Died: 1, Respawned: 2, Killed: 3, Stopped: 4 } as const;
 export type LifeEvent = (typeof LifeEvent)[keyof typeof LifeEvent];
 
 let found = false;
@@ -46,6 +47,31 @@ function rockWithin(index: NearIndex, tick: number, x: number, y: number, r: num
     asteroidsNear(index, tick, x, y, r, onRock);
     return found;
 }
+
+let touching = 0;
+let touched = -1;
+let skipRock = -1;
+const onTouch = (i: number): void => {
+    if (i === skipRock) return;
+    touching++;
+    touched = i;
+};
+
+/** How many rocks but `except` touch the ship at `tick`; the last one found is `touched`. */
+function rocksTouching(ship: ShipState, index: NearIndex, tick: number, except: number): number {
+    touching = 0;
+    touched = -1;
+    skipRock = except;
+    asteroidsNear(index, tick, ship.x, ship.y, SHIP_RADIUS, onTouch);
+    return touching;
+}
+
+/**
+ * What the last `stepPlayer` call's bubble did, for a caller that must know straight after it (the
+ * server, crediting a kill): `stopped` is the rock it stopped on that tick, or -1. It is set even when
+ * a hit then killed the ship on the same tick, so the bubble was already down for that hit.
+ */
+export const lastStep = { stopped: -1 };
 
 /**
  * Whether the ship's circle touches any asteroid's circle at `tick` (circle against circle,
@@ -109,6 +135,13 @@ export function killShip(s: ShipState, tick: number): void {
  * the tick the shield drops. Surviving a tick scores, unless the ship is shielded: a ship
  * can't collect points by sitting still.
  *
+ * A bubble that is up (#112) stops one small rock: if the only rock touching the ship is small, the
+ * bubble pops instead of the ship dying (down for BUBBLE_RECHARGE_TICKS, as for a bolt), and that rock
+ * (`rammed`) can't touch the ship again while the bubble is down. Two rocks at once, or a bigger one,
+ * still kill, and so does any rock while the bubble is down. Grace and spawn protection come first: a
+ * touch they cover costs no bubble. The rock itself is not broken here: the server breaks it
+ * TELEGRAPH_TICKS later, announced to everyone, so every prediction meets the same field.
+ *
  * `effects` are what lands on the ship this tick (see effects.ts). A live ship takes them after it
  * has flown and met the rocks: upgrades, then points, then hits. A hit kills (Killed), whatever
  * grace says, unless the ship is spawn-protected or the hit is the one bolt its bubble takes (see
@@ -118,6 +151,7 @@ export function killShip(s: ShipState, tick: number): void {
 export function stepPlayer(
     s: ShipState, bits: InputBits, tick: number, index: NearIndex, id: number, effects: readonly Effect[] = NO_EFFECTS,
 ): LifeEvent {
+    lastStep.stopped = -1;
     if (!s.alive) {
         if (tick < s.respawnTick) return LifeEvent.None;
         spawnShip(s, index, id, tick);
@@ -134,21 +168,33 @@ export function stepPlayer(
             s.shieldLinger = SHIELD_LINGER_TICKS;
         }
     }
+    // The rock the bubble stopped is harmless only while the bubble is down: by the time it is back that
+    // rock has long been gone (broken TELEGRAPH_TICKS after the touch, and away till it next crosses the seam).
+    if (s.rammed >= 0 && tick >= s.bubbleReadyTick) s.rammed = -1;
     stepShip(s, bits);
-    if (shipHitsAsteroid(s, index, tick)) {
+    let stopped = -1;
+    const touches = rocksTouching(s, index, tick, s.rammed);
+    if (touches > 0) {
         if (!s.grace && !s.shielded) {
-            killShip(s, tick);
-            return LifeEvent.Died;
+            if (touches > 1 || !bubbleUp(s, tick) || !isSmallRock(index.field, touched)) {
+                killShip(s, tick);
+                return LifeEvent.Died;
+            }
+            stopped = touched;
+            s.rammed = touched;
+            s.bubbleReadyTick = tick + BUBBLE_RECHARGE_TICKS;
+            lastStep.stopped = touched;
         }
     } else {
         s.grace = false;
     }
     if (!s.shielded && (tick - s.respawnTick) % SCORE_EVERY_TICKS === 0) s.score++;
-    if (effects.length === 0) return LifeEvent.None;
+    const quiet = stopped >= 0 ? LifeEvent.Stopped : LifeEvent.None;
+    if (effects.length === 0) return quiet;
     applyGains(s, effects);
     // A spawn-protected ship takes no hit, and its bubble none either. Otherwise a bubble that is up
     // takes one Bolt (never a Pierce) and is down until BUBBLE_RECHARGE_TICKS from this tick; the
-    // other hits land as they would.
+    // other hits land as they would. A bubble that stopped a rock this tick is down already.
     if (s.shielded) return LifeEvent.None;
     const up = bubbleUp(s, tick);
     if (killingHit(effects, up)) {
@@ -156,5 +202,5 @@ export function stepPlayer(
         return LifeEvent.Killed;
     }
     if (up && absorbedBolt(effects)) s.bubbleReadyTick = tick + BUBBLE_RECHARGE_TICKS;
-    return LifeEvent.None;
+    return quiet;
 }

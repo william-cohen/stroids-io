@@ -784,6 +784,8 @@ export class World {
             // What a weapon would take from this ship, as it is when the hit lands (upgrades landing this tick count).
             const held = effects.length > 0 && p.ship.alive ? this.heldBefore(p, effects) : undefined;
             const e = this.lives.step(p, p.lastBits, t, effects);
+            // Its bubble stopped a small rock (#112): the rock breaks for everyone, telegraphed.
+            if (e === LifeEvent.Stopped) combat.rammed(p.ship.rammed, t, this.everyone, this.trySendTo);
             if (e === LifeEvent.Killed) {
                 combat.killed(this.lives.killer, t, this.everyone, this.trySendTo);
                 if (held) this.drops.fromKill(p.ship.x, p.ship.y, held, t, this.everyone, this.trySendTo);

@@ -1,5 +1,5 @@
 import {
-    DeathCause, EffectKind, LifeEvent, NO_EFFECTS, TOP_ROWS, bubbleUpWith, encodeDied, encodeTop, killingHit, makeField, makeNearIndex, spawnShip, stepPlayer,
+    DeathCause, EffectKind, LifeEvent, NO_EFFECTS, TOP_ROWS, bubbleUpWith, encodeDied, encodeTop, killingHit, lastStep, makeField, makeNearIndex, spawnShip, stepPlayer,
     type Effect, type InputBits, type NearIndex, type ShipState, type TopRow,
 } from '@stroids/shared';
 
@@ -91,7 +91,8 @@ export class Lives<P extends Mortal> {
             const e = stepPlayer(p.ship, bits, t, this.index, p.id, effects);
             if (e === LifeEvent.Died) this.died.push({ p, killer: 0, cause: DeathCause.Rock });
             else if (e === LifeEvent.Killed) {
-                const hit = killingHit(effects, bubble)!;
+                // A bubble that stopped a rock this tick (#112) was down when the hits came.
+                const hit = killingHit(effects, bubble && lastStep.stopped < 0)!;
                 this.killer = hit.value;
                 this.died.push({ p, killer: hit.value, cause: hit.kind === EffectKind.Pierce ? DeathCause.Missile : DeathCause.Bolt });
             } else if (e === LifeEvent.Respawned) this.respawned(p);

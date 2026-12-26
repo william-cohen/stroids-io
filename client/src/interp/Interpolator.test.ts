@@ -16,7 +16,7 @@ function rng(seed: number): () => number {
     };
 }
 
-const at = (x: number, y: number, angle = 0, vx = 0, vy = 0): ShipState => ({ x, y, vx, vy, angle, thrusting: false, alive: true, respawnTick: 0, score: 0, grace: false, shielded: false, shieldLinger: 0, lasers: 1, thrusters: 0, missile: false, bubble: false, bubbleReadyTick: 0 });
+const at = (x: number, y: number, angle = 0, vx = 0, vy = 0): ShipState => ({ x, y, vx, vy, angle, thrusting: false, alive: true, respawnTick: 0, score: 0, grace: false, shielded: false, shieldLinger: 0, lasers: 1, thrusters: 0, missile: false, bubble: false, bubbleReadyTick: 0, rammed: -1 });
 
 describe('Interpolator', () => {
     it('carries the bubble through a blend, so the other ship\'s bubble is drawn', () => {
