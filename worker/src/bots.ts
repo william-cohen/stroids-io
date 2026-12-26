@@ -18,7 +18,7 @@ import {
  */
 
 /** The bots wanted with at least one person on and four or fewer. `Env.BOTS` overrides it. */
-export const BOT_TARGET = 16;
+export const BOT_TARGET = 22;
 /** Each person past this many takes one bot's place. */
 export const BOT_CROWD = 4;
 

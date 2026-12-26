@@ -477,7 +477,7 @@ describe('a picked-up shield (#78)', () => {
         return { a, w };
     }
 
-    it('takes the bolt that would have killed, and is down for 3 s from it', () => {
+    it('takes the bolt that would have killed, and is down for 5 s from it', () => {
         const { a, w } = shielded();
         bolt(w, a, w.t + 10);
         w.run(10);
@@ -485,7 +485,7 @@ describe('a picked-up shield (#78)', () => {
         expect(w.events.map((e) => e.event)).not.toContain(LifeEvent.Killed);
         expect(a.ship.bubble).toBe(true);
         expect(a.ship.bubbleReadyTick).toBe(w.t + BUBBLE_RECHARGE_TICKS);
-        expect(BUBBLE_RECHARGE_TICKS).toBe(90);
+        expect(BUBBLE_RECHARGE_TICKS).toBe(150);
     });
 
     it('does not block a bolt that lands the tick before it is back, and blocks one that lands on the tick it returns', () => {

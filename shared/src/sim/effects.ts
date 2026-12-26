@@ -70,8 +70,8 @@ export function applyGains(s: ShipState, effects: readonly Effect[]): void {
     for (const e of effects) if (e.kind === EffectKind.Points) s.score += e.value;
 }
 
-/** The bubble is down this long (3 s) from the hit it took, then it blocks again. */
-export const BUBBLE_RECHARGE_TICKS = 3 * TICK_RATE;
+/** The bubble is down this long (5 s) from the hit it took, then it blocks again. */
+export const BUBBLE_RECHARGE_TICKS = 5 * TICK_RATE;
 
 /** Whether `s`'s bubble blocks a bolt landing on `tick`: owned, and past its recharge (the tick it returns on counts). */
 export function bubbleUp(s: ShipState, tick: number): boolean {

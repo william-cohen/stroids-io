@@ -11,7 +11,7 @@ import { vi } from 'vitest';
 import { DeathCause, TICK_RATE, encodeHello, heldUpgrades, type ShipState } from '@stroids/shared';
 import { World } from '../src/World';
 
-function rng(seed: number): () => number {
+export function rng(seed: number): () => number {
     let a = seed >>> 0;
     return () => {
         a = (a + 0x6d2b79f5) >>> 0;
@@ -142,6 +142,7 @@ export async function runWorld(o: { seed: number; seconds: number; bots: number;
             held,
         };
     } finally {
+        vi.clearAllTimers();
         vi.useRealTimers();
         vi.restoreAllMocks();
     }
