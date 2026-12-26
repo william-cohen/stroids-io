@@ -74,6 +74,9 @@ const busyFx = (g: Graphics, nowMs: number, k: number) => {
     return [{ text: DROP_LABEL[DropKind.Laser], x: 130 * k, y: 150 * k + 26 }];
 };
 
+/** A bubble that's up. */
+const UP = { phase: 'up', progress: 1, back: 1 } as const;
+
 const PRESETS: Record<string, Scene> = {
     /** The busy fight: a drop, both bubbles, a special rock, your bolt and a missile at you. */
     busy: {
@@ -102,7 +105,7 @@ const PRESETS: Record<string, Scene> = {
         state: (s, t) => { s.me.angle = -0.5; s.bubble = true; s.bubbleLeft = Math.max(0, s.bubbleRecharge - t); },
     },
     /** The corner's signs (#100), calm: the shield up and two thrusters. */
-    signs: { ships: [lyra], rocks: ROCKS, state: (s) => { s.me.angle = -0.5; s.me.score = 1240; s.bubble = true; s.thrusters = 2; } },
+    signs: { ships: [lyra], rocks: ROCKS, fx: (g, nowMs) => (drawHex(g, 0, 0, UP, nowMs), []), state: (s) => { s.me.angle = -0.5; s.me.score = 1240; s.bubble = true; s.thrusters = 2; } },
     /** In a fight, your bubble just taken (`at` ms after the hit): the shield sign dim, its bar filling; Orion locking you, you locking Vega. */
     shieldfight: {
         ships: [vega, orion], rocks: ROCKS,
@@ -121,6 +124,7 @@ const PRESETS: Record<string, Scene> = {
     /** Everything owned: three bolts, the missile, the shield, three thrusters; locked and ready. */
     loaded: {
         ships: [{ ...vega, bubble: true }, lyra], rocks: ROCKS,
+        fx: (g, nowMs, k) => (drawHex(g, 0, 0, UP, nowMs), drawHex(g, vega.x * k, vega.y * k, UP, nowMs), []),
         state: (s) => {
             s.me.angle = toward(vega.x, vega.y); s.candidate = true; s.me.score = 3720; s.laser.shots = 3; s.thrusters = 3; s.missile.owned = true; s.bubble = true;
             lock(s, { ...vega, bubble: true }, 1.5, 52);
