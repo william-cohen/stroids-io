@@ -14,7 +14,7 @@
  *                    [10] 3 x (u16 id, u32 score)  [28] u16 yourRank                  the top 3 (20 bytes)
  *                    [30] u8 lockKind  [31] u16 lockId  [33] u32 lockSince  [37] u32 laserReady
  *                    [41] u32 missileReady
- *                    [45] Ship you  [78] u16 count  [80] count x (u16 id, u8 threat, Ship)
+ *                    [45] Ship you  [80] u16 count  [82] count x (u16 id, u8 threat, Ship)
  *                    then u16 missiles, missiles x Missile (17 bytes: u16 id, u16 shooter, u16 target,
  *                    f32 x, f32 y, u16 angle, u8 age)
  *   Enter     [0]=5  [1] u16 id  [3] u8 nameLen  [4..] UTF-8 name    a ship came into view
